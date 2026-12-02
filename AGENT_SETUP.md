@@ -1,0 +1,56 @@
+# Autonomous Agent Setup Runbook (MCP-Style)
+
+This runbook is written for AI agents (Hermes Agent, Claude Code, Codex, OpenClaw, Cursor, etc.) asked by a user to install, configure, and verify **Hermes Mesh** + **MeshChief MCP** with zero manual friction.
+
+## Prerequisites
+- Linux or macOS host with Python 3.11+ and `hermes` CLI installed.
+- Optional (recommended): [MeshChief Desktop](https://meshchief.com/download/) installed for live browser tabs, 1-tap phone takeover, and MCP browser control.
+
+## Step-by-Step Autonomous Procedure
+
+### 1. Check for MeshChief Desktop & Register MCP Server
+```bash
+MESHCHIEF_BIN=$(command -v meshchief || echo "$HOME/.local/share/meshchief/bin/meshchief")
+if [ -x "$MESHCHIEF_BIN" ]; then
+  hermes mcp add meshchief --command "$MESHCHIEF_BIN" --args --mcp
+else
+  echo "ACTION_FOR_USER: Install MeshChief Desktop from https://meshchief.com/download/ and sign in with your email."
+fi
+```
+
+### 2. Install or Update Hermes Mesh Plugin & Host
+```bash
+hermes plugin install hermes-mesh || hermes plugin update hermes-mesh
+hermes mesh setup
+```
+
+### 3. Verify Health & Local Service
+```bash
+hermes mesh doctor
+```
+Confirm:
+- The `bot-desk` systemd/launchd service is active and listening on loopback (`127.0.0.1:8749`) or Tailscale HTTPS.
+- Zero ports are exposed on `0.0.0.0` / public internet.
+- `/api/mesh18/overview` and `/api/mesh18/assets` respond cleanly when authenticated.
+
+### 4. Generate a Phone Pairing Link / QR Code
+```bash
+hermes mesh pair --json
+```
+Return the `magic_link` (and/or QR code from `hermes mesh pair`) to the user with these instructions:
+1. Open the link on your phone (over Tailscale or local Wi-Fi).
+2. Tap **Add to Home Screen / Install app** for a native PWA experience.
+3. To customize any bot's avatar (or upload your own PNG/JPG/WebP) or thread background, tap the 🎨 button in any bot thread.
+4. To view, run, pause, or create per-project cron jobs (or inspect global jobs in the **System** bucket), tap **⏱ Crons** or press `Ctrl+K`.
+
+### 5. Updating Later
+```bash
+hermes plugin update hermes-mesh
+hermes mesh update
+```
+Existing bot threads, custom uploaded avatars, pinned receipts, and cron links are preserved automatically.
+
+### 6. Troubleshooting for Agents
+- **Browser stuck on old JS/CSS after update:** Tell the user to hard-refresh (`Ctrl+Shift+R` on desktop, or close and reopen the phone PWA).
+- **MeshChief 3-device Free limit reached:** Instruct the user to revoke an unused device inside MeshChief's **Computers / Devices** sheet (frees a slot immediately) or upgrade to Pro (10 devices) at `https://meshchief.com/account/#plan-h`.
+- **Report a bug:** Open an issue at `https://github.com/MeshChiefOfficial/hermes-mesh/issues/new/choose`.

@@ -911,15 +911,48 @@ class Desk:
         if not mesh18.SAFE_ASSET_RE.match(fname):
             raise web.HTTPNotFound()
         path = WEB / "assets" / kind / fname
+        if not path.is_file() and kind == "avatars":
+            path = self.state / "custom-avatars" / fname
         if not path.is_file():
             raise web.HTTPNotFound()
-        return web.FileResponse(path)
+        return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
 
     async def mesh18_overview(self, req):
         return web.json_response(mesh18.overview_payload(self))
 
     async def mesh18_assets(self, req):
-        return web.json_response(mesh18.list_assets(WEB))
+        return web.json_response(mesh18.list_assets(WEB, self.state))
+
+    async def mesh18_bot_avatar(self, req):
+        bot_id = req.match_info["bot"]
+        data = b""
+        if (req.content_type or "").startswith("multipart/"):
+            reader = await req.multipart()
+            part = await reader.next()
+            while part is not None:
+                if part.name == "file":
+                    chunks = []
+                    total = 0
+                    while True:
+                        chunk = await part.read_chunk(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > 2 * 1024 * 1024:
+                            raise web.HTTPRequestEntityTooLarge(max_size=2 * 1024 * 1024, actual_size=total)
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                    break
+                part = await reader.next()
+        else:
+            data = await req.read()
+        try:
+            fname = mesh18.save_custom_avatar(self.state, bot_id, data)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        prefs = mesh18.set_bot_prefs(self.db, bot_id, {"avatar": fname})
+        self.live.notify()
+        return web.json_response({"ok": True, "avatar": fname, "url": f"/assets/avatars/{fname}", "prefs": prefs})
 
     async def mesh18_crons(self, req):
         if req.method == "POST":
@@ -2250,6 +2283,7 @@ def make_app(desk, origin):
             web.post("/api/mesh18/crons", desk.mesh18_crons),
             web.get("/api/mesh18/bots/{bot}/prefs", desk.mesh18_bot_prefs),
             web.post("/api/mesh18/bots/{bot}/prefs", desk.mesh18_bot_prefs),
+            web.post("/api/mesh18/bots/{bot}/avatar", desk.mesh18_bot_avatar),
             web.post("/api/mesh18/bots/{bot}/pin", desk.mesh18_bot_pin),
             web.get("/api/mesh18/bots/{bot}/git", desk.mesh18_bot_git),
             web.get("/api/mesh18/bots/{bot}/export", desk.mesh18_bot_export),

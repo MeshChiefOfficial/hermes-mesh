@@ -512,6 +512,12 @@
           </button>
         `).join('')}
       </div>
+      <div class="m18-upload-row">
+        <label class="small m18-upload-btn">Upload custom image
+          <input id="m18-av-file" type="file" accept="image/png,image/jpeg,image/webp" class="m18-hidden">
+        </label>
+        <span id="m18-av-status" class="m18-cron-meta">PNG, JPG, or WebP (max 2 MB)</span>
+      </div>
       <div class="m18-label">Thread Background</div>
       <div class="m18-bg-grid">
         ${(state.assets.backgrounds || []).map(b => {
@@ -543,6 +549,29 @@
     `;
     let chosenAv = p.avatar, chosenBg = p.background;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const avInput = dlg.querySelector('#m18-av-file');
+    const avStatus = dlg.querySelector('#m18-av-status');
+    if (avInput) {
+      avInput.onchange = async () => {
+        const file = avInput.files?.[0];
+        if (!file) return;
+        if (avStatus) avStatus.textContent = 'Uploading…';
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          const res = await fetch(`/api/mesh18/bots/${encodeURIComponent(botId)}/avatar`, { method: 'POST', body: fd, credentials: 'same-origin' });
+          const j = await res.json();
+          if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+          chosenAv = j.avatar;
+          state.assets = await api('/api/mesh18/assets');
+          await refreshOverview();
+          await syncActiveBot(botId);
+          openAppearanceModal(botId);
+        } catch (err) {
+          if (avStatus) avStatus.textContent = `Upload failed: ${err.message}`;
+        }
+      };
+    }
     dlg.onclick = e => {
       const av = e.target.closest('[data-av]');
       if (av) {

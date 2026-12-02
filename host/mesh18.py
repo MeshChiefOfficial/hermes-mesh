@@ -65,24 +65,54 @@ def init_tables(db):
 def default_avatar(bot_id, name="", role=""):
     hay = f"{bot_id} {name} {role}".casefold()
     if bot_id == SYSTEM_BOT_ID or "system" in hay or "cron" in hay:
-        return "system.svg"
+        return "ops.jpg"
     if "meshchief" in hay or "browser" in hay or "relay" in hay:
         return "meshchief.jpg"
     if "research" in hay or "audit" in hay or "analyst" in hay:
-        return "researcher.svg"
+        return "researcher.jpg"
     if "ops" in hay or "deploy" in hay or "server" in hay or "infra" in hay:
-        return "ops.svg"
+        return "ops.jpg"
     if "design" in hay or "creative" in hay or "ui" in hay or "brand" in hay:
         return "creative.svg"
     return "builder.jpg"
 
 
-def list_assets(web_dir):
+def save_custom_avatar(state_dir, bot_id, data):
+    if not data or len(data) > 2 * 1024 * 1024:
+        raise ValueError("Image must be non-empty and under 2 MB.")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = "png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        raise ValueError("Only PNG, JPEG, or WebP images are supported.")
+    safe_bot = re.sub(r"[^a-z0-9_-]", "", (bot_id or "bot").lower())[:24] or "bot"
+    fname = f"custom-{safe_bot}-{uuid.uuid4().hex[:8]}.{ext}"
+    d = Path(state_dir) / "custom-avatars"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / fname).write_bytes(data)
+    return fname
+
+
+def list_assets(web_dir, state_dir=None):
     base = Path(web_dir) / "assets"
     avatars = sorted(p.name for p in (base / "avatars").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)) if (base / "avatars").is_dir() else []
+    custom = []
+    if state_dir is not None:
+        cd = Path(state_dir) / "custom-avatars"
+        if cd.is_dir():
+            custom = sorted(p.name for p in cd.iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name))
     backgrounds = sorted(p.name for p in (base / "backgrounds").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)) if (base / "backgrounds").is_dir() else []
     return {
-        "avatars": [{"file": f, "url": f"/assets/avatars/{f}", "label": Path(f).stem.replace("-", " ").title()} for f in avatars],
+        "avatars": [
+            {"file": f, "url": f"/assets/avatars/{f}", "label": Path(f).stem.replace("-", " ").title()}
+            for f in avatars
+        ] + [
+            {"file": f, "url": f"/assets/avatars/{f}", "label": "Custom", "custom": True}
+            for f in custom
+        ],
         "backgrounds": [{"file": "", "url": "", "label": "None (Solid)"}] + [
             {"file": f, "url": f"/assets/backgrounds/{f}", "label": Path(f).stem.replace("bg-", "").replace("-", " ").title()}
             for f in backgrounds

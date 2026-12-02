@@ -47,3 +47,8 @@ Configure an enabled `meshchief` HTTP MCP server in your Hermes profile's `confi
    hermes plugins doctor . --ci
    ```
 3. Copy `catalog-entry.yaml` into `NousResearch/hermes-agent` as `plugin-catalog/hermes-mesh.yaml`, filling in your GitHub `OWNER` and the exact 40-character commit SHA.
+
+## Onboarding (Human & Autonomous AI Agent)
+
+- **Let your AI agent set it up (MCP-style):** Paste our [AGENT_SETUP.md](./AGENT_SETUP.md) runbook into Hermes Agent, Claude Code, Codex, or OpenClaw to install, register MeshChief MCP, run `hermes mesh doctor`, and print your phone pairing link automatically.
+- **Simple 4-step human guide:** See [meshchief.com/hermes/](https://meshchief.com/hermes/) for the step-by-step walkthrough, stylized bot avatars (plus custom image upload), per-project crons, and 30-second fixes.

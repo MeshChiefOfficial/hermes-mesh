@@ -232,6 +232,9 @@ dialog.m18-dialog {
 }
 .m18-cmd-item:hover { background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.4); }
 .m18-preset-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+.m18-upload-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px 0; }
+.m18-upload-btn { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.12); color: inherit; font-size: 12px; font-weight: 600; }
+.m18-upload-btn:hover { background: rgba(56, 189, 248, 0.22); }
 .m18-hidden { display: none !important; }
 
 /* CSP-safe thread background classes (no inline style) */
