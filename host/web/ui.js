@@ -236,11 +236,22 @@ function renderExtensionsDialog(){
       card.append(el("small","","Slots: "+(e.slots.join(", ")||"none")+" · Permissions: "+(e.permissions.join(", ")||"none")));
       if(e.doctor_errors?.length)card.append(el("p","note",e.doctor_errors.join("; ")));
       const acts=el("div","ext-actions");
-      if(e.doctor_ok)acts.append(button("Approve & Enable",async()=>{
-        const r=await api("/api/extensions",{action:"approve",id:e.id});
-        $("#ext-status").textContent="Enabled "+e.name+".";
-        syncExtensions(r.extensions);renderExtensionsDialog();
-      },"primary"));
+      if(e.doctor_ok){
+        const btn=button("Approve & Enable",async()=>{
+          btn.disabled=true;btn.textContent="Approving & enabling…";
+          $("#ext-status").textContent="Running doctor checks & enabling "+e.name+"…";
+          try{
+            const r=await api("/api/extensions",{action:"approve",id:e.id});
+            $("#ext-status").textContent="✓ Approved & enabled "+e.name+".";
+            syncExtensions(r.extensions);lastView="";renderExtensionsDialog();
+          }catch(err){
+            btn.disabled=false;btn.textContent="Approve & Enable";
+            $("#ext-status").textContent="Approve failed: "+(err?.message||err);
+            throw err;
+          }
+        },"primary");
+        acts.append(btn);
+      }
       card.append(acts);stagedBox.append(card);
     }
   }
@@ -1117,17 +1128,40 @@ function draw(data){
     }
     if(t.result?.staged_extension){
       const ext=t.result.staged_extension;
+      const isStaged=(state.extensions?.staged||[]).some(x=>x.id===ext.id);
+      const isEnabled=(state.extensions?.installed||[]).some(x=>x.id===ext.id&&x.enabled);
+      const alreadyDone=!isStaged&&isEnabled;
       const card=el("section","staged-card");
-      const h=el("header");h.append(el("strong","",ext.name+" · v"+ext.version),el("small","",ext.doctor_ok?"Doctor PASS":"Doctor FAIL"));
+      const h=el("header");h.append(el("strong","",ext.name+" · v"+ext.version),el("small","",alreadyDone?"Enabled":(ext.doctor_ok?"Doctor PASS":"Doctor FAIL")));
       card.append(h,el("p","note",ext.description||ext.id));
       card.append(el("small","","Slots: "+(ext.slots.join(", ")||"none")+" · Permissions: "+(ext.permissions.join(", ")||"none")));
+      const statusEl=el("p","note",alreadyDone?"✓ Approved & enabled and ready to use.":"");
       const acts=el("div","ext-actions");
-      if(ext.doctor_ok)acts.append(button("Approve & Enable",async()=>{
-        const r=await api("/api/extensions",{action:"approve",id:ext.id});
-        syncExtensions(r.extensions);notice("Approved & enabled "+ext.name+".");await refresh();
-      },"primary"));
+      if(alreadyDone){
+        const doneBtn=el("button","primary","✓ Approved & Enabled");doneBtn.type="button";doneBtn.disabled=true;
+        acts.append(doneBtn);
+      }else if(ext.doctor_ok){
+        const approveBtn=button("Approve & Enable",async()=>{
+          approveBtn.disabled=true;approveBtn.textContent="Approving & enabling…";
+          statusEl.textContent="Running doctor checks & enabling "+ext.name+"…";
+          try{
+            const r=await api("/api/extensions",{action:"approve",id:ext.id});
+            syncExtensions(r.extensions);
+            approveBtn.textContent="✓ Approved & Enabled";
+            statusEl.textContent="✓ Approved & enabled "+ext.name+".";
+            notice("Approved & enabled "+ext.name+".");
+            lastView="";await refresh();
+          }catch(err){
+            approveBtn.disabled=false;approveBtn.textContent="Approve & Enable";
+            statusEl.textContent="Approve failed: "+(err?.message||err);
+            notice("Approve failed: "+(err?.message||err));
+            throw err;
+          }
+        },"primary");
+        acts.append(approveBtn);
+      }
       acts.append(button("Open Extensions",()=>{renderExtensionsDialog();$("#ext-dialog").showModal();}));
-      card.append(acts);group.append(card);
+      card.append(statusEl,acts);group.append(card);
     }
     if(t.result?.outcomes?.length){
       const result=el("details","finish"),body=el("div");
