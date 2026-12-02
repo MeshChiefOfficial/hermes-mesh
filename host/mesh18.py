@@ -3,6 +3,7 @@ bot control preferences (quick chips, notify mode, safe mode, pins), git status,
 
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,19 @@ def init_tables(db):
     db.commit()
 
 
+CHARACTER_POOL = [
+    "scout.jpg",
+    "coder.jpg",
+    "spark.jpg",
+    "sage.jpg",
+    "nova.jpg",
+    "pixel.jpg",
+    "builder.jpg",
+    "researcher.jpg",
+    "ops.jpg",
+]
+
+
 def default_avatar(bot_id, name="", role=""):
     hay = f"{bot_id} {name} {role}".casefold()
     if bot_id == SYSTEM_BOT_ID or "system" in hay or "cron" in hay:
@@ -73,8 +87,11 @@ def default_avatar(bot_id, name="", role=""):
     if "ops" in hay or "deploy" in hay or "server" in hay or "infra" in hay:
         return "ops.jpg"
     if "design" in hay or "creative" in hay or "ui" in hay or "brand" in hay:
-        return "creative.svg"
-    return "builder.jpg"
+        return "spark.jpg"
+    # Deterministic varied character look per bot so random bots don't all look the same
+    seed = f"{bot_id}:{name}".encode("utf-8", "ignore")
+    idx = int.from_bytes(hashlib.sha256(seed).digest()[:4], "big") % len(CHARACTER_POOL)
+    return CHARACTER_POOL[idx]
 
 
 def save_custom_avatar(state_dir, bot_id, data):

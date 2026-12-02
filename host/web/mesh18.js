@@ -277,7 +277,7 @@
       state.currentPins = new Set(prefsRes.pins || []);
 
       // Update chat header avatar
-      const chatAv = document.getElementById('chat-avatar');
+      const chatAv = document.querySelector('#chat .chat-bar .avatar, #chat-avatar');
       if (chatAv && prefsRes.prefs?.avatar) {
         chatAv.classList.add('m18-has-img');
         chatAv.innerHTML = `<img class="m18-avatar-img" src="${avatarUrl(prefsRes.prefs.avatar)}" alt="">`;
@@ -294,11 +294,11 @@
         }
       }
 
-      // Update Crons button badge
+      // Update Crons button badge (compact on narrow phones so bot name stays readable)
       const cBtn = document.getElementById('m18-crons-btn');
       if (cBtn) {
         const n = (cronRes.jobs || []).length;
-        cBtn.textContent = n ? `⏱ Crons (${n})` : '⏱ Crons';
+        cBtn.innerHTML = n ? `⏱<span class="m18-crons-label"> Crons</span> (${n})` : `⏱<span class="m18-crons-label"> Crons</span>`;
       }
 
       // Cron failure banner for this bot

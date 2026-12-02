@@ -1,4 +1,4 @@
-/* Hermes Mesh 1.8 — Bot Avatars, Subtle Thread Backgrounds, Per-Project Crons + System Bucket & 20 UX Controls */
+/* Hermes Mesh 1.8 — Theme-native Light & Dark CSS for Bot Avatars, Backgrounds, Crons & Controls */
 
 /* 1. Bot Avatars */
 .m18-avatar-img {
@@ -9,10 +9,10 @@
   display: block;
 }
 .avatar.m18-has-img {
-  padding: 0;
+  padding: 0 !important;
   overflow: hidden;
-  background: #0d121c !important;
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.14);
+  background: #141824 !important;
+  box-shadow: 0 0 0 1.5px var(--line-strong, #cfcddb);
 }
 .m18-cron-badge {
   display: inline-flex;
@@ -22,28 +22,21 @@
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(56, 189, 248, 0.15);
-  color: #7dd3fc;
+  background: var(--accent-soft, #e9e4f3);
+  color: var(--accent, #695a92);
   margin-left: 6px;
 }
 .m18-cron-badge.warn {
-  background: rgba(248, 113, 113, 0.18);
-  color: #fca5a5;
+  background: #fee2e2;
+  color: #b91c1c;
 }
 
-/* 2. Subtle Thread Backgrounds with Readability Scrim */
+/* 2. Subtle Thread Backgrounds */
 #thread.m18-bg-active {
   background-size: cover;
   background-position: center;
   background-attachment: local;
   position: relative;
-}
-#thread.m18-bg-active::before {
-  content: "";
-  position: sticky;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
 }
 
 /* 3. Slim Live Status Bar */
@@ -55,32 +48,46 @@
   padding: 6px 10px;
   margin: 0 0 8px 0;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--card, #ffffff);
+  border: 1px solid var(--line, #dedde5);
+  color: var(--ink, #22212a);
   font-size: 12px;
 }
 .m18-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  border: 1px solid var(--line-strong, #cfcddb);
+  background: var(--surface-alt, #eae9ef);
+  color: var(--ink, #22212a);
   font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
-  line-height: 1.2;
+  line-height: 1.25;
 }
-.m18-pill:hover { background: rgba(255, 255, 255, 0.11); }
-.m18-pill.active { border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; }
-.m18-pill.danger { border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; }
-.m18-pill.accent { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+.m18-pill:hover { background: var(--hover, #e2e0eb); }
+.m18-pill.active {
+  background: var(--accent, #695a92);
+  border-color: var(--accent, #695a92);
+  color: #ffffff;
+}
+.m18-pill.danger {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+.m18-pill.accent {
+  background: var(--accent-soft, #e9e4f3);
+  border-color: color-mix(in srgb, var(--accent, #695a92) 35%, var(--line, #dedde5));
+  color: var(--accent, #695a92);
+}
 .m18-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #34d399;
+  background: #10b981;
   display: inline-block;
 }
 .m18-dot.pulse { animation: m18pulse 1.6s infinite; }
@@ -92,39 +99,61 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 6px 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(0, 0, 0, 0.14);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line, #dedde5);
+  background: var(--card, #ffffff);
+  color: var(--ink, #22212a);
   font-size: 12px;
 }
 .m18-thread-strip input[type="search"] {
-  flex: 1 1 140px;
+  flex: 1 1 130px;
   min-width: 110px;
-  padding: 4px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  border: 1px solid var(--line-strong, #cfcddb);
+  background: var(--surface-alt, #eae9ef);
+  color: var(--ink, #22212a);
   font-size: 12px;
+}
+.m18-thread-strip input[type="search"]::placeholder {
+  color: var(--muted, #6b6878);
 }
 .m18-git-chip {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   padding: 3px 8px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.14);
-  color: inherit;
+  background: var(--surface-alt, #eae9ef);
+  border: 1px solid var(--line, #dedde5);
+  color: var(--ink, #22212a);
 }
 .m18-fail-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
-  background: rgba(239, 68, 68, 0.14);
-  border-bottom: 1px solid rgba(248, 113, 113, 0.35);
-  color: #fecaca;
+  background: #fef2f2;
+  border-bottom: 1px solid #fecaca;
+  color: #991b1b;
   font-size: 12.5px;
+  font-weight: 500;
+}
+.m18-fail-banner button {
+  background: #ffffff;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+.m18-fail-banner button:hover {
+  background: #fee2e2;
+}
+
+/* Compact chat bar on narrow phones so bot name isn't squished */
+@media (max-width: 520px) {
+  .m18-crons-label { display: none; }
+  #chat .chat-bar { gap: 4px; }
+  #m18-crons-btn, #m18-look-btn { padding-left: 8px; padding-right: 8px; }
 }
 
 /* 5. Quick-Action Prompt Chips above Composer */
@@ -139,16 +168,21 @@
 .m18-chips::-webkit-scrollbar { display: none; }
 .m18-chip {
   flex: 0 0 auto;
-  padding: 4px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  border: 1px solid var(--line-strong, #cfcddb);
+  background: var(--card, #ffffff);
+  color: var(--ink, #22212a);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
-.m18-chip:hover { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); }
+.m18-chip:hover {
+  background: var(--accent-soft, #e9e4f3);
+  border-color: var(--accent, #695a92);
+  color: var(--accent, #695a92);
+}
 
 /* 6. Modals (Thread Cron Drawer, Appearance Picker, Command Palette, Bot Templates) */
 dialog.m18-dialog {
@@ -156,12 +190,35 @@ dialog.m18-dialog {
   width: calc(100vw - 24px);
   border-radius: 16px;
   padding: 16px;
+  background: var(--card, #ffffff);
+  color: var(--ink, #22212a);
+  border: 1px solid var(--line-strong, #cfcddb);
+}
+.m18-dlg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.m18-dlg-head h2 { margin: 0; font-size: 16px; color: var(--ink-strong, #292731); }
+.m18-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink-strong, #292731); margin: 10px 0 6px; }
+.m18-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.m18-form input, .m18-form select, .m18-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong, #cfcddb);
+  background: var(--surface-alt, #eae9ef);
+  color: var(--ink, #22212a);
 }
 .m18-cron-card {
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line, #dedde5);
+  background: var(--surface-alt, #eae9ef);
   margin-bottom: 8px;
 }
 .m18-cron-top {
@@ -172,7 +229,7 @@ dialog.m18-dialog {
 }
 .m18-cron-meta {
   font-size: 12px;
-  opacity: 0.78;
+  color: var(--muted, #6b6878);
   margin: 4px 0 8px 0;
 }
 .m18-cron-actions {
@@ -194,14 +251,17 @@ dialog.m18-dialog {
   gap: 4px;
   padding: 6px;
   border-radius: 12px;
-  border: 1.5px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
+  border: 1.5px solid var(--line, #dedde5);
+  background: var(--surface-alt, #eae9ef);
   cursor: pointer;
   font-size: 11px;
-  color: inherit;
+  color: var(--ink, #22212a);
 }
-.m18-pick.selected { border-color: #38bdf8; background: rgba(56, 189, 248, 0.14); }
-.m18-pick img { width: 48px; height: 48px; border-radius: 12px; object-fit: cover; }
+.m18-pick.selected {
+  border-color: var(--accent, #695a92);
+  background: var(--accent-soft, #e9e4f3);
+}
+.m18-pick img { width: 52px; height: 52px; border-radius: 12px; object-fit: cover; }
 .m18-bg-thumb { width: 100%; height: 42px; border-radius: 8px; background-size: cover; background-position: center; background-color: #161b26; }
 .m18-tpl-row {
   display: flex;
@@ -223,18 +283,33 @@ dialog.m18-dialog {
   align-items: center;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
-  color: inherit;
+  border: 1px solid var(--line, #dedde5);
+  background: var(--surface-alt, #eae9ef);
+  color: var(--ink, #22212a);
   cursor: pointer;
   text-align: left;
   font-size: 13px;
 }
-.m18-cmd-item:hover { background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.4); }
+.m18-cmd-item:hover {
+  background: var(--accent-soft, #e9e4f3);
+  border-color: var(--accent, #695a92);
+}
 .m18-preset-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
 .m18-upload-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px 0; }
-.m18-upload-btn { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.12); color: inherit; font-size: 12px; font-weight: 600; }
-.m18-upload-btn:hover { background: rgba(56, 189, 248, 0.22); }
+.m18-upload-btn {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent, #695a92);
+  background: var(--accent-soft, #e9e4f3);
+  color: var(--accent, #695a92);
+  font-size: 12px;
+  font-weight: 600;
+}
+.m18-upload-btn:hover { background: var(--accent, #695a92); color: #ffffff; }
 .m18-hidden { display: none !important; }
 
 /* CSP-safe thread background classes (no inline style) */
@@ -254,14 +329,3 @@ dialog.m18-dialog {
 .m18-bg-thumb-midnight-aurora { background-image: url('/assets/backgrounds/bg-midnight-aurora.jpg'); }
 .m18-bg-thumb-carbon-topo { background-image: url('/assets/backgrounds/bg-carbon-topo.svg'); }
 .m18-bg-thumb-daylight-silk { background-image: url('/assets/backgrounds/bg-daylight-silk.svg'); }
-.m18-dlg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
-.m18-dlg-head h2 { margin: 0; font-size: 17px; }
-.m18-dlg-head-acts { display: flex; gap: 6px; }
-.m18-scroll-list { max-height: 46vh; overflow-y: auto; }
-.m18-details { margin-top: 10px; }
-.m18-details summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
-.m18-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.m18-label { font-size: 12.5px; font-weight: 600; display: block; }
-.m18-cmd-input { width: 100%; padding: 8px 10px; border-radius: 10px; }
-.m18-sub { opacity: 0.65; }
-.m18-upd-copy { font-size: 13.5px; margin: 0 0 8px 0; }
