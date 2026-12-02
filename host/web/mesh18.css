@@ -233,3 +233,32 @@ dialog.m18-dialog {
 .m18-cmd-item:hover { background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.4); }
 .m18-preset-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
 .m18-hidden { display: none !important; }
+
+/* CSP-safe thread background classes (no inline style) */
+#thread.m18-bg-obsidian-mesh {
+  background-image: linear-gradient(rgba(11,15,23,0.74), rgba(11,15,23,0.82)), url('/assets/backgrounds/bg-obsidian-mesh.jpg');
+}
+#thread.m18-bg-midnight-aurora {
+  background-image: linear-gradient(rgba(10,16,32,0.72), rgba(10,16,32,0.82)), url('/assets/backgrounds/bg-midnight-aurora.jpg');
+}
+#thread.m18-bg-carbon-topo {
+  background-image: linear-gradient(rgba(16,19,24,0.68), rgba(16,19,24,0.78)), url('/assets/backgrounds/bg-carbon-topo.svg');
+}
+#thread.m18-bg-daylight-silk {
+  background-image: linear-gradient(rgba(248,250,252,0.72), rgba(241,245,249,0.82)), url('/assets/backgrounds/bg-daylight-silk.svg');
+}
+.m18-bg-thumb-obsidian-mesh { background-image: url('/assets/backgrounds/bg-obsidian-mesh.jpg'); }
+.m18-bg-thumb-midnight-aurora { background-image: url('/assets/backgrounds/bg-midnight-aurora.jpg'); }
+.m18-bg-thumb-carbon-topo { background-image: url('/assets/backgrounds/bg-carbon-topo.svg'); }
+.m18-bg-thumb-daylight-silk { background-image: url('/assets/backgrounds/bg-daylight-silk.svg'); }
+.m18-dlg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+.m18-dlg-head h2 { margin: 0; font-size: 17px; }
+.m18-dlg-head-acts { display: flex; gap: 6px; }
+.m18-scroll-list { max-height: 46vh; overflow-y: auto; }
+.m18-details { margin-top: 10px; }
+.m18-details summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
+.m18-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.m18-label { font-size: 12.5px; font-weight: 600; display: block; }
+.m18-cmd-input { width: 100%; padding: 8px 10px; border-radius: 10px; }
+.m18-sub { opacity: 0.65; }
+.m18-upd-copy { font-size: 13.5px; margin: 0 0 8px 0; }

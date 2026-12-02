@@ -282,16 +282,14 @@
         chatAv.innerHTML = `<img class="m18-avatar-img" src="${avatarUrl(prefsRes.prefs.avatar)}" alt="">`;
       }
 
-      // Apply subtle thread background (per-bot or global fallback)
+      // Apply subtle thread background via CSP-safe CSS classes (no inline style)
       const thread = document.getElementById('thread');
       const bg = prefsRes.prefs?.background || localStorage.getItem('m18_global_bg') || '';
       if (thread) {
-        if (bg) {
-          thread.classList.add('m18-bg-active');
-          thread.style.backgroundImage = `linear-gradient(rgba(11,15,23,0.72), rgba(11,15,23,0.78)), url('${bgUrl(bg)}')`;
-        } else {
-          thread.classList.remove('m18-bg-active');
-          thread.style.backgroundImage = '';
+        thread.classList.remove('m18-bg-active', 'm18-bg-obsidian-mesh', 'm18-bg-midnight-aurora', 'm18-bg-carbon-topo', 'm18-bg-daylight-silk');
+        const bgClass = bg ? 'm18-bg-' + bg.replace(/^bg-/, '').replace(/\.(jpg|png|svg|webp)$/i, '') : '';
+        if (bgClass) {
+          thread.classList.add('m18-bg-active', bgClass);
         }
       }
 
@@ -410,18 +408,18 @@
       : `<p class="note">No cron jobs assigned here yet. Create one below, or switch to <b>All Crons</b> / <b>System</b> to assign existing jobs.</p>`;
 
     dlg.innerHTML = `
-      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h2 style="margin:0;font-size:17px;">${esc(title)}</h2>
-        <div style="display:flex;gap:6px;">
+      <header class="m18-dlg-head">
+        <h2>${esc(title)}</h2>
+        <div class="m18-dlg-head-acts">
           ${filter ? `<button type="button" class="small" id="m18-show-all-crons">All (${data.total})</button>` : ''}
           <button type="button" class="small" id="m18-show-sys-crons">System (${data.system_count})</button>
           <button type="button" class="small dismiss">Close</button>
         </div>
       </header>
-      <div style="max-height:46vh;overflow-y:auto;">${cards}</div>
-      <details style="margin-top:10px;">
-        <summary style="cursor:pointer;font-weight:600;font-size:13.5px;">+ New Scheduled Cron</summary>
-        <form id="m18-new-cron-form" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+      <div class="m18-scroll-list">${cards}</div>
+      <details class="m18-details">
+        <summary>+ New Scheduled Cron</summary>
+        <form id="m18-new-cron-form" class="m18-form">
           <input name="name" required placeholder="Job name (e.g. Morning health check)">
           <div class="m18-preset-row">
             <button type="button" class="m18-pill" data-pre="*/15 * * * *">Every 15m</button>
@@ -431,10 +429,10 @@
           </div>
           <input name="schedule" required placeholder="Cron expression (e.g. 0 9 * * *)">
           <textarea name="prompt" rows="3" required placeholder="What should the bot do when this runs?"></textarea>
-          <label style="font-size:12.5px;">Project / Bot
+          <label class="m18-label">Project / Bot
             <select name="bot_id">${botOptions}</select>
           </label>
-          <label style="font-size:12.5px;"><input type="checkbox" name="deliver_chat" checked> Post summary into bot thread</label>
+          <label class="m18-label"><input type="checkbox" name="deliver_chat" checked> Post summary into bot thread</label>
           <button type="submit" class="primary small">Create Schedule</button>
         </form>
       </details>
@@ -501,11 +499,11 @@
     const p = prefsRes.prefs;
     const dlg = getOrMakeDialog('m18-look-dialog');
     dlg.innerHTML = `
-      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h2 style="margin:0;font-size:17px;">Bot Appearance &amp; Controls</h2>
+      <header class="m18-dlg-head">
+        <h2>Bot Appearance &amp; Controls</h2>
         <button type="button" class="small dismiss">Close</button>
       </header>
-      <div style="font-size:12.5px;font-weight:600;">Bot Avatar</div>
+      <div class="m18-label">Bot Avatar</div>
       <div class="m18-avatar-grid">
         ${(state.assets.avatars || []).map(a => `
           <button type="button" class="m18-pick ${p.avatar === a.file ? 'selected' : ''}" data-av="${esc(a.file)}">
@@ -513,30 +511,32 @@
           </button>
         `).join('')}
       </div>
-      <div style="font-size:12.5px;font-weight:600;">Thread Background</div>
+      <div class="m18-label">Thread Background</div>
       <div class="m18-bg-grid">
-        ${(state.assets.backgrounds || []).map(b => `
+        ${(state.assets.backgrounds || []).map(b => {
+          const tCls = b.file ? 'm18-bg-thumb-' + b.file.replace(/^bg-/, '').replace(/\.(jpg|png|svg|webp)$/i, '') : '';
+          return `
           <button type="button" class="m18-pick ${p.background === b.file ? 'selected' : ''}" data-bg="${esc(b.file)}">
-            <div class="m18-bg-thumb" style="${b.url ? `background-image:url('${esc(b.url)}')` : ''}"></div>
+            <div class="m18-bg-thumb ${tCls}"></div>
             <span>${esc(b.label)}</span>
-          </button>
-        `).join('')}
+          </button>`;
+        }).join('')}
       </div>
-      <form id="m18-prefs-form" style="display:flex;flex-direction:column;gap:8px;">
-        <label style="font-size:12.5px;">Quick-action prompt chips (comma-separated)
+      <form id="m18-prefs-form" class="m18-form">
+        <label class="m18-label">Quick-action prompt chips (comma-separated)
           <input name="quick_chips" value="${esc((p.quick_chips || []).join(', '))}">
         </label>
-        <label style="font-size:12.5px;">Notifications
+        <label class="m18-label">Notifications
           <select name="notify_mode">
             <option value="all" ${p.notify_mode === 'all' ? 'selected' : ''}>All replies &amp; alerts</option>
             <option value="alerts" ${p.notify_mode === 'alerts' ? 'selected' : ''}>Approvals &amp; errors only</option>
             <option value="muted" ${p.notify_mode === 'muted' ? 'selected' : ''}>Muted (quiet)</option>
           </select>
         </label>
-        <label style="font-size:12.5px;">Workspace directory (for Git status chip)
+        <label class="m18-label">Workspace directory (for Git status chip)
           <input name="workspace_path" placeholder="/path/to/repo" value="${esc(p.workspace_path || '')}">
         </label>
-        <label style="font-size:12.5px;"><input type="checkbox" name="safe_mode" ${p.safe_mode ? 'checked' : ''}> Safe Mode (plan-only / read-only reminder)</label>
+        <label class="m18-label"><input type="checkbox" name="safe_mode" ${p.safe_mode ? 'checked' : ''}> Safe Mode (plan-only / read-only reminder)</label>
         <button type="submit" class="primary small">Save</button>
       </form>
     `;
@@ -589,11 +589,11 @@
       ...state.bots.map(b => ({ label: `🤖 Jump to ${b.name}`, sub: b.role || b.id, run: () => jumpToBot(b.id) })),
     ];
     dlg.innerHTML = `
-      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <h2 style="margin:0;font-size:16px;">Command Palette</h2>
+      <header class="m18-dlg-head">
+        <h2>Command Palette</h2>
         <button type="button" class="small dismiss">Esc</button>
       </header>
-      <input id="m18-cmd-input" type="search" placeholder="Jump to bot, cron, or action…" style="width:100%;padding:8px 10px;border-radius:10px;">
+      <input id="m18-cmd-input" class="m18-cmd-input" type="search" placeholder="Jump to bot, cron, or action…">
       <div id="m18-cmd-list" class="m18-cmd-list"></div>
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
@@ -601,7 +601,7 @@
     const render = q => {
       const low = q.toLowerCase();
       const filtered = items.filter(it => !low || it.label.toLowerCase().includes(low) || it.sub.toLowerCase().includes(low));
-      listEl.innerHTML = filtered.map((it, i) => `<button type="button" class="m18-cmd-item" data-i="${i}"><span>${esc(it.label)}</span><small style="opacity:.65">${esc(it.sub)}</small></button>`).join('');
+      listEl.innerHTML = filtered.map((it, i) => `<button type="button" class="m18-cmd-item" data-i="${i}"><span>${esc(it.label)}</span><small class="m18-sub">${esc(it.sub)}</small></button>`).join('');
       listEl.onclick = e => {
         const b = e.target.closest('[data-i]');
         if (!b) return;
@@ -619,11 +619,11 @@
   function openUpdatesModal() {
     const dlg = getOrMakeDialog('m18-upd-dialog');
     dlg.innerHTML = `
-      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h2 style="margin:0;font-size:17px;">Hermes Mesh Updates</h2>
+      <header class="m18-dlg-head">
+        <h2>Hermes Mesh Updates</h2>
         <button type="button" class="small dismiss">Close</button>
       </header>
-      <p style="font-size:13.5px;margin:0 0 8px 0;"><strong>Host version:</strong> v${esc(state.overview?.version || '1.8.0')}<br><strong>Plugin version:</strong> hermes-mesh v${esc(state.overview?.plugin_version || '1.8.0')}</p>
+      <p class="m18-upd-copy"><strong>Host version:</strong> v${esc(state.overview?.version || '1.8.0')}<br><strong>Plugin version:</strong> hermes-mesh v${esc(state.overview?.plugin_version || '1.8.0')}</p>
       <p class="note">To update on your server, run <code>hermes plugin update hermes-mesh</code> or check <a href="https://meshchief.com/hermes/" target="_blank" rel="noopener">meshchief.com/hermes/</a>.</p>
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
@@ -631,7 +631,11 @@
   }
 
   // ---- 7. Boot & Reactive Sync ----
+  let refreshing = false;
   async function refreshOverview() {
+    if (refreshing) return;
+    if (document.getElementById('home')?.hidden) return;
+    refreshing = true;
     try {
       const [ov, botsRes] = await Promise.all([
         api('/api/mesh18/overview'),
@@ -643,7 +647,10 @@
       renderStatusBar();
       decorateRoster();
       ensureChatChrome();
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      refreshing = false;
+    }
   }
 
   window.addEventListener('keydown', e => {
@@ -653,17 +660,22 @@
     }
   });
 
-  // Observe bot title changes & roster redraws to keep avatars, backgrounds & crons in sync
+  // Observe bot title changes, home visibility & roster redraws to keep avatars, backgrounds & crons in sync
   const observer = new MutationObserver(() => {
-    decorateRoster();
+    if (!state.overview && !document.getElementById('home')?.hidden) {
+      refreshOverview();
+    } else {
+      decorateRoster();
+    }
     const bid = activeBotId();
     if (bid && bid !== state.currentBot) syncActiveBot(bid);
   });
 
   function boot() {
     refreshOverview();
+    setTimeout(() => { if (!state.overview) refreshOverview(); }, 1200);
     const target = document.querySelector('.workspace') || document.body;
-    observer.observe(target, { childList: true, subtree: true, characterData: true });
+    observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
     setInterval(refreshOverview, 20000);
   }
 
