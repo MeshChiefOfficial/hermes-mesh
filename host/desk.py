@@ -2215,6 +2215,8 @@ def make_app(desk, origin):
         elif name == "sw.js":
             headers["Content-Type"] = "application/javascript; charset=utf-8"
             headers["Service-Worker-Allowed"] = "/"
+        if name.endswith((".html", ".js", ".css")):
+            headers["Cache-Control"] = "no-cache"
         return web.FileResponse(WEB / name, headers=headers)
 
     app.add_routes(
