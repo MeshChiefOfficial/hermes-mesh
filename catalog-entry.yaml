@@ -3,7 +3,7 @@
 # and replacing REPO_URL, MAINTAINER, and PINNED_40_CHAR_COMMIT_SHA below.
 name: hermes-mesh
 title: Hermes Mesh
-repo: https://github.com/YourGPUBot/hermes-mesh
+repo: https://github.com/MeshChiefOfficial/hermes-mesh
 sha: "0000000000000000000000000000000000000000"
 version: "1.8.0"
 description: |
@@ -23,12 +23,12 @@ description: |
   - Local companion server runs on the host you configure (127.0.0.1 by default, or private Tailscale Serve when enabled during `hermes mesh setup`).
   - Stores project chats, generated files, and paired device sessions locally under `~/.local/share/bot-desk/state`.
   - No self-updater or third-party cloud relay; updates follow normal `hermes plugins update hermes-mesh`.
-maintainer: YourGPUBot
+maintainer: MeshChiefOfficial
 tier: community
 category: platform
 docs_url: https://meshchief.com/hermes/
 requires_hermes: ">=0.23.0"
-image: https://raw.githubusercontent.com/OWNER/hermes-mesh-plugin/0000000000000000000000000000000000000000/assets/icon.png
+image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/main/assets/icon.png
 readme: true
 platforms:
   - linux
