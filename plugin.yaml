@@ -1,0 +1,46 @@
+manifest_version: 2
+name: hermes-mesh
+version: "1.8.0"
+kind: standalone
+description: >-
+  Mobile and web companion for Hermes Agent with project chats, bot avatars and
+  thread backgrounds, per-project cron scheduling with an automatic System bucket,
+  an automatic Plan -> Execute -> Review -> Auto-Replan Kanban board, optional
+  MeshChief live browser tab takeover, and local project recall tools.
+author: "Hermes Mesh"
+license: MIT
+platforms:
+  - linux
+requires_hermes: ">=0.23.0"
+tags:
+  - mobile
+  - kanban
+  - projects
+  - browser
+  - meshchief
+  - companion
+capabilities: []
+provides_tools:
+  - mesh_project_status
+  - mesh_host_info
+  - mesh_create_decision
+  - mesh_list_decisions
+  - mesh_create_bot
+  - mesh_link_routine
+config_schema:
+  state_dir:
+    type: str
+    default: ""
+    description: "Optional override for the Hermes Mesh state directory (defaults to ~/.local/share/bot-desk/state)."
+  host_port:
+    type: int
+    default: 8748
+    description: "Local TCP port used by `hermes mesh setup` and `hermes mesh serve`."
+  plan_loop_default:
+    type: bool
+    default: false
+    description: "Enable the Plan -> Execute -> Review -> Auto-Replan loop by default for new project runs."
+  transport:
+    type: str
+    default: "auto"
+    description: "Remote access transport: auto (uses Tailscale if connected, else localhost), tailscale, or local. MeshChief Relay support coming soon."

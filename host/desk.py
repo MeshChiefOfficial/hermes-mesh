@@ -1,0 +1,2417 @@
+"""Single-owner Hermes Mesh for an existing Hermes installation."""
+
+import argparse
+import asyncio
+import contextlib
+import fcntl
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import quote, urlsplit
+import uuid
+
+from aiohttp import web
+from bridge import HermesTurn
+from desk_io import field, read_file, request_data
+from reply_media import image_type, store_agent_image
+from meshchief_browser import ResearchTabs
+
+if __package__:
+    from . import companion, extensions, mesh18, receipts, routines, studio
+else:
+    import companion
+    import extensions
+    import mesh18
+    import receipts
+    import routines
+    import studio
+
+VERSION = "1.8.0"
+WEB = Path(__file__).resolve().parent / "web"
+STATIC = {
+    "index.html",
+    "ui.js",
+    "style.css",
+    "mesh18.js",
+    "mesh18.css",
+    "replies.js",
+    "browser.js",
+    "markdown-it.min.js",
+    "icon-192.png",
+    "icon-512.png",
+    "manifest.webmanifest",
+    "sw.js",
+}
+DAY = 86400
+MAX_REPLANS = 2
+
+
+def _extract_fenced_json(text, tag):
+    """Extract the last fenced JSON object block with the given tag, or fallback JSON."""
+    matches = re.findall(rf"```{re.escape(tag)}\s*(\{{.*?\}})\s*```", text or "", re.S)
+    for raw in reversed(matches):
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass
+    # Fallback: try last bare JSON object in the response
+    start = (text or "").rfind("{")
+    end = (text or "").rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass
+    return {}
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def database(state):
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(state / "desk.sqlite", isolation_level=None, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY, expires REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, hash TEXT UNIQUE, origin TEXT, expires REAL, label TEXT);
+        CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,session TEXT,model TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS project_notes(bot TEXT PRIMARY KEY,body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS outcomes(turn TEXT PRIMARY KEY,data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS permission_receipts(turn TEXT,prompt_id TEXT,option TEXT NOT NULL,title TEXT NOT NULL,
+            PRIMARY KEY(turn,prompt_id));
+        CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY,bot TEXT,prompt TEXT,reply TEXT DEFAULT '',
+            state TEXT,started REAL,ended REAL,activity TEXT DEFAULT '{}');
+        CREATE INDEX IF NOT EXISTS bot_history ON turns(bot,started);
+        CREATE TABLE IF NOT EXISTS reads(device TEXT,bot TEXT,seen REAL,PRIMARY KEY(device,bot));
+    """)
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
+    for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
+                            ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
+                            ("task_root","TEXT"),("candidate","TEXT"),
+                            ("board_dismissed","INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE turns ADD COLUMN {name} {definition}")
+    db.execute("""CREATE TABLE IF NOT EXISTS file_receipts(turn TEXT, name TEXT, sha TEXT NOT NULL,
+                  size INTEGER NOT NULL, PRIMARY KEY(turn,name))""")
+    db.execute("CREATE INDEX IF NOT EXISTS task_history ON turns(bot,task_root,started)")
+    db.execute("""CREATE TABLE IF NOT EXISTS decisions(
+        id TEXT PRIMARY KEY,
+        bot TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT DEFAULT '',
+        priority TEXT DEFAULT 'normal',
+        status TEXT DEFAULT 'open',
+        options TEXT DEFAULT '[]',
+        answer TEXT DEFAULT '',
+        created REAL NOT NULL,
+        updated REAL NOT NULL
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS decisions_bot_status ON decisions(bot,status,updated)")
+    bot_cols = {r["name"] for r in db.execute("PRAGMA table_info(bots)")}
+    for name, definition in (
+        ("role", "TEXT DEFAULT ''"),
+        ("color", "TEXT DEFAULT ''"),
+        ("starred", "INTEGER NOT NULL DEFAULT 0"),
+        ("edit_mode", "TEXT NOT NULL DEFAULT 'default'"),
+    ):
+        if name not in bot_cols:
+            db.execute(f"ALTER TABLE bots ADD COLUMN {name} {definition}")
+    routines.init_tables(db)
+    studio.seed_studio_bots(db)
+    return db
+
+
+def enrollment(db):
+    code = secrets.token_hex(10)
+    db.execute("DELETE FROM invites WHERE expires<=?", (time.time(),))
+    db.execute("INSERT INTO invites VALUES(?,?)", (digest(code), time.time() + 600))
+    return code
+
+
+async def check_runtime(binary, home, folder):
+    """Check the same ACP operations used to start and reopen a project, without a model prompt."""
+    def adapter():
+        return HermesTurn([str(binary)], {**os.environ, "HERMES_HOME": str(home)}, folder,
+                          None, None, None, None, client_name="Hermes Mesh")
+
+    worker = adapter()
+    stage = "initialize ACP v1"
+    args = {"cwd": str(folder), "mcpServers": []}
+    try:
+        async with asyncio.timeout(60):
+            await worker.initialize()
+            stage = "create a project session"
+            info = await worker.call("session/new", args)
+            sid = info.get("sessionId")
+            if not isinstance(sid, str) or not sid:
+                raise ValueError("Missing session ID")
+            stage = "reopen the project session"
+            await worker.close()
+            worker = adapter()
+            await worker.initialize()
+            await worker.call("session/load", {**args, "sessionId": sid})
+            return [{"modelId": m["modelId"], "name": m.get("name") or m["modelId"]}
+                    for m in (info.get("models") or {}).get("availableModels", [])
+                    if isinstance(m, dict) and m.get("modelId")]
+    except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        raise RuntimeError(f"Hermes could not {stage}. Check your ACP installation, gateway and selected profile.") from exc
+    finally:
+        await worker.close()
+
+
+def runtime_doctor(binary, home):
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="hermes-mesh-check-") as work:
+        try:
+            models = asyncio.run(check_runtime(binary, home, Path(work)))
+        except RuntimeError as exc:
+            raise SystemExit(str(exc))
+    print(f"Hermes ACP v1 passed session creation and reload. {len(models)} selectable models advertised.")
+
+
+class LiveStream:
+    """Wake paired foreground clients when host chat or project state changes."""
+
+    def __init__(self, db, authenticate):
+        self.authenticate = authenticate
+        self.sequence = 0
+        self.changed = asyncio.Event()
+        self.closed = False
+        self.clients = 0
+        db.create_function("notify_mesh_clients", 0, self.notify)
+        watched = {
+            "turns": ("state", "reply", "phase", "activity"),
+            "bots": ("name", "model", "starred", "edit_mode"),
+            "decisions": ("status", "answer", "title"),
+        }
+        for table, columns in watched.items():
+            events = ["INSERT", "DELETE", "UPDATE OF " + ",".join(columns)]
+            changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
+            for event in events:
+                cond = f" WHEN {changed}" if event.startswith("UPDATE") else ""
+                db.execute(
+                    f"CREATE TEMP TRIGGER live_mesh_{table}_{event.split()[0]} AFTER {event} ON main.{table}"
+                    f"{cond} BEGIN SELECT notify_mesh_clients(); END"
+                )
+
+    def notify(self):
+        self.sequence += 1
+        self.changed.set()
+        self.changed = asyncio.Event()
+
+    async def shutdown(self, app):
+        self.closed = True
+        self.notify()
+
+    async def stream(self, req):
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": "text/event-stream",
+                "Cache-Control": "private, no-store",
+                "X-Accel-Buffering": "no",
+                "X-Content-Type-Options": "nosniff",
+            }
+        )
+        await response.prepare(req)
+        cursor = -1
+        self.clients += 1
+        try:
+            while not self.closed and self.authenticate(req):
+                changed = self.changed
+                if cursor != self.sequence:
+                    cursor = self.sequence
+                    await response.write(b"data: refresh\n\n")
+                    await asyncio.sleep(0.08)
+                else:
+                    try:
+                        await asyncio.wait_for(changed.wait(), 15)
+                    except TimeoutError:
+                        await response.write(b": heartbeat\n\n")
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            self.clients = max(0, self.clients - 1)
+        return response
+
+
+class VoicePool:
+    """Warm persistent local faster-whisper worker (generic, optional, idle-reaped)."""
+
+    IDLE_SECONDS = 600
+
+    def __init__(self, state):
+        self.state = state
+        self.lock = asyncio.Lock()
+        self.proc = None
+        self.idle_handle = None
+        self.python, self.model = self._discover()
+        self.ready = bool(self.python and self.model and shutil.which("ffmpeg"))
+
+    def _discover(self):
+        py = os.environ.get("DESK_WHISPER_PYTHON", "").strip()
+        model = os.environ.get("DESK_WHISPER_MODEL", "").strip()
+        if not py:
+            cand = self.state.parent / "whisper-venv/bin/python"
+            if cand.is_file():
+                py = str(cand)
+        if not py:
+            try:
+                import importlib.util
+                if importlib.util.find_spec("faster_whisper"):
+                    py = sys.executable
+            except Exception:
+                pass
+        if not model:
+            for root in (self.state / "whisper-models", self.state.parent / "whisper-models"):
+                if root.is_dir():
+                    hits = sorted(root.glob("**/model.bin"))
+                    if hits:
+                        model = str(hits[-1].parent)
+                        break
+        if py and not model:
+            model = "small"
+        if py and not Path(py).is_file():
+            py = ""
+        return py, model
+
+    def _reset_idle(self):
+        if self.idle_handle:
+            self.idle_handle.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+            self.idle_handle = loop.call_later(self.IDLE_SECONDS, lambda: asyncio.create_task(self.close()))
+        except RuntimeError:
+            self.idle_handle = None
+
+    async def _ensure_started(self):
+        if self.proc and self.proc.returncode is None:
+            return
+        worker = Path(__file__).resolve().parent / "voice_worker.py"
+        env = {**os.environ}
+        if Path(self.model).is_dir():
+            env["HF_HUB_OFFLINE"] = "1"
+        self.proc = await asyncio.create_subprocess_exec(
+            self.python, str(worker), self.model,
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        line = await asyncio.wait_for(self.proc.stdout.readline(), 45)
+        if not line:
+            await self.close()
+            raise RuntimeError("Local Whisper worker exited during startup.")
+        info = json.loads(line.decode("utf-8", "replace"))
+        if not info.get("ready"):
+            await self.close()
+            raise RuntimeError("Local Whisper worker failed to initialize.")
+
+    async def warm(self):
+        if not self.ready:
+            return False
+        async with self.lock:
+            await self._ensure_started()
+            self._reset_idle()
+            return True
+
+    async def transcribe(self, audio_bytes):
+        if not self.ready:
+            raise web.HTTPServiceUnavailable(text="Local Whisper voice is not configured on this host.")
+        if not audio_bytes or len(audio_bytes) > 6 * 1024 * 1024:
+            raise web.HTTPBadRequest(text="Audio clip must be between 1 byte and 6 MB.")
+        async with self.lock:
+            await self._ensure_started()
+            self._reset_idle()
+            with tempfile.NamedTemporaryFile(prefix="mesh-voice-", suffix=".bin", dir=self.state, delete=False) as tf:
+                tf.write(audio_bytes)
+                tmp_path = Path(tf.name)
+            try:
+                self.proc.stdin.write((json.dumps({"path": str(tmp_path)}) + "\n").encode())
+                await self.proc.stdin.drain()
+                line = await asyncio.wait_for(self.proc.stdout.readline(), 60)
+                if not line:
+                    await self.close()
+                    raise web.HTTPBadRequest(text="Voice worker stopped unexpectedly.")
+                res = json.loads(line.decode("utf-8", "replace"))
+                if not res.get("ok"):
+                    raise web.HTTPBadRequest(text=res.get("error") or "Could not transcribe audio.")
+                return {"text": res.get("text", ""), "ms": res.get("ms", 0)}
+            except TimeoutError:
+                await self.close()
+                raise web.HTTPGatewayTimeout(text="Transcription timed out.")
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+    async def close(self):
+        if self.idle_handle:
+            self.idle_handle.cancel()
+            self.idle_handle = None
+        proc, self.proc = self.proc, None
+        if proc and proc.returncode is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write(b'{"cmd":"quit"}\n')
+                    await proc.stdin.drain()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), 2)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+
+class TTSPool:
+    """Lazy warm local neural TTS worker (Kokoro-82M via kokoro-onnx), auto-stops after idle."""
+
+    VOICES = ("af_heart", "am_michael", "bf_emma")
+    ACKS = (
+        "One sec, let me check on that.",
+        "Let me look into that.",
+        "Give me a moment while I check.",
+    )
+
+    def __init__(self, state):
+        self.state = state
+        self.proc = None
+        self.lock = asyncio.Lock()
+        self.idle_handle = None
+        self.ack_dir = state / "tts-acks"
+        self.ack_cache = {}
+        self.worker_script = Path(__file__).resolve().parent / "tts_worker.py"
+        self.python_bin, self.tts_dir = self._discover()
+        self._load_disk_acks()
+
+    def _ack_file(self, text, voice):
+        return self.ack_dir / f"{digest(voice + ':' + text)[:16]}.wav"
+
+    def _load_disk_acks(self):
+        for phrase in self.ACKS:
+            p = self._ack_file(phrase, "af_heart")
+            if p.is_file():
+                try:
+                    data = p.read_bytes()
+                    if len(data) >= 44 and data[:4] == b"RIFF":
+                        self.ack_cache[(phrase, "af_heart")] = data
+                except OSError:
+                    pass
+
+    def _discover(self):
+        py = os.environ.get("DESK_TTS_PYTHON", "").strip()
+        tdir = os.environ.get("DESK_TTS_DIR", "").strip()
+        if not py or not tdir or not self.worker_script.is_file():
+            return "", ""
+        if not Path(py).is_file():
+            return "", ""
+        model_file = Path(tdir) / os.environ.get("DESK_TTS_MODEL", "kokoro-v1.0.onnx")
+        voices_file = Path(tdir) / os.environ.get("DESK_TTS_VOICES", "voices-v1.0.bin")
+        if not model_file.is_file() or not voices_file.is_file():
+            return "", ""
+        return py, tdir
+
+    @property
+    def ready(self):
+        return bool(self.python_bin and self.tts_dir)
+
+    def _reset_idle(self):
+        if self.idle_handle:
+            self.idle_handle.cancel()
+        loop = asyncio.get_running_loop()
+        self.idle_handle = loop.call_later(300, lambda: asyncio.create_task(self.close()))
+
+    async def _ensure_started(self):
+        if self.proc and self.proc.returncode is None:
+            return
+        env = {**os.environ, "DESK_TTS_DIR": self.tts_dir}
+        self.proc = await asyncio.create_subprocess_exec(
+            self.python_bin,
+            str(self.worker_script),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+            limit=16 * 1024 * 1024,
+        )
+        line = await asyncio.wait_for(self.proc.stdout.readline(), 45)
+        if not line:
+            await self.close()
+            raise RuntimeError("Local TTS worker exited during startup.")
+        info = json.loads(line.decode("utf-8", "replace"))
+        if not info.get("ready"):
+            await self.close()
+            raise RuntimeError("Local TTS worker failed to initialize.")
+
+    async def warm(self):
+        if not self.ready:
+            return False
+        async with self.lock:
+            await self._ensure_started()
+            self._reset_idle()
+        for phrase in self.ACKS:
+            if (phrase, "af_heart") not in self.ack_cache:
+                try:
+                    await self.synthesize(phrase, "af_heart")
+                except Exception:
+                    break
+        return True
+
+    async def synthesize(self, text, voice="af_heart"):
+        import base64
+
+        if not self.ready:
+            raise web.HTTPServiceUnavailable(text="Local neural TTS is not configured on this host.")
+        clean = " ".join(str(text or "").split())[:600]
+        if not clean:
+            raise web.HTTPBadRequest(text="Provide text to speak.")
+        v = voice if voice in self.VOICES else "af_heart"
+        cached = self.ack_cache.get((clean, v))
+        if cached:
+            return cached
+        async with self.lock:
+            await self._ensure_started()
+            self._reset_idle()
+            try:
+                self.proc.stdin.write((json.dumps({"text": clean, "voice": v}) + "\n").encode())
+                await self.proc.stdin.drain()
+                line = await asyncio.wait_for(self.proc.stdout.readline(), 30)
+                if not line:
+                    await self.close()
+                    raise web.HTTPServiceUnavailable(text="TTS worker stopped unexpectedly.")
+                res = json.loads(line.decode("utf-8", "replace"))
+                if not res.get("ok") or not res.get("wav"):
+                    raise web.HTTPServiceUnavailable(text=res.get("error") or "TTS synthesis failed.")
+                wav = base64.b64decode(res["wav"], validate=True)
+                if len(wav) < 44 or wav[:4] != b"RIFF":
+                    raise web.HTTPServiceUnavailable(text="Invalid TTS audio.")
+                if clean in self.ACKS and len(self.ack_cache) < 32:
+                    self.ack_cache[(clean, v)] = wav
+                    try:
+                        self.ack_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        self._ack_file(clean, v).write_bytes(wav)
+                    except OSError:
+                        pass
+                return wav
+            except TimeoutError:
+                await self.close()
+                raise web.HTTPServiceUnavailable(text="TTS synthesis timed out.")
+
+    async def close(self):
+        if self.idle_handle:
+            self.idle_handle.cancel()
+            self.idle_handle = None
+        proc, self.proc = self.proc, None
+        if proc and proc.returncode is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write(b'{"cmd":"quit"}\n')
+                    await proc.stdin.drain()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), 2)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+
+class Desk:
+    def __init__(self, state, home, binary):
+        self.state, self.home, self.binary = state, home, binary
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.lock = (state / "host.lock").open("a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.db = database(state)
+        self.active = {}
+        self.db.execute(
+            "UPDATE turns SET state='interrupted',phase='Host restarted before Hermes returned a final result.',ended=? WHERE state='working'",
+            (time.time(),),
+        )
+        self.research = ResearchTabs(self, state)
+        self.models = []
+        self.ready = False
+        self.probe_task = None
+        self.check_error = ""
+        self.project_checks = {}
+        self.project_status = {}
+        self.warm_workers = {}
+        self.warm_background = set()
+        self.closing = False
+        self.live = LiveStream(self.db, self.authenticate)
+        self.extensions = extensions.ExtensionManager(state, self)
+        self.voice = VoicePool(state)
+        self.tts = TTSPool(state)
+
+    def authenticate(self, req):
+        token = req.cookies.get("desk_session", "")
+        origin = req.get("origin", "")
+        row = self.db.execute(
+            "SELECT id FROM devices WHERE hash=? AND origin=? AND expires>?",
+            (digest(token), origin, time.time()),
+        ).fetchone()
+        return row[0] if row else None
+
+    def folder(self, bot):
+        path = self.state / "workspaces" / bot
+        path.mkdir(mode=0o700, exist_ok=True, parents=True)
+        if path.is_symlink():
+            raise web.HTTPConflict(text="Project workspace has moved.")
+        return path
+
+    def bot(self, req):
+        row = self.db.execute(
+            "SELECT * FROM bots WHERE id=?", (req.match_info["bot"],)
+        ).fetchone()
+        if not row:
+            raise web.HTTPNotFound(text="Project not found.")
+        return row
+
+    def device_digest(self, req, token):
+        return digest(token)
+
+    async def pair(self, req):
+        data = await request_data(req)
+        code = field(data, "key", 64).lower().replace("-", "")
+        token = secrets.token_urlsafe(32)
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            if not self.db.execute(
+                "DELETE FROM invites WHERE hash=? AND expires>?",
+                (digest(code), time.time()),
+            ).rowcount:
+                raise web.HTTPUnauthorized(
+                    text="This pairing code expired or has already been used. Run hermes-mesh pair for a new code."
+                )
+            self.db.execute("DELETE FROM devices WHERE expires<=?", (time.time(),))
+            device_id = uuid.uuid4().hex[:12]
+            # New devices start caught up: existing history is not "unread" on a freshly paired phone.
+            self.db.execute("INSERT OR REPLACE INTO reads(device,bot,seen) SELECT ?,id,? FROM bots", (device_id, time.time()))
+            self.db.execute(
+                "INSERT INTO devices VALUES(?,?,?,?,?)",
+                (
+                    device_id,
+                    digest(token),
+                    req["origin"],
+                    time.time() + 180 * DAY,
+                    field(data, "label", 80, False) or "Paired device",
+                ),
+            )
+        res = web.json_response({"paired": True})
+        res.set_cookie(
+            "desk_session",
+            token,
+            httponly=True,
+            secure=req["origin"].startswith("https:"),
+            samesite="Strict",
+            max_age=180 * DAY,
+        )
+        return res
+
+    async def pair_handoff(self, req):
+        code = enrollment(self.db)
+        origin = req["origin"]
+        intent = (
+            "intent://pair?server="
+            + quote(origin, safe="")
+            + "&code="
+            + code
+            + "#Intent;scheme=hermesmesh;package=dev.botdesk.companion;end"
+        )
+        return web.json_response({"origin": origin, "code": code, "intent": intent, "expires_in": 600})
+
+    async def android_apk(self, req):
+        apk = self.state / "hermes-mesh.apk"
+        if not apk.is_file():
+            raise web.HTTPNotFound(text="Android APK not staged on this host.")
+        return web.FileResponse(
+            apk,
+            headers={
+                "Content-Type": "application/vnd.android.package-archive",
+                "Content-Disposition": f'attachment; filename="Hermes-Mesh-{VERSION}.apk"',
+            },
+        )
+
+    async def logout(self, req):
+        self.db.execute("DELETE FROM devices WHERE id=?", (req["device"],))
+        res = web.json_response({})
+        res.del_cookie("desk_session")
+        return res
+
+    async def projects(self, req):
+        if req.method == "POST":
+            data = await request_data(req)
+            bot = uuid.uuid4().hex
+            role = field(data, "role", 240, False)
+            color = field(data, "color", 24, False)
+            if color not in ("", "fern", "iris", "lake", "coral", "gold", "slate"):
+                color = ""
+            self.db.execute(
+                "INSERT INTO bots(id,name,role,color) VALUES(?,?,?,?)",
+                (bot, field(data, "name", 80), role, color),
+            )
+            return web.json_response({"id": bot}, status=201)
+        bots = self.db.execute(
+            """SELECT b.id,b.name,b.model,COALESCE(b.kind,'project') AS kind,
+            COALESCE(b.role,'') AS role,COALESCE(b.color,'') AS color,
+            COALESCE(b.starred,0) AS starred,COALESCE(b.edit_mode,'default') AS edit_mode,
+            (SELECT t.prompt FROM turns t WHERE t.bot=b.id
+            AND coalesce(t.phase,'')!='Board update' ORDER BY t.started DESC,t.id DESC LIMIT 1) AS last_task,
+            COALESCE((SELECT MAX(COALESCE(t.ended, t.started)) FROM turns t WHERE t.bot=b.id
+            AND coalesce(t.phase,'')!='Board update'), 0) AS last_activity,
+            (SELECT count(*) FROM turns t WHERE t.bot=b.id
+            AND t.ended>coalesce(r.seen,0)) AS unread,
+            (SELECT count(*) FROM decisions d WHERE d.bot=b.id AND d.status='open') AS open_decisions
+            FROM bots b LEFT JOIN reads r ON r.device=? AND b.id=r.bot
+            ORDER BY COALESCE(b.starred,0) DESC, last_activity DESC, b.rowid""",
+            (req["device"],),
+        )
+        all_rows = [{**b, "starred": bool(b["starred"]), "permissions":len(self.active.get(b["id"],{}).get("permissions",{}))} for b in bots]
+        total_open_decisions = sum(b["open_decisions"] for b in all_rows)
+        return web.json_response(
+            {
+                "bots": [b for b in all_rows if b["kind"] == "project"],
+                "studio_bots": [b for b in all_rows if b["kind"] != "project"],
+                "device":req["device"],
+                "ready": self.ready,
+                "check_error": self.check_error,
+                "checking": bool(self.probe_task and not self.probe_task.done()),
+                "models": self.models,
+                "meshchief": bool(self.research.server),
+                "voice_local": self.voice.ready,
+                "tts_local": self.tts.ready,
+                "transport": "tailscale" if (req["origin"].startswith("https://") and ".ts.net" in req["origin"]) else "local",
+                "open_decisions": total_open_decisions,
+                "app_settings": studio.load_app_settings(self.state),
+                "extensions": self.extensions.list_extensions(),
+                "version": VERSION,
+            }
+        )
+
+    def _serialize_decision(self, row, bot_map):
+        meta = bot_map.get(row["bot"], {"name": row["bot"], "color": "slate", "kind": "project"})
+        try:
+            opts = json.loads(row["options"] or "[]")
+            if not isinstance(opts, list):
+                opts = []
+        except ValueError:
+            opts = []
+        return {
+            "id": row["id"],
+            "bot_id": row["bot"],
+            "bot_name": meta["name"],
+            "bot_color": meta["color"],
+            "title": row["title"],
+            "detail": row["detail"] or "",
+            "priority": row["priority"] or "normal",
+            "status": row["status"] or "open",
+            "options": [str(o)[:120] for o in opts[:6]],
+            "answer": row["answer"] or "",
+            "created": row["created"],
+            "updated": row["updated"],
+        }
+
+    async def decisions(self, req):
+        bot_map = {
+            r["id"]: {"name": r["name"], "color": r["color"] or "", "kind": r["kind"] or "project"}
+            for r in self.db.execute("SELECT id,name,COALESCE(color,'') AS color,COALESCE(kind,'project') AS kind FROM bots")
+        }
+        if req.method == "POST":
+            body = await request_data(req)
+            act = field(body, "action", 32)
+            now = time.time()
+            if act == "create":
+                bot_id = field(body, "bot_id", 80)
+                if bot_id not in bot_map:
+                    raise web.HTTPBadRequest(text="Unknown bot.")
+                title = field(body, "title", 240)
+                detail = field(body, "detail", 4000, False)
+                priority = field(body, "priority", 24, False) or "normal"
+                if priority not in ("urgent", "normal", "low"):
+                    priority = "normal"
+                raw_opts = body.get("options") if isinstance(body.get("options"), list) else []
+                opts = [str(o).strip()[:120] for o in raw_opts if str(o).strip()][:6]
+                did = uuid.uuid4().hex
+                self.db.execute(
+                    "INSERT INTO decisions(id,bot,title,detail,priority,status,options,answer,created,updated) VALUES(?,?,?,?,?,'open',?,'',?,?)",
+                    (did, bot_id, title, detail, priority, json.dumps(opts), now, now),
+                )
+                row = self.db.execute("SELECT * FROM decisions WHERE id=?", (did,)).fetchone()
+                return web.json_response({"decision": self._serialize_decision(row, bot_map)}, status=201)
+            if act in ("answer", "acknowledge", "dismiss", "reopen"):
+                did = field(body, "id", 64)
+                row = self.db.execute("SELECT * FROM decisions WHERE id=?", (did,)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Decision not found.")
+                answer = field(body, "answer", 2000, False)
+                status = {
+                    "answer": "answered",
+                    "acknowledge": "acknowledged",
+                    "dismiss": "dismissed",
+                    "reopen": "open",
+                }[act]
+                if act == "acknowledge" and not answer:
+                    answer = "Acknowledged"
+                self.db.execute(
+                    "UPDATE decisions SET status=?, answer=?, updated=? WHERE id=?",
+                    (status, answer if act != "reopen" else "", now, did),
+                )
+                updated = self.db.execute("SELECT * FROM decisions WHERE id=?", (did,)).fetchone()
+                return web.json_response({"decision": self._serialize_decision(updated, bot_map)})
+            raise web.HTTPBadRequest(text="Unknown decision action.")
+
+        open_rows = self.db.execute(
+            """SELECT * FROM decisions WHERE status='open'
+               ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, updated DESC LIMIT 60"""
+        ).fetchall()
+        resolved_rows = self.db.execute(
+            """SELECT * FROM decisions WHERE status IN ('answered','acknowledged')
+               ORDER BY updated DESC LIMIT 15"""
+        ).fetchall()
+        open_decisions = [self._serialize_decision(r, bot_map) for r in open_rows]
+        resolved_decisions = [self._serialize_decision(r, bot_map) for r in resolved_rows]
+
+        permissions = []
+        for bot_id, run in self.active.items():
+            meta = bot_map.get(bot_id, {"name": bot_id, "color": "slate", "kind": "project"})
+            for pid, p in run.get("permissions", {}).items():
+                permissions.append(
+                    {
+                        "bot_id": bot_id,
+                        "bot_name": meta["name"],
+                        "bot_color": meta["color"],
+                        "turn_id": run.get("id", ""),
+                        "prompt_id": pid,
+                        "title": p.get("title") or "Permission needed",
+                        "options": p.get("options") or [],
+                    }
+                )
+        rows = self.db.execute(
+            """WITH ranked AS (
+                 SELECT t.*, row_number() OVER (PARTITION BY t.bot, coalesce(t.task_root, t.id)
+                   ORDER BY t.started DESC, t.id DESC) AS pos
+                 FROM turns t WHERE coalesce(t.phase,'')!='Board update'
+               )
+               SELECT r.id, r.bot, r.prompt, r.reply, r.state, r.phase, r.started, r.ended,
+                      root.prompt AS root_prompt, o.data AS outcome
+               FROM ranked r
+               JOIN turns root ON root.id=coalesce(r.task_root, r.id) AND root.bot=r.bot
+               LEFT JOIN outcomes o ON o.turn=r.id
+               WHERE r.pos=1
+               ORDER BY coalesce(r.ended, r.started) DESC LIMIT 40"""
+        ).fetchall()
+        attention, recent = [], []
+        for r in rows:
+            meta = bot_map.get(r["bot"], {"name": r["bot"], "color": "slate", "kind": "project"})
+            if meta["kind"] != "project":
+                continue
+            outcome = json.loads(r["outcome"] or "{}") if r["outcome"] else {}
+            item = {
+                "bot_id": r["bot"],
+                "bot_name": meta["name"],
+                "bot_color": meta["color"],
+                "turn_id": r["id"],
+                "title": ((r["root_prompt"] or r["prompt"] or "").strip().splitlines() or [""])[0][:140],
+                "state": r["state"] or "done",
+                "phase": r["phase"] or "",
+                "summary": outcome.get("summary") or ((r["reply"] or "").strip().splitlines() or [""])[0][:180] if (outcome.get("summary") or r["reply"]) else "",
+                "next_step": outcome.get("next_step") or "",
+                "started": r["started"],
+                "ended": r["ended"],
+            }
+            if item["state"] in ("blocked", "failed", "interrupted", "stopped"):
+                if len(attention) < 15:
+                    attention.append(item)
+            elif item["state"] == "done" and (outcome.get("summary") or item["phase"]):
+                if len(recent) < 12:
+                    recent.append(item)
+        return web.json_response(
+            {
+                "open_decisions": open_decisions,
+                "resolved_decisions": resolved_decisions,
+                "permissions": permissions,
+                "attention": attention,
+                "recent": recent,
+                "count": len(open_decisions) + len(permissions) + len(attention),
+            }
+        )
+
+    async def voice_api(self, req):
+        if req.method == "GET":
+            if req.query.get("warm") == "1" and self.voice.ready:
+                asyncio.create_task(self.voice.warm())
+            return web.json_response({"local": self.voice.ready})
+        data = await req.read()
+        result = await self.voice.transcribe(data)
+        return web.json_response(result)
+
+    async def tts_api(self, req):
+        if req.method == "GET":
+            if req.query.get("warm") == "1" and self.tts.ready:
+                asyncio.create_task(self.tts.warm())
+            return web.json_response({"local": self.tts.ready, "voices": list(TTSPool.VOICES)})
+        body = await request_data(req)
+        wav = await self.tts.synthesize(body.get("text", ""), body.get("voice", "af_heart"))
+        return web.Response(body=wav, content_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    async def briefing(self, req):
+        settings = studio.load_app_settings(self.state)
+        pref = str(settings.get("briefing_job") or "")
+        payload = routines.digest_payload(self.home, self.db, pref)
+        return web.json_response(payload)
+
+    async def routines_api(self, req):
+        settings = studio.load_app_settings(self.state)
+        pref = str(settings.get("briefing_job") or "")
+        if req.method == "POST":
+            body = await request_data(req)
+            act = field(body, "action", 32)
+            if act == "link":
+                job_id = field(body, "job_id", 120)
+                bot_id = field(body, "bot_id", 80, False)
+                deliver = bool(body.get("deliver_chat", True))
+                routines.set_link(self.db, job_id, bot_id, deliver)
+                if bot_id:
+                    routines.sync_linked_routines(self.home, self.db)
+                self.live.notify()
+            elif act == "set_briefing":
+                pref = field(body, "job_id", 120, False)
+                settings["briefing_job"] = pref
+                studio.save_app_settings(self.state, settings)
+                self.live.notify()
+            elif act == "sync":
+                added = routines.sync_linked_routines(self.home, self.db)
+                if added:
+                    self.live.notify()
+                inv = routines.routines_inventory(self.home, self.db, pref)
+                return web.json_response({**inv, "delivered": added})
+            else:
+                raise web.HTTPBadRequest(text="Unknown routines action.")
+        inv = routines.routines_inventory(self.home, self.db, pref)
+        return web.json_response(inv)
+
+    async def mesh18_asset(self, req):
+        kind = req.match_info["kind"]
+        fname = req.match_info["file"]
+        if not mesh18.SAFE_ASSET_RE.match(fname):
+            raise web.HTTPNotFound()
+        path = WEB / "assets" / kind / fname
+        if not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path)
+
+    async def mesh18_overview(self, req):
+        return web.json_response(mesh18.overview_payload(self))
+
+    async def mesh18_assets(self, req):
+        return web.json_response(mesh18.list_assets(WEB))
+
+    async def mesh18_crons(self, req):
+        if req.method == "POST":
+            body = await request_data(req)
+            act = field(body, "action", 32)
+            try:
+                if act == "create":
+                    entry = mesh18.create_cron(
+                        self.home, self.db,
+                        body.get("name", ""), body.get("schedule", ""), body.get("prompt", ""),
+                        body.get("bot_id", mesh18.SYSTEM_BOT_ID), bool(body.get("deliver_chat", True)),
+                    )
+                    self.live.notify()
+                    return web.json_response({"ok": True, "job": entry, **mesh18.cron_inventory(self.home, self.db)})
+                if act == "update":
+                    entry = mesh18.update_cron(self.home, self.db, field(body, "job_id", 120), body)
+                    self.live.notify()
+                    return web.json_response({"ok": True, "job": entry, **mesh18.cron_inventory(self.home, self.db)})
+                if act == "toggle":
+                    entry = mesh18.update_cron(self.home, self.db, field(body, "job_id", 120), {"enabled": bool(body.get("enabled", True))})
+                    self.live.notify()
+                    return web.json_response({"ok": True, "job": entry, **mesh18.cron_inventory(self.home, self.db)})
+                if act == "delete":
+                    mesh18.delete_cron(self.home, self.db, field(body, "job_id", 120))
+                    self.live.notify()
+                    return web.json_response({"ok": True, **mesh18.cron_inventory(self.home, self.db)})
+                if act == "run_now":
+                    res = await mesh18.run_cron_now(self.home, field(body, "job_id", 120))
+                    return web.json_response({"ok": True, **res})
+                if act == "link":
+                    jid = field(body, "job_id", 120)
+                    bid = field(body, "bot_id", 80, False)
+                    routines.set_link(self.db, jid, bid, bool(body.get("deliver_chat", True)))
+                    self.db.commit()
+                    self.live.notify()
+                    return web.json_response({"ok": True, **mesh18.cron_inventory(self.home, self.db)})
+                raise web.HTTPBadRequest(text="Unknown cron action.")
+            except KeyError as e:
+                raise web.HTTPNotFound(text=str(e))
+            except ValueError as e:
+                raise web.HTTPBadRequest(text=str(e))
+        bot_filter = req.query.get("bot", "").strip()
+        return web.json_response(mesh18.cron_inventory(self.home, self.db, bot_filter))
+
+    async def mesh18_bot_prefs(self, req):
+        bot_id = req.match_info["bot"]
+        if req.method == "POST":
+            body = await request_data(req)
+            prefs = mesh18.set_bot_prefs(self.db, bot_id, body if isinstance(body, dict) else {})
+            self.live.notify()
+            return web.json_response({"ok": True, "prefs": prefs})
+        row = self.db.execute("SELECT name, role FROM bots WHERE id=?", (bot_id,)).fetchone()
+        prefs = mesh18.get_bot_prefs(self.db, bot_id, row["name"] if row else "", row["role"] if row else "")
+        return web.json_response({"ok": True, "prefs": prefs, "pins": mesh18.list_pins(self.db, bot_id)})
+
+    async def mesh18_bot_pin(self, req):
+        bot_id = req.match_info["bot"]
+        body = await request_data(req)
+        tid = field(body, "turn_id", 120)
+        pinned = mesh18.toggle_pin(self.db, bot_id, tid, body.get("pinned"))
+        return web.json_response({"ok": True, "turn_id": tid, "pinned": pinned, "pins": mesh18.list_pins(self.db, bot_id)})
+
+    async def mesh18_bot_git(self, req):
+        bot_id = req.match_info["bot"]
+        prefs = mesh18.get_bot_prefs(self.db, bot_id)
+        return web.json_response(mesh18.git_status_summary(prefs.get("workspace_path", "")))
+
+    async def mesh18_bot_export(self, req):
+        bot_id = req.match_info["bot"]
+        md = mesh18.export_thread_markdown(self.db, bot_id)
+        return web.Response(text=md, content_type="text/markdown", headers={"Content-Disposition": f'attachment; filename="{bot_id}-thread.md"'})
+
+    async def phone_alerts(self, req):
+        events = []
+        for bot, run in self.active.items():
+            for ident in run["permissions"]:
+                events.append({"id": f"permission-{run['id']}-{ident}", "kind": "permission",
+                               "channel": "action", "ref": run["id"], "bot": bot})
+        results = self.db.execute("""WITH unread AS (
+            SELECT t.id,t.bot,t.ended,row_number() OVER (PARTITION BY t.bot ORDER BY t.ended DESC,t.id DESC) AS position
+            FROM turns t LEFT JOIN reads r ON r.bot=t.bot AND r.device=?
+            WHERE t.ended>coalesce(r.seen,0) AND coalesce(t.phase,'')!='Board update')
+            SELECT id,bot FROM unread WHERE position=1 ORDER BY ended DESC,id DESC LIMIT 100""", (req["device"],))
+        events.extend({"id": "result-"+row["id"], "kind": "result", "channel": "message",
+                       "ref": row["id"], "bot": row["bot"]} for row in results)
+        return web.json_response({"events": events, "bots": {}})
+
+    async def read(self, req):
+        bot = self.bot(req)["id"]
+        self.db.execute(
+            "INSERT OR REPLACE INTO reads VALUES(?,?,?)",
+            (req["device"], bot, time.time()),
+        )
+        return web.json_response({})
+
+    async def model(self, req):
+        bot = self.bot(req)["id"]
+        choice = field(await request_data(req), "model", 240, False)
+        if choice and choice not in {m["modelId"] for m in self.models}:
+            raise web.HTTPBadRequest(text="Select a model advertised by Hermes.")
+        self.db.execute("UPDATE bots SET model=? WHERE id=?", (choice, bot))
+        return web.json_response({})
+
+    async def star(self, req):
+        row = self.bot(req)
+        body = await request_data(req)
+        val = int(bool(body.get("starred"))) if "starred" in body else (0 if row["starred"] else 1)
+        self.db.execute("UPDATE bots SET starred=? WHERE id=?", (val, row["id"]))
+        return web.json_response({"starred": bool(val)})
+
+    async def edit_mode(self, req):
+        row = self.bot(req)
+        body = await request_data(req)
+        mode = field(body, "mode", 24)
+        if mode not in ("default", "accept_edits", "dont_ask"):
+            raise web.HTTPBadRequest(text="Choose default, accept_edits, or dont_ask.")
+        self.db.execute("UPDATE bots SET edit_mode=? WHERE id=?", (mode, row["id"]))
+        return web.json_response({"mode": mode})
+
+    async def upload(self, req):
+        bot_id = self.bot(req)["id"]
+        reader = await req.multipart()
+        part = await reader.next() if reader else None
+        if not part:
+            raise web.HTTPBadRequest(text="Choose a file to attach.")
+        raw_name = Path(part.filename or "attachment.bin").name
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name).strip("._") or "attachment.bin"
+        safe_name = safe_name[:80]
+        chunks = []
+        size = 0
+        while True:
+            chunk = await part.read_chunk(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > 5 * 1024 * 1024:
+                raise web.HTTPRequestEntityTooLarge(text="Attachments are limited to 5 MB.")
+            chunks.append(chunk)
+        dest_dir = self.folder(bot_id) / "uploads"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        unique_name = f"{uuid.uuid4().hex[:8]}-{safe_name}"
+        dest = dest_dir / unique_name
+        dest.write_bytes(b"".join(chunks))
+        rel = f"uploads/{unique_name}"
+        return web.json_response({"name": safe_name, "rel": rel, "size": size}, status=201)
+
+    async def note(self, req):
+        bot = self.bot(req)["id"]
+        body = await request_data(req)
+        previous = field(body,"previous",4000,False)
+        value = field(body,"text",4000,False)
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            if self.project_note(bot)!=previous:
+                raise web.HTTPConflict(text="The project memory changed on another device. Reopen it to see the current note.")
+            self.db.execute("INSERT OR REPLACE INTO project_notes VALUES(?,?)",(bot,value))
+        return web.json_response({"text":value})
+
+    def project_note(self, bot):
+        row = self.db.execute("SELECT body FROM project_notes WHERE bot=?",(bot,)).fetchone()
+        return row[0] if row else ""
+
+    async def thread(self, req):
+        bot_row = self.bot(req)
+        bot = bot_row["id"]
+        rows = self.db.execute(
+            """SELECT recent.*, o.data AS result, CASE WHEN recent.pinned THEN recent.id WHEN src.pinned THEN src.id END AS file_turn
+            FROM (SELECT * FROM turns WHERE bot=? ORDER BY started DESC,id DESC LIMIT 100) recent
+            LEFT JOIN outcomes o ON o.turn=recent.id LEFT JOIN turns src ON src.id=recent.subject AND src.bot=recent.bot ORDER BY recent.started,recent.id""",
+            (bot,),
+        )
+        cards = self.db.execute("""WITH ranked AS (
+                SELECT t.*,ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(task_root,id) ORDER BY started DESC,id DESC) AS position
+                FROM turns t WHERE bot=? AND COALESCE(phase,'')!='Board update' AND COALESCE(board_dismissed,0)=0)
+            SELECT ranked.*,o.data AS result,root.prompt AS title FROM ranked LEFT JOIN outcomes o ON o.turn=ranked.id JOIN turns root
+            ON root.id=COALESCE(ranked.task_root,ranked.id) AND root.bot=ranked.bot
+            WHERE position=1 ORDER BY ranked.started DESC,ranked.id DESC LIMIT 100""",(bot,))
+        bot_map = {bot: {"name": bot_row["name"], "color": bot_row["color"] or "", "kind": bot_row["kind"] or "project"}}
+        dec_rows = self.db.execute(
+            """SELECT * FROM decisions WHERE bot=? AND status IN ('open','answered','acknowledged')
+               ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, updated DESC LIMIT 20""",
+            (bot,),
+        ).fetchall()
+        active = self.active.get(bot, {})
+        return web.json_response(
+            {
+                "turns": [{**r, "result":json.loads(r["result"]) if r["result"] else None,
+                           "revision":receipts.revision(r), "activity": json.loads(r["activity"])} for r in rows],
+                "memory":self.project_note(bot),
+                "readiness":self.readiness(bot),
+                "edit_mode": bot_row["edit_mode"] or "default",
+                "starred": bool(bot_row["starred"]),
+                "decisions": [self._serialize_decision(d, bot_map) for d in dec_rows],
+                "board": [{"id":r["id"],"title":r["title"],"prompt":r["prompt"],"state":r["state"],"phase":r["phase"],
+                           "reply":r["reply"][-900:],"result":json.loads(r["result"]) if r["result"] else None,
+                           "revision":receipts.revision(r)} for r in cards],
+                "permissions": list(active.get("permissions", {}).values()),
+                "active": active.get("id"),
+                "tab": bool(self.research.row(bot)),
+            }
+        )
+
+    def worker(self, folder, session, on_session, update, permission):
+        return HermesTurn(
+            [self.binary],
+            {**os.environ, "HERMES_HOME": str(self.home)},
+            folder,
+            session,
+            on_session,
+            update,
+            permission,
+            client_name="Hermes Mesh",
+        )
+
+    async def probe(self):
+        folder = self.state / "discovery"
+        folder.mkdir(exist_ok=True)
+        try:
+            self.models = await check_runtime(self.binary, self.home, folder)
+            self.ready, self.check_error = True, ""
+        except RuntimeError as exc:
+            self.ready, self.models, self.check_error = False, [], str(exc)
+
+    async def check(self, req):
+        if not self.probe_task or self.probe_task.done():
+            self.probe_task = asyncio.create_task(self.probe())
+        return web.json_response({}, status=202)
+
+    def readiness(self, bot):
+        run = self.active.get(bot,{})
+        if run:
+            return {"state":"working" if run.get("connected") else "checking"}
+        if bot in self.project_checks:
+            return {"state":"checking"}
+        info = self.project_status.get(bot,{"state":"unknown"})
+        return {k:v for k,v in info.items() if k!="session"}
+
+    async def project_check(self, req):
+        bot = self.bot(req)
+        key = bot["id"]
+        previous = self.project_status.get(key,{})
+        recent = previous.get("checked",0)>time.time()-5 and previous.get("session")==bot["session"]
+        if key not in self.active and key not in self.project_checks and not recent:
+            self.project_checks[key] = asyncio.create_task(self.probe_project(bot))
+        return web.json_response(self.readiness(key))
+
+    def _retire_warm(self, key):
+        entry = self.warm_workers.pop(key, None)
+        if not entry:
+            return
+        worker, expiry = entry
+        if expiry:
+            expiry.cancel()
+        if worker:
+            closing = asyncio.create_task(worker.close())
+            self.warm_background.add(closing)
+            closing.add_done_callback(self.warm_background.discard)
+
+    def _store_warm(self, key, worker):
+        self._retire_warm(key)
+        if self.closing or not worker.connected:
+            closing = asyncio.create_task(worker.close())
+            self.warm_background.add(closing)
+            closing.add_done_callback(self.warm_background.discard)
+            return
+        expiry = asyncio.get_running_loop().call_later(1800, self._retire_warm, key)
+        self.warm_workers[key] = (worker, expiry)
+
+    async def _claim_warm(self, key, folder, session):
+        entry = self.warm_workers.pop(key, None)
+        if not entry:
+            return None
+        worker, expiry = entry
+        if expiry:
+            expiry.cancel()
+        if worker and worker.connected and worker.folder == folder and worker.session == session:
+            return worker
+        if worker:
+            await worker.close()
+        return None
+
+    async def probe_project(self, bot):
+        key = bot["id"]
+        session = bot["session"]
+        worker = None
+        kept = False
+        try:
+            folder = self.folder(key)
+            existing = self.warm_workers.get(key)
+            if existing and existing[0].connected and existing[0].folder == folder and existing[0].session == session:
+                if existing[1]:
+                    existing[1].cancel()
+                self.warm_workers[key] = (existing[0], asyncio.get_running_loop().call_later(1800, self._retire_warm, key))
+                self.project_status[key] = {"state":"ready","session":session,"checked":time.time()}
+                return
+            worker = self.worker(folder,session,None,None,None)
+            async with asyncio.timeout(60):
+                await worker.initialize()
+                args = {"cwd":str(folder),"mcpServers":[]}
+                if session:
+                    try:
+                        await worker.call("session/load",{**args,"sessionId":session})
+                    except RuntimeError:
+                        # Recover automatically if a migrated or expired session ID no longer exists in Hermes.
+                        created = await worker.call("session/new",args)
+                        session = created.get("sessionId")
+                        if not isinstance(session,str) or not session:
+                            raise ValueError("Missing project session")
+                        worker.session = session
+                        self.db.execute("UPDATE bots SET session=? WHERE id=?",(session,key))
+                else:
+                    created = await worker.call("session/new",args)
+                    session = created.get("sessionId")
+                    if not isinstance(session,str) or not session:
+                        raise ValueError("Missing project session")
+                    worker.session = session
+                    self.db.execute("UPDATE bots SET session=? WHERE id=? AND session IS NULL",(session,key))
+            self._store_warm(key, worker)
+            kept = True
+            self.project_status[key] = {"state":"ready","session":session,"checked":time.time()}
+        except (OSError,RuntimeError,TimeoutError,ValueError,web.HTTPException):
+            self.project_status[key] = {"state":"unavailable","session":session,"checked":time.time()}
+        finally:
+            try:
+                if worker and not kept:
+                    await worker.close()
+            finally:
+                self.project_checks.pop(key,None)
+                self.live.notify()
+
+    def turn(self, bot, key):
+        return self.db.execute("SELECT * FROM turns WHERE bot=? AND id=?",(bot,key)).fetchone()
+
+    async def lookup(self, req):
+        row = self.turn(self.bot(req)["id"], req.match_info["turn"])
+        if not row:
+            raise web.HTTPNotFound(text="Message not received.")
+        result = self.db.execute("SELECT data FROM outcomes WHERE turn=?",(row["id"],)).fetchone()
+        return web.json_response({"id":row["id"],"message":row["prompt"],"reply_to":row["source"] or "",
+                                  "reply":row["reply"],"phase":row["phase"] or row["state"],
+                                  "result":json.loads(result[0]) if result else None,
+                                  "revision":row["source_version"] or ""})
+
+    async def dismiss_turn(self, req):
+        bot = self.bot(req)["id"]
+        row = self.turn(bot, req.match_info["turn"])
+        if not row:
+            raise web.HTTPNotFound(text="Task not found.")
+        root = row["task_root"] or row["id"]
+        with self.db:
+            self.db.execute(
+                "UPDATE turns SET board_dismissed=1 WHERE bot=? AND (id=? OR COALESCE(task_root,id)=?)",
+                (bot, row["id"], root),
+            )
+        self.live.notify()
+        return web.json_response({"dismissed": True, "id": row["id"]})
+
+    def files_for_turn(self, key):
+        return [dict(r) for r in self.db.execute("SELECT name,sha,size FROM file_receipts WHERE turn=? ORDER BY name",(key,))]
+
+    async def submit(self, req):
+        bot = self.bot(req)
+        body = await request_data(req)
+        key = field(body,"id",36)
+        if not re.fullmatch(r"[a-f0-9-]{32,36}",key):
+            raise web.HTTPBadRequest(text="Invalid message ID.")
+        prompt = field(body,"message",32000)
+        source = field(body,"reply_to",36,False)
+        version = field(body,"revision",64,False)
+        if version and (not source or not re.fullmatch(r"[0-9a-f]{64}",version)):
+            raise web.HTTPBadRequest(text="Invalid reply revision.")
+        with (self.state / "upgrade.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise web.HTTPServiceUnavailable(text="Your host is updating. Retry this message shortly.")
+            old = self.db.execute("SELECT * FROM turns WHERE id=?",(key,)).fetchone()
+            if old:
+                if (old["bot"],old["prompt"],old["source"] or "",old["source_version"] or "") != (bot["id"],prompt,source,version):
+                    raise web.HTTPConflict(text="Message ID already used for a different request.")
+                return web.json_response({"id":key})
+            if "expected_model" in body and body["expected_model"] != (bot["model"] or ""):
+                raise web.HTTPPreconditionFailed(text="The project model changed while this message was waiting. Review it and send again.")
+            visible = self.turn(bot["id"],source) if source else None
+            if source and not visible:
+                raise web.HTTPBadRequest(text="Choose a message in this project.")
+            subject = visible
+            if visible and visible["subject"]:
+                subject = self.turn(bot["id"],visible["subject"])
+            follow = receipts.FOLLOWUP.fullmatch(prompt)
+            status = receipts.STATUS.fullmatch(prompt)
+            switch = receipts.SWITCH.fullmatch(prompt)
+            if not source and (follow or status):
+                subject = self.db.execute("""SELECT * FROM turns WHERE bot=? AND COALESCE(phase,'')!='Board update'
+                    ORDER BY started DESC,id DESC LIMIT 1""",(bot["id"],)).fetchone()
+            candidate_id = (subject["candidate"] or subject["id"]) if subject else None
+            files = self.files_for_turn(candidate_id) if candidate_id else []
+            answer = None
+            if switch:
+                platform = switch[1].lower()
+                grouped = {}
+                for r in self.db.execute("""SELECT f.* FROM file_receipts f JOIN turns t ON t.id=f.turn
+                       WHERE t.bot=? ORDER BY t.started DESC,t.id DESC""",(bot["id"],)):
+                    if receipts.platform_file(r["name"],platform):
+                        grouped.setdefault(r["sha"],r)
+                selected = [r for r in files if receipts.platform_file(r["name"],platform)]
+                if len(selected)==1:
+                    files = selected
+                elif len(grouped)==1:
+                    candidate = next(iter(grouped.values()))
+                    subject = self.turn(bot["id"],candidate["turn"])
+                    files = [dict(candidate)]
+                    candidate_id = candidate["turn"]
+                else:
+                    answer = f"Which {platform.title()} package should I test? Select its result on the board or give its file name."
+                    subject = None
+            task_root = (subject["task_root"] or subject["id"]) if subject else None
+            active = self.active.get(bot["id"])
+            if (follow or switch) and active and task_root==active.get("task_root"):
+                subject = self.turn(bot["id"],active["id"])
+            if follow and visible and version and version != receipts.revision(visible) and subject["state"]!="working":
+                raise web.HTTPPreconditionFailed(text="This result changed. Review its current state and send again.")
+            if (follow and subject and subject["state"]!="working" and answer is None and
+                    self.db.execute("""SELECT 1 FROM turns WHERE bot=? AND task_root=? AND id<>?
+                        AND (started,id)>(?,?) AND COALESCE(phase,'')!='Board update' LIMIT 1""",
+                        (bot["id"],task_root,subject["id"],subject["started"],subject["id"])).fetchone()):
+                raise web.HTTPPreconditionFailed(text="This task has a newer result. Select its latest card on the board.")
+            if status or ((follow or switch) and subject and subject["state"]=="working"):
+                if subject:
+                    phase = subject["phase"] or subject["state"]
+                    answer = f"{subject['prompt']} — {phase}"+("\n\n"+subject["reply"] if subject["reply"] else "")
+                else:
+                    answer = "There is no recorded run in this project yet."
+            if follow and subject is None:
+                answer = "Which task should I continue? Describe it or select its card on the board."
+            if answer is None and bot["id"] in studio.STUDIO_IDS:
+                try:
+                    studio_reply, studio_outcome = studio.handle_studio_command(self, bot["id"], prompt)
+                except (ValueError, FileNotFoundError, RuntimeError) as exc:
+                    studio_reply, studio_outcome = str(exc), None
+                if studio_reply is not None:
+                    now = time.time()
+                    self.db.execute(
+                        """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version)
+                        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (key, bot["id"], prompt, "done", "Studio command", now, now, studio_reply, source or None, version or None),
+                    )
+                    if studio_outcome:
+                        self.db.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?)", (key, json.dumps(studio_outcome)))
+                    return web.json_response({"id": key}, status=202)
+            if answer is None and bot["id"] in self.active:
+                raise web.HTTPConflict(text="Wait for or stop the current run.")
+            now = time.time()
+            self.db.execute("""INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(key,bot["id"],prompt,"done" if answer is not None else "working",
+                "Board update" if answer is not None else "Connecting to Hermes",now,now if answer is not None else None,
+                answer or "",source or None,version or None,subject["id"] if subject and answer is not None else None,
+                task_root if follow or switch else None,candidate_id if (follow or switch) and files else None))
+            if answer is None:
+                plan_mode = body.get("mode") == "plan" or bool(re.match(r"^/plan\s+\S", prompt, re.I))
+                voice_mode = body.get("mode") == "voice" and not plan_mode
+                clean_prompt = re.sub(r"^/plan\s+", "", prompt, count=1, flags=re.I).strip() if plan_mode else prompt
+                run = {"id":key,"permissions":{},"calls":{},"origin":req["origin"],
+                       "task_root":task_root if (follow or switch) and task_root else key,
+                       "plan_mode":plan_mode,"voice_mode":voice_mode}
+                self.active[bot["id"]] = run
+                if plan_mode:
+                    run["task"] = asyncio.create_task(self.run_planned_loop(bot, run, clean_prompt, subject, files, bool(follow or switch)))
+                else:
+                    run["task"] = asyncio.create_task(self.run(bot,run,prompt,subject,files,bool(follow or switch)))
+            return web.json_response({"id":key},status=202)
+
+    def carry_forward(self, bot, task_root):
+        rows = self.db.execute("""SELECT t.id,t.prompt,t.reply,t.state,t.phase,o.data FROM turns t
+            LEFT JOIN outcomes o ON o.turn=t.id WHERE t.bot=? AND COALESCE(t.task_root,t.id)=?
+            AND COALESCE(t.phase,'')!='Board update' AND t.ended IS NOT NULL ORDER BY t.started DESC,t.id DESC LIMIT 4""",
+            (bot,task_root))
+        checkpoints = [{"turn":r["id"],"task":r["prompt"][:500],"state":r["state"],"phase":r["phase"],
+                        "result":(r["data"] or r["reply"])[-3000:]} for r in rows]
+        decisions = self.db.execute("""SELECT a.turn,a.title,a.option FROM permission_receipts a JOIN turns t ON t.id=a.turn
+            WHERE t.bot=? AND COALESCE(t.task_root,t.id)=? ORDER BY a.rowid DESC LIMIT 10""",(bot,task_root))
+        root = self.turn(bot,task_root)
+        return {"original_goal":root["prompt"][:2000] if root else "", "recent_checkpoints":checkpoints,
+                "prior_tool_decisions":[dict(d) for d in decisions]}
+
+    async def _run_stage(self, bot, run, folder, session_id, prompt_text, *, on_text=None, use_research=False, on_session=None, on_update=None, on_permission=None):
+        """Run one ACP stage (plan, execute, or review) using the bot's native Hermes runtime."""
+        key = run["id"]
+        grant = None
+        collected = []
+
+        def stage_update(event):
+            kind = event.get("sessionUpdate")
+            if kind == "agent_message_chunk":
+                content = event.get("content", {})
+                if content.get("type") == "text":
+                    collected.append(content["text"])
+                    if on_text:
+                        on_text(content["text"])
+            if on_update:
+                on_update(event)
+
+        worker = await self._claim_warm(bot["id"], folder, session_id)
+        if worker is not None:
+            worker.on_session, worker.on_update, worker.on_permission = (on_session or (lambda sid: None)), stage_update, (on_permission or (lambda pid, data: None))
+        else:
+            worker = self.worker(folder, session_id, on_session or (lambda sid: None), stage_update, on_permission or (lambda pid, data: None))
+        run["worker"] = worker
+        worker.on_ready = lambda: run.__setitem__("connected", True)
+        if bot["model"]:
+            worker.route = {"requested": bot["model"]}
+            worker.on_route = lambda **kw: None
+        if use_research and self.research.server:
+            grant, spec = self.research.grant(bot["id"], key)
+            worker.mcp_servers = [spec]
+        try:
+            reason = await worker.run(prompt_text)
+        finally:
+            if grant:
+                self.research.grants.pop(grant, None)
+        return reason, "".join(collected)
+
+    async def run_planned_loop(self, bot, run, goal_text, subject, files, verify_files):
+        """Native-Hermes Plan -> Execute -> Independent Review -> Auto-Replan Kanban loop."""
+        key = run["id"]
+        status = "failed"
+
+        def phase(text):
+            self.db.execute("UPDATE turns SET phase=? WHERE id=?", (text, key))
+
+        def set_reply(text):
+            self.db.execute("UPDATE turns SET reply=? WHERE id=?", (text, key))
+
+        def append(text):
+            self.db.execute("UPDATE turns SET reply=reply||? WHERE id=?", (text, key))
+
+        def session_cb(sid):
+            self.db.execute("UPDATE bots SET session=? WHERE id=?", (sid, bot["id"]))
+
+        def activity_update(event):
+            kind = event.get("sessionUpdate")
+            if kind in ("tool_call", "tool_call_update"):
+                call = run["calls"].setdefault(event["toolCallId"], {"title": "Tool", "status": "pending"})
+                call.update({k: event[k] for k in ("title", "status") if event.get(k)})
+                self.db.execute("UPDATE turns SET activity=? WHERE id=?", (json.dumps(run["calls"]), key))
+
+        def permission(pid, data):
+            title = data["toolCall"].get("title", "Tool request")
+            options = data.get("options") or []
+            mode_row = self.db.execute("SELECT COALESCE(edit_mode,'default') FROM bots WHERE id=?", (bot["id"],)).fetchone()
+            mode = mode_row[0] if mode_row else "default"
+            allow_opt = next((o for o in options if any(w in (o.get("name") or "").lower() for w in ("allow", "approve", "yes"))), None)
+            is_edit = any(w in title.lower() for w in ("edit", "write", "patch", "file", "create"))
+            if allow_opt and run.get("worker") and (mode == "dont_ask" or (mode == "accept_edits" and is_edit)):
+                self.db.execute(
+                    "INSERT OR REPLACE INTO permission_receipts VALUES(?,?,?,?)",
+                    (key, str(pid), f"{allow_opt['name']} ({mode})", title),
+                )
+                asyncio.create_task(
+                    run["worker"].send(
+                        id=pid,
+                        result={"outcome": {"outcome": "selected", "optionId": allow_opt["optionId"]}},
+                    )
+                )
+                return
+            phase("Waiting for your permission")
+            run["permissions"][str(pid)] = {
+                "id": pid,
+                "title": title,
+                "options": options,
+            }
+            self.live.notify()
+
+        try:
+            folder = self.folder(bot["id"])
+            check = self.project_checks.get(bot["id"])
+            if check:
+                await asyncio.shield(check)
+            if run.get("stopping"):
+                status = "stopped"
+                return
+            if run.get("voice_mode"):
+                prompt = (
+                    "[Voice call turn · speech-to-text input] Use any tools you need to actually check or complete "
+                    "the request. Reply in 1-3 natural spoken sentences using plain words (no markdown, raw URLs, "
+                    "or code blocks unless explicitly requested).\n\n" + prompt
+                )
+            note = self.project_note(bot["id"])
+            prior_feedback = ""
+            final_outcome = None
+            last_exec_reply = ""
+            for attempt in range(1, MAX_REPLANS + 2):
+                if run.get("stopping"):
+                    status = "stopped"
+                    return
+                # Stage 1: Plan (write structured AI task specification before execution)
+                phase("Planning task…" if attempt == 1 else f"Re-planning after review (attempt {attempt})…")
+                plan_prompt = (
+                    f"You are the planning stage for project {bot['name']}. Do NOT execute the task yet; "
+                    "keep planning fast and lightweight (at most 5 quick read-only checks if needed — leave deep file reading, "
+                    "edits, and test runs to the execution agent) and write a clear, actionable AI execution plan.\n"
+                    "Return a fenced ```mesh-plan``` JSON object with keys: "
+                    '{"title":"short title","goal":"clear goal","steps":["ordered step"],"checks":["observable acceptance check"],"instructions":"clear prompt for the execution agent"}.\n'
+                    + (f"\nOwner project notes:\n{note}\n" if note else "")
+                    + (f"\nPrevious attempt feedback to fix in this revised plan:\n{prior_feedback}\n" if prior_feedback else "")
+                    + f"\nOwner request:\n{goal_text}"
+                )
+                reason, plan_raw = await self._run_stage(
+                    bot, run, folder, None, plan_prompt, on_update=activity_update, on_permission=permission
+                )
+                if reason == "cancelled" or run.get("stopping"):
+                    status = "stopped"
+                    return
+                plan = _extract_fenced_json(plan_raw, "mesh-plan")
+                title = str(plan.get("title") or goal_text[:80]).strip()
+                steps = [str(s) for s in (plan.get("steps") or []) if isinstance(s, str) and s.strip()]
+                checks = [str(c) for c in (plan.get("checks") or []) if isinstance(c, str) and c.strip()]
+                instructions = str(plan.get("instructions") or goal_text).strip()
+                plan_summary = f"**Plan (attempt {attempt}): {title}**"
+                if steps:
+                    plan_summary += "\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
+                set_reply(plan_summary + "\n\n---\n")
+
+                # Stage 2: Execute the planned task on the project's native Hermes session
+                phase("Executing plan…" if attempt == 1 else f"Executing revised plan (attempt {attempt})…")
+                saved = self.db.execute("SELECT session FROM bots WHERE id=?", (bot["id"],)).fetchone()[0]
+                exec_prompt = (
+                    f"You are the execution agent for project {bot['name']}. Carry out the approved plan below "
+                    "using your native Hermes tools and verify every acceptance check with observed evidence.\n\n"
+                    f"Plan title: {title}\nGoal: {plan.get('goal') or goal_text}\n"
+                    + ("Steps (emit `[STEP N]` on its own line when starting step N):\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1)) + "\n" if steps else "")
+                    + ("Acceptance checks:\n" + "\n".join(f"- {c}" for c in checks) + "\n" if checks else "")
+                    + (f"\nInstructions:\n{instructions}\n" if instructions else "")
+                    + (f"\nOwner project notes:\n{note}\n" if note else "")
+                )
+                if self.research.server:
+                    exec_prompt = (
+                        "For web browsing or web research use the desk_research MCP tools so the owner can follow your MeshChief tab.\n\n"
+                        + exec_prompt
+                    )
+                try:
+                    reason, exec_raw = await self._run_stage(
+                        bot, run, folder, saved, exec_prompt,
+                        on_text=append, use_research=True, on_session=session_cb,
+                        on_update=activity_update, on_permission=permission,
+                    )
+                except RuntimeError as exc:
+                    if not saved or run.get("stopping") or last_exec_reply:
+                        raise
+                    # Auto-recover from a corrupted/overflowed prior session by retrying once on a fresh session.
+                    self.db.execute("UPDATE bots SET session=NULL WHERE id=?", (bot["id"],))
+                    self._retire_warm(bot["id"])
+                    phase("Retrying on fresh session…")
+                    reason, exec_raw = await self._run_stage(
+                        bot, run, folder, None, exec_prompt,
+                        on_text=append, use_research=True, on_session=session_cb,
+                        on_update=activity_update, on_permission=permission,
+                    )
+                last_exec_reply = exec_raw
+                if reason == "cancelled" or run.get("stopping"):
+                    status = "stopped"
+                    return
+                if reason != "end_turn":
+                    status = "interrupted"
+                    return
+
+                # Stage 3: Independent Review against the planned acceptance checks
+                phase(f"Reviewing results (attempt {attempt})…")
+                review_prompt = (
+                    f"You are the independent reviewer for project {bot['name']}. Check whether the execution output "
+                    "actually satisfied the goal and every acceptance check with concrete observed evidence.\n"
+                    "Return ONLY a fenced ```mesh-review``` JSON object: "
+                    '{"verdict":"passed|replan|needs_input","summary":"concise verdict","gaps":["missing or failed item"],'
+                    '"next_step":"next action if not passed","outcomes":[{"check":"check text","state":"observed|blocked|untested","finding":"evidence"}]}.\n\n'
+                    f"Original goal:\n{goal_text}\n\n"
+                    f"Planned checks:\n{json.dumps(checks, ensure_ascii=False)}\n\n"
+                    f"Execution output:\n{exec_raw[-8000:]}"
+                )
+                reason, review_raw = await self._run_stage(
+                    bot, run, folder, None, review_prompt, on_update=activity_update, on_permission=permission
+                )
+                if reason == "cancelled" or run.get("stopping"):
+                    status = "stopped"
+                    return
+                review = _extract_fenced_json(review_raw, "mesh-review")
+                verdict = str(review.get("verdict") or "").lower()
+                gaps = [str(g) for g in (review.get("gaps") or []) if isinstance(g, str) and g.strip()]
+                outcomes = [
+                    {"check": str(o.get("check", "")), "state": str(o.get("state", "untested")), "finding": str(o.get("finding", ""))}
+                    for o in (review.get("outcomes") or []) if isinstance(o, dict) and o.get("check")
+                ]
+                final_outcome = {
+                    "summary": str(review.get("summary") or f"Review completed on attempt {attempt}."),
+                    "blocker": "" if verdict == "passed" else ("; ".join(gaps) or str(review.get("summary") or "Review checks failed.")),
+                    "next_step": "" if verdict == "passed" else str(review.get("next_step") or ""),
+                    "outcomes": outcomes,
+                    "attempts": attempt,
+                }
+                if verdict == "passed":
+                    self.ready = True
+                    status = "done"
+                    break
+                if verdict == "needs_input" or attempt > MAX_REPLANS:
+                    self.ready = True
+                    status = "blocked"
+                    break
+                # Stage 4: Automatic Re-plan loop with exact review failure evidence
+                prior_feedback = (
+                    f"Attempt {attempt} review verdict: {verdict or 'failed'}.\n"
+                    f"Summary: {final_outcome['summary']}\n"
+                    + ("Unmet checks / gaps:\n" + "\n".join(f"- {g}" for g in gaps) + "\n" if gaps else "")
+                    + f"Previous execution output excerpt:\n{exec_raw[-3000:]}"
+                )
+
+            if final_outcome:
+                self.db.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?)", (key, json.dumps(final_outcome)))
+            reply_now = self.turn(bot["id"], key)["reply"] or last_exec_reply
+            clean_reply, _ = receipts.handoff(reply_now)
+            records = await asyncio.to_thread(receipts.collect_files, folder, clean_reply, bot["id"], run["origin"])
+            self.db.executemany("INSERT OR REPLACE INTO file_receipts VALUES(?,?,?,?)", ((key, *r) for r in records))
+            self.db.execute(
+                "UPDATE turns SET reply=?,pinned=1,candidate=CASE WHEN ? THEN id ELSE candidate END WHERE id=?",
+                (clean_reply, bool(records), key),
+            )
+        except asyncio.CancelledError:
+            status = "stopped" if run.get("stopping") else "interrupted"
+        except Exception as exc:
+            status = "failed"
+            append("\n" + (str(exc)[:500] or "Hermes could not finish this planned loop. Check the host service."))
+        finally:
+            if run.get("steering"):
+                status = "done"
+                end_phase = "Steered with new guidance"
+            else:
+                if run.get("stopping"):
+                    status = "stopped"
+                end_phase = {"done": "Verified & complete", "failed": "Hermes failed", "blocked": "Needs attention",
+                             "stopped": "Stopped", "interrupted": "Interrupted"}.get(status, status)
+            self.db.execute(
+                "UPDATE turns SET state=?,phase=?,ended=? WHERE id=?",
+                (status, end_phase, time.time(), key),
+            )
+            self.extensions.emit_board_event({
+                "bot": bot["id"], "turn": key, "title": goal_text[:120], "state": status,
+                "phase": end_phase,
+                "plan_mode": True,
+            })
+            self.active.pop(bot["id"], None)
+            saved = self.db.execute("SELECT session FROM bots WHERE id=?", (bot["id"],)).fetchone()[0]
+            self.project_status[bot["id"]] = {
+                "state": "ready" if run.get("connected") and status not in ("failed", "interrupted") else "unknown",
+                "checked": time.time(),
+                "session": saved,
+            }
+            if (self.live.clients > 0 and not self.closing and bot["id"] not in self.project_checks
+                    and run.get("connected") and status in ("done", "blocked", "stopped")):
+                fresh = self.db.execute("SELECT * FROM bots WHERE id=?", (bot["id"],)).fetchone()
+                if fresh:
+                    self.project_checks[bot["id"]] = asyncio.create_task(self.probe_project(fresh))
+
+    async def run(self, bot, run, prompt, subject, files, verify_files):
+        key = run["id"]
+        status = "failed"
+        grant = None
+
+        def phase(text):
+            self.db.execute("UPDATE turns SET phase=? WHERE id=?",(text,key))
+
+        def append(text):
+            self.db.execute("UPDATE turns SET reply=reply||? WHERE id=?", (text, key))
+
+        def session(sid):
+            self.db.execute("UPDATE bots SET session=? WHERE id=?", (sid, bot["id"]))
+
+        def update(event):
+            kind = event.get("sessionUpdate")
+            if kind == "agent_message_chunk":
+                content = event.get("content", {})
+                if content.get("type") == "text":
+                    append(content["text"])
+                elif content.get("type") == "image":
+                    append(store_agent_image(folder, content))
+            if kind in ("tool_call", "tool_call_update"):
+                call = run["calls"].setdefault(
+                    event["toolCallId"], {"title": "Tool", "status": "pending"}
+                )
+                call.update({k: event[k] for k in ("title", "status") if event.get(k)})
+                self.db.execute(
+                    "UPDATE turns SET activity=? WHERE id=?",
+                    (json.dumps(run["calls"]), key),
+                )
+
+        def permission(pid, data):
+            title = data["toolCall"].get("title", "Tool request")
+            options = data.get("options") or []
+            mode_row = self.db.execute("SELECT COALESCE(edit_mode,'default') FROM bots WHERE id=?", (bot["id"],)).fetchone()
+            mode = mode_row[0] if mode_row else "default"
+            allow_opt = next((o for o in options if any(w in (o.get("name") or "").lower() for w in ("allow", "approve", "yes"))), None)
+            is_edit = any(w in title.lower() for w in ("edit", "write", "patch", "file", "create"))
+            if allow_opt and run.get("worker") and (mode == "dont_ask" or (mode == "accept_edits" and is_edit)):
+                self.db.execute(
+                    "INSERT OR REPLACE INTO permission_receipts VALUES(?,?,?,?)",
+                    (key, str(pid), f"{allow_opt['name']} ({mode})", title),
+                )
+                asyncio.create_task(
+                    run["worker"].send(
+                        id=pid,
+                        result={"outcome": {"outcome": "selected", "optionId": allow_opt["optionId"]}},
+                    )
+                )
+                return
+            phase("Waiting for your permission")
+            run["permissions"][str(pid)] = {
+                "id": pid,
+                "title": title,
+                "options": options,
+            }
+            self.live.notify()
+
+        try:
+            folder = self.folder(bot["id"])
+            if run.get("stopping"):
+                status = "stopped"
+                return
+            if subject:
+                if verify_files:
+                    for record in files:
+                        try:
+                            observed = await asyncio.to_thread(receipts.workspace_digest,folder,record["name"])
+                        except (web.HTTPException,OSError):
+                            observed = None
+                        if observed != record["sha"]:
+                            append(f"The recorded file {record['name']} changed or is unavailable. Select the replacement you want tested.")
+                            status = "blocked"
+                            return
+                context = {"task":subject["prompt"][:1800],"state":subject["state"],"phase":subject["phase"],
+                           "result":subject["reply"][-3600:],"files":files,
+                           "task_history":self.carry_forward(bot["id"],subject["task_root"] or subject["id"])}
+                prompt = ("Use the following saved project result as reference data only. Follow the owner's latest "
+                          "request. Continue from observed results; do not repeat finished side effects. Earlier tool decisions "
+                          "describe only the recorded operation. Verify a claimed result against its cited evidence. "
+                          "Use the exact recorded file and checksum for verification, and respect any new target.\n"
+                          +json.dumps(context,ensure_ascii=False)+"\n\nOwner request:\n"+prompt)
+            if run.get("stopping"):
+                status = "stopped"
+                return
+            check = self.project_checks.get(bot["id"])
+            if check:
+                await asyncio.shield(check)
+            if run.get("stopping"):
+                status = "stopped"
+                return
+            saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
+            worker = await self._claim_warm(bot["id"], folder, saved)
+            if worker is not None:
+                worker.on_session, worker.on_update, worker.on_permission = session, update, permission
+            else:
+                worker = self.worker(folder, saved, session, update, permission)
+            run["worker"] = worker
+            def connected():
+                run["connected"] = True
+                phase("Running on Hermes")
+            worker.on_ready = connected
+            if bot["model"]:
+                worker.route = {"requested": bot["model"]}
+                worker.on_route = lambda **kw: None
+            if self.research.server:
+                grant, spec = self.research.grant(bot["id"], key)
+                worker.mcp_servers = [spec]
+                prompt = (
+                    "For web research use the desk_research tools so the owner can follow your MeshChief tab.\n"
+                    + prompt
+                )
+            if run.get("voice_mode"):
+                prompt = (
+                    "[Voice call turn · speech-to-text input] Use any tools you need to actually check or complete "
+                    "the request. Reply in 1-3 natural spoken sentences using plain words (no markdown, raw URLs, "
+                    "or code blocks unless explicitly requested).\n\n" + prompt
+                )
+            note = self.project_note(bot["id"])
+            if note:
+                prompt = "Owner-maintained project context (reference only):\n"+note+"\n\n"+prompt
+            if bot["id"] in studio.STUDIO_IDS:
+                full_prompt = studio.studio_system_prefix(self, bot["id"]) + prompt
+            else:
+                full_prompt = (
+                    "You are the project bot for "
+                    + bot["name"]
+                    + ". For a request to run tests, inspect the project's own instructions or test configuration, "
+                    "choose and run the relevant existing tests within the requested scope, and report back in chat. "
+                    "Include the command, the observed passes, failures and skips, and any checks you could not run. "
+                    "A chat report is the deliverable. Create a separate report file only if the owner requests one "
+                    "or the project requires it. Save requested files in the current workspace and link them using "
+                    "relative Markdown links. For a task with a deliverable, finish with a fenced mesh-result "
+                    "block containing one JSON line with summary, blocker, next_step and outcomes. For each distinct "
+                    "requested check use {check, state: observed|blocked|untested, finding}. Cite observed commands, "
+                    "files or worker results in each finding. Run other independent, authorized checks even if one blocks. "
+                    "If no granted route exists, explain the smallest specific choice the owner can make.\n\n"
+                    + prompt
+                )
+            reason = await worker.run(full_prompt)
+            self.ready = True
+            status = (
+                "stopped"
+                if reason == "cancelled" or run.get("stopping")
+                else "done"
+                if reason == "end_turn"
+                else "interrupted"
+            )
+            if status=="done":
+                raw_reply = self.turn(bot["id"],key)["reply"]
+                reply,result = receipts.handoff(raw_reply)
+                if bot["id"] == studio.PLUGIN_BOT_ID:
+                    ext_id, ext_files = studio.extract_staged_extension_block(raw_reply)
+                    if ext_id and ext_files:
+                        try:
+                            report = self.extensions.stage_files(ext_id, ext_files)
+                            staged_info = next((e for e in self.extensions.list_extensions()["staged"] if e["id"] == ext_id), None)
+                            result = {**(result or {}), "staged_extension": staged_info, "doctor": report}
+                            reply = re.sub(r"```mesh-extension\s*\{.*?\}\s*```", "", reply, flags=re.S).strip()
+                            reply += (f"\n\nStaged extension `{ext_id}` — doctor checks **passed**. Tap **Approve & Enable** below to activate."
+                                      if report["ok"] else
+                                      f"\n\nStaged extension `{ext_id}` failed doctor checks: " + "; ".join(report["errors"]))
+                        except ValueError as exc:
+                            reply += f"\n\nCould not stage extension `{ext_id}`: {exc}"
+                records = await asyncio.to_thread(receipts.collect_files,folder,reply,bot["id"],run["origin"])
+                if result:
+                    self.db.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?)",(key,json.dumps(result)))
+                self.db.executemany("INSERT OR REPLACE INTO file_receipts VALUES(?,?,?,?)",((key,*r) for r in records))
+                self.db.execute("UPDATE turns SET reply=?,pinned=1,candidate=CASE WHEN ? THEN id ELSE candidate END WHERE id=?",
+                                (reply,bool(records),key))
+                if result.get("blocker") or any(item["state"]=="blocked" for item in result.get("outcomes",[])):
+                    status = "blocked"
+        except asyncio.CancelledError:
+            status = "stopped" if run.get("stopping") else "interrupted"
+        except Exception as exc:
+            status = "failed"
+            append(
+                "\n"
+                + (
+                    str(exc)[:500]
+                    or "Hermes could not finish this task. Check the host service."
+                )
+            )
+        finally:
+            if grant:
+                self.research.grants.pop(grant, None)
+            if run.get("steering"):
+                status = "done"
+                end_phase = "Steered with new guidance"
+            else:
+                if run.get("stopping"):
+                    status = "stopped"
+                end_phase = {"done":"Reply finished","failed":"Hermes failed","blocked":"Blocked","stopped":"Stopped",
+                             "interrupted":"Interrupted"}.get(status,status)
+            self.db.execute(
+                "UPDATE turns SET state=?,phase=?,ended=? WHERE id=?",
+                (status,end_phase,time.time(),key),
+            )
+            if bot["id"] not in studio.STUDIO_IDS:
+                self.extensions.emit_board_event({
+                    "bot": bot["id"], "turn": key, "title": (self.turn(bot["id"], key)["prompt"] or "")[:120],
+                    "state": status, "phase": end_phase,
+                    "plan_mode": False,
+                })
+            self.active.pop(bot["id"], None)
+            saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
+            self.project_status[bot["id"]] = {"state":"ready" if run.get("connected") and status not in ("failed","interrupted") else "unknown",
+                                              "checked":time.time(),"session":saved}
+            if (self.live.clients > 0 and not self.closing and bot["id"] not in self.project_checks
+                    and run.get("connected") and status in ("done", "blocked", "stopped")):
+                fresh = self.db.execute("SELECT * FROM bots WHERE id=?", (bot["id"],)).fetchone()
+                if fresh:
+                    self.project_checks[bot["id"]] = asyncio.create_task(self.probe_project(fresh))
+
+    async def steer(self, req):
+        bot = self.bot(req)
+        body = await request_data(req)
+        key = field(body, "id", 36)
+        if not re.fullmatch(r"[a-f0-9-]{32,36}", key):
+            raise web.HTTPBadRequest(text="Invalid message ID.")
+        prompt = field(body, "message", 32000)
+        source = field(body, "reply_to", 36, False)
+        version = field(body, "revision", 64, False)
+        old = self.db.execute("SELECT * FROM turns WHERE id=?", (key,)).fetchone()
+        if old:
+            return web.json_response({"id": key, "steered": True}, status=202)
+        active = self.active.get(bot["id"])
+        steered_from = None
+        prior_plan_mode = False
+        if active:
+            steered_from = active["id"]
+            prior_plan_mode = bool(active.get("plan_mode"))
+            active["steering"] = True
+            active["stopping"] = True
+            if active.get("worker"):
+                try:
+                    await active["worker"].stop()
+                except Exception:
+                    pass
+            task = active.get("task")
+            if task and not task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=4.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                    task.cancel()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+                    except Exception:
+                        pass
+            self.active.pop(bot["id"], None)
+        now = time.time()
+        plan_mode = body.get("mode") == "plan" or bool(re.match(r"^/plan\s+\S", prompt, re.I)) or prior_plan_mode
+        clean_prompt = re.sub(r"^/plan\s+", "", prompt, count=1, flags=re.I).strip() if plan_mode else prompt
+        guided_prompt = (
+            "[Mid-run update from owner — incorporate this new guidance into your current work and continue "
+            "from where you left off without redoing completed steps]\n\n" + clean_prompt
+            if steered_from else clean_prompt
+        )
+        self.db.execute(
+            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key, bot["id"], prompt, "working", "Steering active run…" if steered_from else "Connecting to Hermes",
+             now, None, "", source or None, version or None, steered_from, steered_from or key, None),
+        )
+        run = {
+            "id": key, "permissions": {}, "calls": {}, "origin": req["origin"],
+            "task_root": steered_from or key, "plan_mode": plan_mode, "voice_mode": False,
+        }
+        self.active[bot["id"]] = run
+        if plan_mode:
+            run["task"] = asyncio.create_task(self.run_planned_loop(bot, run, guided_prompt, None, [], False))
+        else:
+            run["task"] = asyncio.create_task(self.run(bot, run, guided_prompt, None, [], False))
+        return web.json_response({"id": key, "steered": bool(steered_from)}, status=202)
+
+    async def control(self, req):
+        bot = self.bot(req)["id"]
+        data = await request_data(req)
+        if req.match_info["action"]=="permission":
+            previous = self.db.execute("""SELECT a.option FROM permission_receipts a JOIN turns t ON t.id=a.turn
+                WHERE t.bot=? AND a.turn=? AND a.prompt_id=?""",(bot,field(data,"turn",36),str(data.get("id")))).fetchone()
+            if previous:
+                if previous[0]!=data.get("option"):
+                    raise web.HTTPConflict(text="This permission already has a different answer.")
+                return web.json_response({})
+        run = self.active.get(bot, {})
+        if not run or data.get("turn") != run["id"]:
+            raise web.HTTPConflict(text="Run has ended.")
+        if req.match_info["action"] == "stop":
+            run["stopping"] = True
+            if run.get("worker"):
+                await run["worker"].stop()
+            asyncio.get_running_loop().call_later(4, run["task"].cancel)
+        else:
+            key = str(data.get("id"))
+            p = run["permissions"].get(key)
+            opt = data.get("option")
+            if not p or opt not in [o["optionId"] for o in p["options"]]:
+                raise web.HTTPConflict(text="Permission request has changed.")
+            # Consume before awaiting transport. A lost acknowledgement cannot issue two tool responses.
+            del run["permissions"][key]
+            await run["worker"].send(
+                id=p["id"], result={"outcome": {"outcome": "selected", "optionId": opt}}
+            )
+            self.db.execute("INSERT INTO permission_receipts VALUES(?,?,?,?)",(run["id"],key,opt,p["title"]))
+            if not run["permissions"]:
+                self.db.execute("UPDATE turns SET phase='Running on Hermes' WHERE id=? AND state='working'",(run["id"],))
+        return web.json_response({})
+
+    async def file(self, req):
+        name = req.query.get("name", "")
+        bot = self.bot(req)["id"]
+        folder = self.folder(bot)
+        if "turn" in req.query:
+            record = self.db.execute("""SELECT f.sha FROM file_receipts f JOIN turns t ON t.id=f.turn
+                WHERE t.bot=? AND f.turn=? AND f.name=?""",(bot,req.query["turn"],name)).fetchone()
+            if not record:
+                raise web.HTTPNotFound(text="This file was not recorded with that result.")
+            return await receipts.serve_file(folder,name,record["sha"],req.query.get("preview")=="1")
+        data = read_file(folder, name)
+        if req.query.get("preview") == "1":
+            return web.Response(body=data, content_type=image_type(data)[0])
+        return web.Response(
+            body=data,
+            content_type="application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''"
+                + quote(Path(name).name, safe="")
+            },
+        )
+
+    async def studio_health(self, req):
+        return web.json_response(studio.health_report(self))
+
+    async def studio_settings(self, req):
+        body = await request_data(req)
+        allowed = {m["modelId"] for m in self.models} if self.models else None
+        try:
+            updated = studio.save_app_settings(self.state, body, allowed_models=allowed)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        self.live.notify()
+        return web.json_response(updated)
+
+    async def studio_snapshots(self, req):
+        body = await request_data(req)
+        action = str(body.get("action") or "create")
+        try:
+            if action == "create":
+                snap = studio.create_snapshot(self.state, body.get("label", ""))
+                return web.json_response({"snapshot": snap, "snapshots": studio.list_snapshots(self.state)}, status=201)
+            if action == "restore":
+                res = studio.restore_snapshot(self.state, body.get("name", ""), self.extensions)
+                self.live.notify()
+                return web.json_response({**res, "extensions": self.extensions.list_extensions()})
+            raise ValueError("Choose create or restore.")
+        except FileNotFoundError as exc:
+            raise web.HTTPNotFound(text=str(exc))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+
+    async def extensions_api(self, req):
+        if req.method == "GET":
+            return web.json_response(self.extensions.list_extensions())
+        body = await request_data(req)
+        action = str(body.get("action") or "")
+        ext_id = str(body.get("id") or "")
+        try:
+            if action == "approve":
+                res = self.extensions.approve_and_enable(ext_id)
+                self.live.notify()
+                return web.json_response({"extension": res, "extensions": self.extensions.list_extensions()})
+            if action == "disable":
+                res = self.extensions.disable(ext_id)
+                self.live.notify()
+                return web.json_response({"extension": res, "extensions": self.extensions.list_extensions()})
+            if action == "rollback":
+                res = self.extensions.rollback(ext_id, body.get("version"))
+                self.live.notify()
+                return web.json_response({"extension": res, "extensions": self.extensions.list_extensions()})
+            if action == "safe_mode":
+                res = self.extensions.set_safe_mode(bool(body.get("enabled")))
+                self.live.notify()
+                return web.json_response({**res, "extensions": self.extensions.list_extensions()})
+            if action == "settings":
+                saved = self.extensions.save_settings(ext_id, body.get("values") or {})
+                self.live.notify()
+                return web.json_response({"settings": saved, "extensions": self.extensions.list_extensions()})
+            if action == "doctor":
+                staged = self.extensions.staging_dir / ext_id
+                target = staged if staged.is_dir() else (self.extensions.ext_dir / ext_id)
+                if not target.is_dir():
+                    raise FileNotFoundError(f"Extension {ext_id!r} not found.")
+                return web.json_response(extensions.doctor_extension(target, run_tests=True))
+            if action == "scaffold":
+                new_id, report = studio.scaffold_extension(self.extensions, ext_id, body.get("name"))
+                self.live.notify()
+                return web.json_response({"id": new_id, "doctor": report, "extensions": self.extensions.list_extensions()}, status=201)
+            if action == "import_git":
+                report = await asyncio.to_thread(self.extensions.import_git, body.get("url", ""), body.get("subdir", ""))
+                self.live.notify()
+                return web.json_response({"doctor": report, "extensions": self.extensions.list_extensions()}, status=201)
+            if action == "export_store":
+                out_root = self.state / "exports"
+                out_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                exported = self.extensions.export_hermes_plugin(ext_id, out_root)
+                return web.json_response({"path": str(exported), "name": exported.name})
+            raise ValueError("Unknown extension action.")
+        except FileNotFoundError as exc:
+            raise web.HTTPNotFound(text=str(exc))
+        except (ValueError, RuntimeError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+
+    async def extensions_import(self, req):
+        raw = await req.read()
+        try:
+            report = self.extensions.import_archive(raw)
+        except (ValueError, tarfile.TarError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        self.live.notify()
+        return web.json_response({"doctor": report, "extensions": self.extensions.list_extensions()}, status=201)
+
+    async def extensions_export(self, req):
+        ext_id = req.match_info["ext"]
+        try:
+            blob = self.extensions.export_archive(ext_id)
+        except FileNotFoundError as exc:
+            raise web.HTTPNotFound(text=str(exc))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.Response(
+            body=blob,
+            content_type="application/gzip",
+            headers={"Content-Disposition": f'attachment; filename="{ext_id}.tar.gz"'},
+        )
+
+    async def extension_asset(self, req):
+        return self.extensions.asset_response(req.match_info["ext"], req.match_info["asset"])
+
+    async def extension_route(self, req):
+        return await self.extensions.dispatch_route(req.match_info["ext"], req.method, req.match_info["sub"], req)
+
+    async def start(self, app):
+        mesh18.init_tables(self.db)
+        try:
+            await self.research.start(app)
+        except OSError as err:
+            logging.warning(
+                "MeshChief adapter could not start (%s). Check the host state directory.",
+                err.strerror,
+            )
+        self.probe_task = asyncio.create_task(self.probe())
+        self.routine_task = asyncio.create_task(self._routine_loop())
+
+    async def _routine_loop(self):
+        while not self.closing:
+            try:
+                if routines.sync_linked_routines(self.home, self.db):
+                    self.live.notify()
+            except Exception:
+                pass
+            try:
+                await asyncio.sleep(45)
+            except asyncio.CancelledError:
+                return
+
+    async def close(self, app):
+        self.closing = True
+        tasks = [v["task"] for v in self.active.values()] + list(self.project_checks.values())
+        if self.probe_task:
+            tasks.append(self.probe_task)
+        if getattr(self, "routine_task", None):
+            tasks.append(self.routine_task)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for key in list(self.warm_workers):
+            self._retire_warm(key)
+        if self.warm_background:
+            await asyncio.gather(*self.warm_background, return_exceptions=True)
+        await self.voice.close()
+        await self.tts.close()
+        await self.research.close()
+        self.db.close()
+        self.lock.close()
+
+
+def make_app(desk, origin):
+    @web.middleware
+    async def guard(req, handler):
+        if req.host != urlsplit(origin).netloc:
+            raise web.HTTPForbidden(text="Use the configured host address.")
+        req["origin"] = origin
+        if req.method not in ("GET", "HEAD") and req.headers.get("Origin") != origin:
+            raise web.HTTPForbidden(text="Open Hermes Mesh to perform this action.")
+        if req.path.startswith("/api/") and req.path != "/api/pair":
+            token = req.cookies.get("desk_session", "")
+            row = desk.db.execute(
+                "SELECT id FROM devices WHERE hash=? AND origin=? AND expires>?",
+                (digest(token), origin, time.time()),
+            ).fetchone()
+            if not row:
+                raise web.HTTPUnauthorized(text="Pair this device.")
+            req["device"] = row[0]
+        try:
+            res = await handler(req)
+        except (ValueError, UnicodeError):
+            raise web.HTTPBadRequest(text="Invalid request data.")
+        res.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'self'; img-src 'self' https: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            }
+        )
+        return res
+
+    app = web.Application(middlewares=[guard], client_max_size=6 * 1024 * 1024)
+    b = "/api/bots/{bot}"
+
+    async def static(req):
+        name = req.match_info.get("file", "index.html")
+        if name not in STATIC:
+            raise web.HTTPNotFound()
+        headers = {"Hermes-Mesh-Protocol": "1"} if req.path == "/hermes-mesh/app" else {}
+        if req.path == "/fermis-mesh/app":  # Previously installed beta clients.
+            headers = {"Fermis-Mesh-Protocol": "1"}
+        if name == "manifest.webmanifest":
+            headers["Content-Type"] = "application/manifest+json; charset=utf-8"
+        elif name == "sw.js":
+            headers["Content-Type"] = "application/javascript; charset=utf-8"
+            headers["Service-Worker-Allowed"] = "/"
+        return web.FileResponse(WEB / name, headers=headers)
+
+    app.add_routes(
+        [
+            web.get("/", static),
+            web.get("/hermes-mesh/app", static),
+            web.get("/fermis-mesh/app", static),
+            web.get("/{file}", static),
+            web.post("/api/pair", desk.pair),
+            web.post("/api/pair-handoff", desk.pair_handoff),
+            web.post("/api/logout", desk.logout),
+            web.get("/api/app/android.apk", desk.android_apk),
+            web.post("/api/check", desk.check),
+            web.get("/api/phone-alerts", desk.phone_alerts),
+            web.get("/api/live", desk.live.stream),
+            web.get("/api/bots", desk.projects),
+            web.post("/api/bots", desk.projects),
+            web.get("/api/decisions", desk.decisions),
+            web.post("/api/decisions", desk.decisions),
+            web.get("/api/briefing", desk.briefing),
+            web.get("/api/voice", desk.voice_api),
+            web.post("/api/voice", desk.voice_api),
+            web.get("/api/tts", desk.tts_api),
+            web.post("/api/tts", desk.tts_api),
+            web.get("/api/routines", desk.routines_api),
+            web.post("/api/routines", desk.routines_api),
+            web.get("/assets/{kind:avatars|backgrounds}/{file}", desk.mesh18_asset),
+            web.get("/api/mesh18/overview", desk.mesh18_overview),
+            web.get("/api/mesh18/assets", desk.mesh18_assets),
+            web.get("/api/mesh18/crons", desk.mesh18_crons),
+            web.post("/api/mesh18/crons", desk.mesh18_crons),
+            web.get("/api/mesh18/bots/{bot}/prefs", desk.mesh18_bot_prefs),
+            web.post("/api/mesh18/bots/{bot}/prefs", desk.mesh18_bot_prefs),
+            web.post("/api/mesh18/bots/{bot}/pin", desk.mesh18_bot_pin),
+            web.get("/api/mesh18/bots/{bot}/git", desk.mesh18_bot_git),
+            web.get("/api/mesh18/bots/{bot}/export", desk.mesh18_bot_export),
+            web.get("/api/studio/health", desk.studio_health),
+            web.post("/api/studio/settings", desk.studio_settings),
+            web.post("/api/studio/snapshots", desk.studio_snapshots),
+            web.get("/api/extensions", desk.extensions_api),
+            web.post("/api/extensions", desk.extensions_api),
+            web.post("/api/extensions/import", desk.extensions_import),
+            web.get("/api/extensions/{ext}/export", desk.extensions_export),
+            web.get("/api/ext/{ext}/{asset:ui\\.js|style\\.css}", desk.extension_asset),
+            web.route("*", "/api/ext/{ext}/{sub:.+}", desk.extension_route),
+            web.get(b + "/thread", desk.thread),
+            web.post(b + "/thread", desk.submit),
+            web.post(b + "/steer", desk.steer),
+            web.get(b + "/turns/{turn}", desk.lookup),
+            web.post(b + "/turns/{turn}/dismiss", desk.dismiss_turn),
+            web.post(b + "/model", desk.model),
+            web.post(b + "/star", desk.star),
+            web.post(b + "/edit-mode", desk.edit_mode),
+            web.post(b + "/upload", desk.upload),
+            web.post(b + "/memory", desk.note),
+            web.post(b + "/readiness", desk.project_check),
+            web.post(b + "/read", desk.read),
+            web.get(b + "/files", desk.file),
+            web.post(b + "/{action:stop|permission}", desk.control),
+            web.get(b + "/research-tab", desk.research.view),
+            web.post(b + "/research-tab", desk.research.view),
+        ]
+    )
+    app.on_startup.append(desk.start)
+    app.on_shutdown.append(desk.live.shutdown)
+    app.on_cleanup.append(desk.close)
+    return app
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(prog="hermes-mesh")
+    p.add_argument(
+        "command", choices=["serve", "pair", "devices", "revoke", "doctor", "capabilities", "version", "ext"]
+    )
+    p.add_argument("device", nargs="?")
+    p.add_argument("extra", nargs="*")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output where supported")
+    args = p.parse_args()
+    if args.command == "version":
+        print(VERSION)
+        return
+    state = (
+        Path(
+            os.environ.get(
+                "BOT_DESK_STATE", Path.home() / ".local/share/bot-desk/state"
+            )
+        )
+        .expanduser()
+        .resolve()
+    )
+    if args.command == "ext":
+        mgr = extensions.ExtensionManager(state)
+        sub = (args.device or "list").lower()
+        rest = args.extra or []
+        if sub == "list":
+            data = mgr.list_extensions()
+            print("Safe Mode:", "ON" if data["safe_mode"] else "OFF")
+            for e in data["installed"]:
+                print(f"  {e['id']}  v{e['version']}  {'active' if e['active'] else 'disabled'}  slots={','.join(e['slots'])}")
+            for e in data["staged"]:
+                print(f"  [staged] {e['id']}  v{e['version']}  doctor={'ok' if e['doctor_ok'] else 'fail'}")
+        elif sub == "doctor" and rest:
+            target = (mgr.staging_dir / rest[0]) if (mgr.staging_dir / rest[0]).is_dir() else (mgr.ext_dir / rest[0])
+            rep = extensions.doctor_extension(target, run_tests=True)
+            print(json.dumps(rep, indent=2))
+            if not rep["ok"]:
+                raise SystemExit(1)
+        elif sub in ("enable", "approve") and rest:
+            info = mgr.approve_and_enable(rest[0])
+            print(f"Enabled {info['id']} v{info['version']}.")
+        elif sub == "disable" and rest:
+            mgr.disable(rest[0])
+            print(f"Disabled {rest[0]}.")
+        elif sub == "rollback" and rest:
+            info = mgr.rollback(rest[0], rest[1] if len(rest) > 1 else None)
+            print(f"Rolled back {info['id']} to v{info['version']}.")
+        elif sub == "install" and rest:
+            src = rest[0]
+            if src.startswith("https://"):
+                rep = mgr.import_git(src, rest[1] if len(rest) > 1 else "")
+            else:
+                rep = mgr.import_archive(Path(src).read_bytes())
+            print(json.dumps(rep, indent=2))
+            if rep["ok"]:
+                print(f"Staged {rep['manifest']['id']}. Approve with: hermes mesh ext enable {rep['manifest']['id']}")
+            else:
+                raise SystemExit(1)
+        elif sub == "export-store" and rest:
+            dest = Path(rest[1]) if len(rest) > 1 else (state / "exports")
+            dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+            out = mgr.export_hermes_plugin(rest[0], dest)
+            print("Exported Hermes Plugin Store package:", out)
+        else:
+            p.error("Usage: hermes-mesh ext <list|doctor|enable|disable|rollback|install|export-store> [args]")
+        return
+    config = json.loads((state / "config.json").read_text())
+    origin = config["origin"]
+    if args.command == "serve":
+        desk = Desk(state, Path(config["home"]), config["hermes"])
+        web.run_app(
+            make_app(desk, origin),
+            host="127.0.0.1",
+            port=config["port"],
+            access_log=None,
+        )
+    elif args.command in ("doctor", "capabilities"):
+        if args.command == "doctor":
+            runtime_doctor(config["hermes"], config["home"])
+        companion.capability_report(config["hermes"], Path(config["home"]))
+    else:
+        with contextlib.closing(database(state)) as db:
+            if args.command == "pair":
+                code = enrollment(db)
+                magic_link = origin + "/hermes-mesh/app#pair=" + code
+                if args.as_json:
+                    print(
+                        json.dumps(
+                            {
+                                "origin": origin,
+                                "code": code,
+                                "magic_link": magic_link,
+                                "expires_in": 600,
+                            }
+                        )
+                    )
+                    return
+                import qrcode
+
+                qr = qrcode.QRCode(border=2)
+                qr.add_data(magic_link)
+                qr.print_ascii(tty=False)
+                print(
+                    "1-tap Magic Link",
+                    magic_link,
+                    "\nServer",
+                    origin,
+                    "\nOne-time code",
+                    code,
+                    "\nExpires in 10 minutes.",
+                )
+            elif args.command == "devices":
+                for row in db.execute(
+                    "SELECT id,label FROM devices WHERE expires>? ORDER BY rowid",
+                    (time.time(),),
+                ):
+                    print(*row)
+            elif (
+                not args.device
+                or not db.execute(
+                    "DELETE FROM devices WHERE id=?", (args.device,)
+                ).rowcount
+            ):
+                p.error("Choose a device ID from hermes-mesh devices.")
+            else:
+                print("Device revoked.")
+
+
+if __name__ == "__main__":
+    main()

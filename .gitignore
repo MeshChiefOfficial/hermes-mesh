@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+.env
+*.pem
+*.key
+*.jks
+venv/
+.venv/
+node_modules/
+mesh-host-state
+*.tar.gz

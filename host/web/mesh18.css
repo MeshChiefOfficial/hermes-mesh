@@ -1,0 +1,235 @@
+/* Hermes Mesh 1.8 — Bot Avatars, Subtle Thread Backgrounds, Per-Project Crons + System Bucket & 20 UX Controls */
+
+/* 1. Bot Avatars */
+.m18-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  display: block;
+}
+.avatar.m18-has-img {
+  padding: 0;
+  overflow: hidden;
+  background: #0d121c !important;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.14);
+}
+.m18-cron-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+  margin-left: 6px;
+}
+.m18-cron-badge.warn {
+  background: rgba(248, 113, 113, 0.18);
+  color: #fca5a5;
+}
+
+/* 2. Subtle Thread Backgrounds with Readability Scrim */
+#thread.m18-bg-active {
+  background-size: cover;
+  background-position: center;
+  background-attachment: local;
+  position: relative;
+}
+#thread.m18-bg-active::before {
+  content: "";
+  position: sticky;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* 3. Slim Live Status Bar */
+.m18-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin: 0 0 8px 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+.m18-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.m18-pill:hover { background: rgba(255, 255, 255, 0.11); }
+.m18-pill.active { border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; }
+.m18-pill.danger { border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; }
+.m18-pill.accent { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+.m18-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  display: inline-block;
+}
+.m18-dot.pulse { animation: m18pulse 1.6s infinite; }
+@keyframes m18pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* 4. Thread Controls Strip (Search/Filter, Git Chip, Cron Failure Banner) */
+.m18-thread-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(0, 0, 0, 0.14);
+  font-size: 12px;
+}
+.m18-thread-strip input[type="search"] {
+  flex: 1 1 140px;
+  min-width: 110px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 12px;
+}
+.m18-git-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: inherit;
+}
+.m18-fail-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(239, 68, 68, 0.14);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.35);
+  color: #fecaca;
+  font-size: 12.5px;
+}
+
+/* 5. Quick-Action Prompt Chips above Composer */
+.m18-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px 6px 2px;
+  scrollbar-width: none;
+}
+.m18-chips::-webkit-scrollbar { display: none; }
+.m18-chip {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.m18-chip:hover { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); }
+
+/* 6. Modals (Thread Cron Drawer, Appearance Picker, Command Palette, Bot Templates) */
+dialog.m18-dialog {
+  max-width: 560px;
+  width: calc(100vw - 24px);
+  border-radius: 16px;
+  padding: 16px;
+}
+.m18-cron-card {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  margin-bottom: 8px;
+}
+.m18-cron-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.m18-cron-meta {
+  font-size: 12px;
+  opacity: 0.78;
+  margin: 4px 0 8px 0;
+}
+.m18-cron-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.m18-avatar-grid, .m18-bg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+  margin: 8px 0 12px 0;
+}
+.m18-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  font-size: 11px;
+  color: inherit;
+}
+.m18-pick.selected { border-color: #38bdf8; background: rgba(56, 189, 248, 0.14); }
+.m18-pick img { width: 48px; height: 48px; border-radius: 12px; object-fit: cover; }
+.m18-bg-thumb { width: 100%; height: 42px; border-radius: 8px; background-size: cover; background-position: center; background-color: #161b26; }
+.m18-tpl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px 0;
+}
+.m18-cmd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+.m18-cmd-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+}
+.m18-cmd-item:hover { background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.4); }
+.m18-preset-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+.m18-hidden { display: none !important; }

@@ -1,0 +1,51 @@
+[data-ext="prompt-shortcuts"].ps-card {
+  border: 1px solid var(--hairline, #dedde5);
+  border-radius: 16px;
+  padding: 0.85rem 0.95rem;
+  margin: 0 0 0.75rem;
+  background: var(--card, #fff);
+  box-shadow: var(--highlight, none), var(--shadow-sm, none);
+}
+[data-ext="prompt-shortcuts"] .ps-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+[data-ext="prompt-shortcuts"] .ps-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+[data-ext="prompt-shortcuts"] .ps-metrics > div {
+  background: var(--surface-alt, #eae9ef);
+  border-radius: 10px;
+  padding: 0.42rem 0.58rem;
+  display: grid;
+}
+[data-ext="prompt-shortcuts"] .ps-metrics strong {
+  font-variant-numeric: tabular-nums;
+}
+[data-ext="prompt-shortcuts"] .ps-last {
+  display: block;
+  margin-top: 0.45rem;
+}
+[data-ext="prompt-shortcuts"].ps-shortcuts {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 0.35rem;
+  margin: 0 0 0.4rem;
+  padding-bottom: 2px;
+}
+[data-ext="prompt-shortcuts"].ps-shortcuts::-webkit-scrollbar { display: none; }
+[data-ext="prompt-shortcuts"] .ps-chip {
+  flex: none;
+  font-size: 0.77rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+  background: var(--sheet, #faf9fc);
+  white-space: nowrap;
+}

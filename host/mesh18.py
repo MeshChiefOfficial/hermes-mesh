@@ -1,0 +1,404 @@
+"""Hermes Mesh 1.8 extensions: bot avatars & backgrounds, per-project cron CRUD + System bucket,
+bot control preferences (quick chips, notify mode, safe mode, pins), git status, thread export, and live overview."""
+
+import asyncio
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+import uuid
+
+import routines
+
+VERSION = "1.8.0"
+SYSTEM_BOT_ID = "system"
+SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
+
+DEFAULT_CHIPS = {
+    "system": ["Check failing crons", "Show upcoming schedule", "System health check"],
+    "default": ["Status check", "Summarize recent work", "Run tests", "What's next?"],
+}
+
+BOT_TEMPLATES = [
+    {"id": "webapp", "label": "Web App", "avatar": "builder.jpg", "background": "bg-obsidian-mesh.jpg", "role": "Full-stack app builder & tester", "chips": ["Status check", "Run tests", "Build & verify", "Check git diff"]},
+    {"id": "ops", "label": "Server Ops", "avatar": "ops.svg", "background": "bg-carbon-topo.svg", "role": "Deployments, health & cron automation", "chips": ["Service health", "Check logs", "Verify live endpoints", "Check disk & memory"]},
+    {"id": "research", "label": "Research", "avatar": "researcher.svg", "background": "bg-midnight-aurora.jpg", "role": "Deep research, audits & briefs", "chips": ["Deep dive", "Summarize findings", "Compare options", "List sources"]},
+    {"id": "creative", "label": "Creative", "avatar": "creative.svg", "background": "bg-midnight-aurora.jpg", "role": "UI/UX design, copy & visual polish", "chips": ["Audit UI", "Draft copy", "Review contrast", "Propose layout"]},
+    {"id": "meshchief", "label": "Browser / MeshChief", "avatar": "meshchief.jpg", "background": "bg-obsidian-mesh.jpg", "role": "Browser automation & device control", "chips": ["Check open tabs", "Check connected devices", "Verify live site", "Ship update"]},
+]
+
+
+def init_tables(db):
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS bot_prefs(
+            bot_id TEXT PRIMARY KEY,
+            avatar TEXT NOT NULL DEFAULT '',
+            background TEXT NOT NULL DEFAULT '',
+            quick_chips TEXT NOT NULL DEFAULT '[]',
+            notify_mode TEXT NOT NULL DEFAULT 'all',
+            safe_mode INTEGER NOT NULL DEFAULT 0,
+            workspace_path TEXT NOT NULL DEFAULT '',
+            updated REAL NOT NULL DEFAULT 0
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS turn_pins(
+            turn_id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            pinned_at REAL NOT NULL
+        )"""
+    )
+    # Ensure a dedicated System bot exists for global / unassigned / large crons.
+    row = db.execute("SELECT id FROM bots WHERE id=?", (SYSTEM_BOT_ID,)).fetchone()
+    if not row:
+        db.execute(
+            """INSERT OR IGNORE INTO bots(id, name, session, model, kind, role, color, starred, edit_mode)
+               VALUES(?, 'System', 'system-crons', '', 'project', 'System & Global Crons', '#38bdf8', 0, 'plan')""",
+            (SYSTEM_BOT_ID,),
+        )
+    db.commit()
+
+
+def default_avatar(bot_id, name="", role=""):
+    hay = f"{bot_id} {name} {role}".casefold()
+    if bot_id == SYSTEM_BOT_ID or "system" in hay or "cron" in hay:
+        return "system.svg"
+    if "meshchief" in hay or "browser" in hay or "relay" in hay:
+        return "meshchief.jpg"
+    if "research" in hay or "audit" in hay or "analyst" in hay:
+        return "researcher.svg"
+    if "ops" in hay or "deploy" in hay or "server" in hay or "infra" in hay:
+        return "ops.svg"
+    if "design" in hay or "creative" in hay or "ui" in hay or "brand" in hay:
+        return "creative.svg"
+    return "builder.jpg"
+
+
+def list_assets(web_dir):
+    base = Path(web_dir) / "assets"
+    avatars = sorted(p.name for p in (base / "avatars").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)) if (base / "avatars").is_dir() else []
+    backgrounds = sorted(p.name for p in (base / "backgrounds").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)) if (base / "backgrounds").is_dir() else []
+    return {
+        "avatars": [{"file": f, "url": f"/assets/avatars/{f}", "label": Path(f).stem.replace("-", " ").title()} for f in avatars],
+        "backgrounds": [{"file": "", "url": "", "label": "None (Solid)"}] + [
+            {"file": f, "url": f"/assets/backgrounds/{f}", "label": Path(f).stem.replace("bg-", "").replace("-", " ").title()}
+            for f in backgrounds
+        ],
+        "templates": BOT_TEMPLATES,
+    }
+
+
+def get_bot_prefs(db, bot_id, name="", role=""):
+    init_tables(db)
+    row = db.execute("SELECT * FROM bot_prefs WHERE bot_id=?", (bot_id,)).fetchone()
+    if not row:
+        chips = DEFAULT_CHIPS["system"] if bot_id == SYSTEM_BOT_ID else DEFAULT_CHIPS["default"]
+        return {
+            "bot_id": bot_id,
+            "avatar": default_avatar(bot_id, name, role),
+            "background": "",
+            "quick_chips": chips,
+            "notify_mode": "all",
+            "safe_mode": False,
+            "workspace_path": "",
+        }
+    try:
+        chips = json.loads(row["quick_chips"] or "[]")
+        if not isinstance(chips, list) or not chips:
+            chips = DEFAULT_CHIPS["system"] if bot_id == SYSTEM_BOT_ID else DEFAULT_CHIPS["default"]
+    except ValueError:
+        chips = DEFAULT_CHIPS["default"]
+    avatar = row["avatar"] or default_avatar(bot_id, name, role)
+    return {
+        "bot_id": bot_id,
+        "avatar": avatar,
+        "background": row["background"] or "",
+        "quick_chips": [str(c)[:80] for c in chips[:8]],
+        "notify_mode": row["notify_mode"] if row["notify_mode"] in ("all", "alerts", "muted") else "all",
+        "safe_mode": bool(row["safe_mode"]),
+        "workspace_path": row["workspace_path"] or "",
+    }
+
+
+def set_bot_prefs(db, bot_id, patch):
+    cur = get_bot_prefs(db, bot_id)
+    avatar = cur["avatar"]
+    if "avatar" in patch:
+        av = str(patch.get("avatar") or "").strip()
+        if av == "" or SAFE_ASSET_RE.match(av):
+            avatar = av
+    background = cur["background"]
+    if "background" in patch:
+        bg = str(patch.get("background") or "").strip()
+        if bg == "" or SAFE_ASSET_RE.match(bg):
+            background = bg
+    chips = cur["quick_chips"]
+    if "quick_chips" in patch and isinstance(patch["quick_chips"], list):
+        chips = [str(x).strip()[:80] for x in patch["quick_chips"] if str(x).strip()][:8]
+    notify = cur["notify_mode"]
+    if "notify_mode" in patch and patch["notify_mode"] in ("all", "alerts", "muted"):
+        notify = patch["notify_mode"]
+    safe_mode = cur["safe_mode"]
+    if "safe_mode" in patch:
+        safe_mode = bool(patch["safe_mode"])
+    workspace = cur["workspace_path"]
+    if "workspace_path" in patch:
+        wp = str(patch.get("workspace_path") or "").strip()[:300]
+        if wp == "" or (wp.startswith("/") and ".." not in wp):
+            workspace = wp
+    db.execute(
+        """INSERT OR REPLACE INTO bot_prefs(bot_id, avatar, background, quick_chips, notify_mode, safe_mode, workspace_path, updated)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (bot_id, avatar, background, json.dumps(chips), notify, 1 if safe_mode else 0, workspace, time.time()),
+    )
+    db.commit()
+    return get_bot_prefs(db, bot_id)
+
+
+def list_pins(db, bot_id):
+    init_tables(db)
+    return [r["turn_id"] for r in db.execute("SELECT turn_id FROM turn_pins WHERE bot_id=? ORDER BY pinned_at DESC", (bot_id,))]
+
+
+def toggle_pin(db, bot_id, turn_id, pinned=None):
+    init_tables(db)
+    exists = db.execute("SELECT 1 FROM turn_pins WHERE turn_id=?", (turn_id,)).fetchone() is not None
+    want = (not exists) if pinned is None else bool(pinned)
+    if want:
+        db.execute("INSERT OR REPLACE INTO turn_pins(turn_id, bot_id, pinned_at) VALUES(?,?,?)", (turn_id, bot_id, time.time()))
+    else:
+        db.execute("DELETE FROM turn_pins WHERE turn_id=?", (turn_id,))
+    db.commit()
+    return want
+
+
+# ---- Cron CRUD + Automatic System Bucket ----
+
+def _jobs_path(home):
+    return Path(home) / "cron" / "jobs.json"
+
+
+def _load_jobs_doc(home):
+    p = _jobs_path(home)
+    if not p.is_file():
+        return {"jobs": []}, True
+    try:
+        raw = json.loads(p.read_text("utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("jobs"), list):
+            return raw, True
+        if isinstance(raw, list):
+            return {"jobs": raw}, False
+    except (OSError, ValueError):
+        pass
+    return {"jobs": []}, True
+
+
+def _save_jobs_doc(home, doc, wrapped=True):
+    p = _jobs_path(home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = doc if wrapped else doc.get("jobs", [])
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", "utf-8")
+    os.replace(tmp, p)
+
+
+def _assign_bot(job, links, bots):
+    jid = job["id"]
+    if jid in links and links[jid].get("bot_id"):
+        return links[jid]["bot_id"], bool(links[jid].get("deliver_chat", True)), "linked"
+    matched = routines._auto_match_bot(job.get("name", ""), bots)
+    if matched and matched != SYSTEM_BOT_ID:
+        return matched, False, "auto"
+    return SYSTEM_BOT_ID, False, "system"
+
+
+def cron_inventory(home, db, filter_bot=""):
+    init_tables(db)
+    routines.init_tables(db)
+    doc, _ = _load_jobs_doc(home)
+    raw_by_id = {str(j["id"]): j for j in doc.get("jobs", []) if isinstance(j, dict) and j.get("id")}
+    bots = [dict(r) for r in db.execute("SELECT id, name, role FROM bots WHERE COALESCE(kind,'project')='project'")]
+    bot_names = {b["id"]: b["name"] for b in bots}
+    links = routines.get_links(db)
+    jobs = routines.list_jobs(home)
+    enriched = []
+    counts_by_bot = {}
+    failed = []
+    for j in jobs:
+        raw = raw_by_id.get(j["id"], {})
+        bot_id, deliver_chat, source = _assign_bot(j, links, bots)
+        out = routines.latest_output(home, j["id"])
+        preview = ""
+        if out and out[2]:
+            preview = next((ln.strip().lstrip("#*>- ").strip() for ln in out[2].splitlines() if ln.strip()), "")[:180]
+        prompt = str(raw.get("prompt") or "")[:400]
+        next_run = str(raw.get("next_run_at") or "")
+        item = {
+            **j,
+            "bot_id": bot_id,
+            "bot_name": bot_names.get(bot_id, "System" if bot_id == SYSTEM_BOT_ID else bot_id),
+            "deliver_chat": deliver_chat,
+            "assignment": source,
+            "prompt": prompt,
+            "next_run_at": next_run,
+            "preview": preview,
+        }
+        counts_by_bot[bot_id] = counts_by_bot.get(bot_id, 0) + 1
+        if str(j.get("last_status") or "").lower() in ("error", "failed", "timeout"):
+            failed.append(item)
+        if not filter_bot or bot_id == filter_bot:
+            enriched.append(item)
+    enriched.sort(key=lambda x: (0 if x["enabled"] else 1, x["name"].casefold()))
+    return {
+        "jobs": enriched,
+        "counts_by_bot": counts_by_bot,
+        "failed": failed,
+        "system_count": counts_by_bot.get(SYSTEM_BOT_ID, 0),
+        "total": len(jobs),
+    }
+
+
+def create_cron(home, db, name, schedule, prompt, bot_id=SYSTEM_BOT_ID, deliver_chat=True):
+    name = str(name or "").strip()[:120]
+    schedule = str(schedule or "").strip()[:80]
+    prompt = str(prompt or "").strip()[:4000]
+    if not name or not schedule or not prompt:
+        raise ValueError("name, schedule, and prompt are required")
+    doc, wrapped = _load_jobs_doc(home)
+    jid = "mc-" + uuid.uuid4().hex[:10]
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    entry = {
+        "id": jid,
+        "name": name,
+        "prompt": prompt,
+        "schedule": {"kind": "cron", "expr": schedule, "display": schedule},
+        "enabled": True,
+        "state": "scheduled",
+        "created_at": now_iso,
+        "last_status": "",
+        "last_run_at": "",
+    }
+    doc.setdefault("jobs", []).append(entry)
+    _save_jobs_doc(home, doc, wrapped)
+    routines.set_link(db, jid, bot_id or SYSTEM_BOT_ID, bool(deliver_chat))
+    db.commit()
+    return entry
+
+
+def update_cron(home, db, job_id, patch):
+    doc, wrapped = _load_jobs_doc(home)
+    target = next((j for j in doc.get("jobs", []) if isinstance(j, dict) and str(j.get("id")) == str(job_id)), None)
+    if not target:
+        raise KeyError("Cron job not found")
+    if "name" in patch and str(patch["name"]).strip():
+        target["name"] = str(patch["name"]).strip()[:120]
+    if "prompt" in patch and str(patch["prompt"]).strip():
+        target["prompt"] = str(patch["prompt"]).strip()[:4000]
+    if "schedule" in patch and str(patch["schedule"]).strip():
+        s = str(patch["schedule"]).strip()[:80]
+        target["schedule"] = {"kind": "cron", "expr": s, "display": s}
+    if "enabled" in patch:
+        en = bool(patch["enabled"])
+        target["enabled"] = en
+        target["state"] = "scheduled" if en else "paused"
+    _save_jobs_doc(home, doc, wrapped)
+    if "bot_id" in patch:
+        routines.set_link(db, job_id, str(patch["bot_id"] or ""), bool(patch.get("deliver_chat", True)))
+        db.commit()
+    return target
+
+
+def delete_cron(home, db, job_id):
+    doc, wrapped = _load_jobs_doc(home)
+    before = len(doc.get("jobs", []))
+    doc["jobs"] = [j for j in doc.get("jobs", []) if not (isinstance(j, dict) and str(j.get("id")) == str(job_id))]
+    if len(doc["jobs"]) == before:
+        raise KeyError("Cron job not found")
+    _save_jobs_doc(home, doc, wrapped)
+    routines.set_link(db, job_id, "", False)
+    db.commit()
+    return True
+
+
+async def run_cron_now(home, job_id):
+    doc, _ = _load_jobs_doc(home)
+    target = next((j for j in doc.get("jobs", []) if isinstance(j, dict) and str(j.get("id")) == str(job_id)), None)
+    if not target:
+        raise KeyError("Cron job not found")
+    hermes_bin = os.environ.get("HERMES_BIN") or str(Path.home() / ".local" / "bin" / "hermes")
+    if not Path(hermes_bin).exists():
+        hermes_bin = "hermes"
+    proc = await asyncio.create_subprocess_exec(
+        hermes_bin, "cron", "run", str(job_id),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    return {"triggered": True, "job_id": str(job_id), "pid": proc.pid}
+
+
+# ---- Workspace Git Status & Thread Markdown Export ----
+
+def git_status_summary(workspace_path):
+    wp = Path(str(workspace_path or ""))
+    if not wp.is_dir() or not (wp / ".git").exists():
+        return {"has_git": False}
+    try:
+        branch = subprocess.check_output(["git", "-C", str(wp), "rev-parse", "--abbrev-ref", "HEAD"], timeout=3, stderr=subprocess.DEVNULL).decode().strip()
+        status = subprocess.check_output(["git", "-C", str(wp), "status", "--porcelain"], timeout=3, stderr=subprocess.DEVNULL).decode()
+        dirty = len([ln for ln in status.splitlines() if ln.strip()])
+        last = subprocess.check_output(["git", "-C", str(wp), "log", "-1", "--pretty=%h %s"], timeout=3, stderr=subprocess.DEVNULL).decode().strip()
+        return {"has_git": True, "branch": branch, "dirty": dirty, "last_commit": last[:120]}
+    except Exception:
+        return {"has_git": False}
+
+
+def export_thread_markdown(db, bot_id):
+    bot = db.execute("SELECT id, name, role, model FROM bots WHERE id=?", (bot_id,)).fetchone()
+    if not bot:
+        return ""
+    pins = set(list_pins(db, bot_id))
+    rows = db.execute(
+        "SELECT id, prompt, reply, state, started, ended, phase FROM turns WHERE bot=? ORDER BY started ASC LIMIT 120",
+        (bot_id,),
+    ).fetchall()
+    lines = [f"# {bot['name']} — Thread Export", f"Role: {bot['role'] or 'Project Bot'} · Exported {dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}", ""]
+    if pins:
+        lines.append("## Pinned Receipts")
+        for r in rows:
+            if r["id"] in pins:
+                lines.append(f"- **{r['prompt'][:120]}** ({r['state']})")
+        lines.append("")
+    lines.append("## Conversation")
+    for r in rows:
+        stamp = dt.datetime.fromtimestamp(r["started"] or 0, dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+        pin_mark = " [PINNED]" if r["id"] in pins else ""
+        lines.append(f"### {stamp}{pin_mark} — User\n{r['prompt']}\n")
+        if r["reply"]:
+            lines.append(f"#### {bot['name']} ({r['state']})\n{r['reply'][:4000]}\n")
+    return "\n".join(lines)
+
+
+def overview_payload(desk):
+    init_tables(desk.db)
+    bots = [dict(r) for r in desk.db.execute("SELECT id, name, role, model, color, starred, edit_mode FROM bots WHERE COALESCE(kind,'project')='project'")]
+    working = []
+    pending_perms = 0
+    for bot_id, run in desk.active.items():
+        working.append({"bot_id": bot_id, "turn_id": run.get("id", "")})
+        pending_perms += len(run.get("permissions") or {})
+    pending_decisions = desk.db.execute("SELECT COUNT(*) FROM decisions WHERE status='pending'").fetchone()[0]
+    crons = cron_inventory(desk.home, desk.db)
+    prefs_map = {b["id"]: get_bot_prefs(desk.db, b["id"], b.get("name", ""), b.get("role", "")) for b in bots}
+    return {
+        "version": VERSION,
+        "plugin_version": VERSION,
+        "working": working,
+        "pending_approvals": int(pending_perms) + int(pending_decisions),
+        "cron_total": crons["total"],
+        "cron_system_count": crons["system_count"],
+        "cron_failed_count": len(crons["failed"]),
+        "counts_by_bot": crons["counts_by_bot"],
+        "prefs": prefs_map,
+    }

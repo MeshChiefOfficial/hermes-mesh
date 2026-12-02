@@ -1,0 +1,6 @@
+aiohttp>=3.10,<4
+PyYAML>=6,<7
+python-dotenv>=1,<2
+Pillow>=10,<14
+qrcode>=7.4,<9
+markdown-it-py>=2.1,<5

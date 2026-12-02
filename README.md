@@ -1,0 +1,49 @@
+# Hermes Mesh — Hermes Agent Plugin
+
+Run your Hermes projects from your phone or browser with native Hermes sessions, live SSE updates, Dark Mode, a 4-stage `Plan -> Execute -> Review -> Auto-Replan` Kanban loop, and optional **MeshChief** live browser tab takeover.
+
+## Install
+
+From a Git repository (or the Hermes Plugin Store once listed):
+
+```sh
+hermes plugins install https://github.com/OWNER/hermes-mesh-plugin
+# Once admitted to the Hermes Plugin Catalog:
+hermes plugins install hermes-mesh
+```
+
+## Quick start (1 step)
+
+Send `/mesh open` in **any Hermes chat** (Telegram, Discord, WhatsApp, CLI, or TUI) — or run:
+
+```sh
+hermes mesh open
+```
+
+Hermes automatically starts your local companion host and gives you a **1-tap Magic Link & QR code**. Tap the link on your phone or browser to sign in automatically, then tap **Install app** (Android / Mac / Linux / Windows) or **Share → Add to Home Screen** (iPhone).
+
+### Connecting a remote Linux server to your phone
+- **Recommended today (Free & Private):** Install **Tailscale** on your Linux server and phone, enable HTTPS on your tailnet, and run `hermes mesh setup`. No public ports required.
+- **Local / SSH tunnel:** Without Tailscale, the host binds safely to `127.0.0.1` (forward with `ssh -L 8748:127.0.0.1:8748 <server>`).
+- **Optional Zero-VPN upgrade (Coming soon):** **MeshChief Relay** ([meshchief.com](https://meshchief.com)) will let you pair phone ↔ server with no VPN setup alongside live MeshChief Agent tabs.
+
+## Included surfaces
+
+- **CLI commands (`hermes mesh`)**: `open`, `setup`, `serve`, `pair`, `status`, `devices`, `revoke`, `doctor`, `capabilities`, `ext`
+- **Slash command (`/mesh`)**: auto-start host, mint a 1-tap phone/browser Magic Link (`/mesh open`), list projects, and check active task phases
+- **Read-only agent tools**: `mesh_project_status` and `mesh_host_info`
+- **Bundled companion host (`host/`)**: self-contained local server, PWA manifest, Dark Mode, Plan loop, and App Studio (System Bot + Plugin Bot + Extensions)
+
+## Optional MeshChief browser takeover
+
+Configure an enabled `meshchief` HTTP MCP server in your Hermes profile's `config.yaml`, then restart the host. Any project chat can open pages in MeshChief's Agent tab and let you take or release live control from your phone or browser.
+
+## Publishing to the Hermes Plugin Store
+
+1. Push the contents of this directory to a public GitHub repository.
+2. Validate locally before opening your catalog PR:
+   ```sh
+   hermes plugins validate .
+   hermes plugins doctor . --ci
+   ```
+3. Copy `catalog-entry.yaml` into `NousResearch/hermes-agent` as `plugin-catalog/hermes-mesh.yaml`, filling in your GitHub `OWNER` and the exact 40-character commit SHA.

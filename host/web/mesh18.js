@@ -1,0 +1,672 @@
+/* Hermes Mesh 1.8 Frontend Enhancer — Avatars, Backgrounds, Thread Crons + System Bucket & 20 UX Controls */
+(() => {
+  'use strict';
+
+  const state = {
+    overview: null,
+    assets: null,
+    bots: [],
+    currentBot: '',
+    currentPrefs: null,
+    currentPins: new Set(),
+    threadFilter: 'all',
+    threadQuery: '',
+    crons: null,
+  };
+
+  async function api(url, method = 'GET', body = null) {
+    const opts = { method, credentials: 'same-origin', headers: {} };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error(await r.text() || `HTTP ${r.status}`);
+    const ct = r.headers.get('content-type') || '';
+    return ct.includes('application/json') ? r.json() : r.text();
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function avatarUrl(file) {
+    return file ? `/assets/avatars/${encodeURIComponent(file)}` : '/assets/avatars/builder.jpg';
+  }
+
+  function bgUrl(file) {
+    return file ? `/assets/backgrounds/${encodeURIComponent(file)}` : '';
+  }
+
+  function activeBotId() {
+    const m = location.hash.match(/bot=([^&]+)/);
+    if (m) return decodeURIComponent(m[1]);
+    const title = document.getElementById('title')?.textContent?.trim();
+    if (title) {
+      const hit = state.bots.find(b => b.name === title || b.id === title);
+      if (hit) return hit.id;
+    }
+    return state.currentBot || '';
+  }
+
+  // ---- 1. Slim Live Status Bar (working bots, approvals, crons, failed, Ctrl+K, updates) ----
+  function renderStatusBar() {
+    const ov = state.overview;
+    if (!ov) return;
+    const host = document.getElementById('tab-bots');
+    if (!host) return;
+    let bar = document.getElementById('m18-status-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'm18-status-bar';
+      bar.className = 'm18-status-bar';
+      host.prepend(bar);
+    }
+    const workingCount = (ov.working || []).length;
+    const approvals = ov.pending_approvals || 0;
+    const failed = ov.cron_failed_count || 0;
+    const crons = ov.cron_total || 0;
+    const sysCount = ov.cron_system_count || 0;
+    bar.innerHTML = `
+      <button type="button" class="m18-pill ${workingCount ? 'active' : ''}" data-act="working">
+        <span class="m18-dot ${workingCount ? 'pulse' : ''}"></span>
+        ${workingCount ? `${workingCount} working` : 'All idle'}
+      </button>
+      ${approvals ? `<button type="button" class="m18-pill danger" data-act="approvals">Approvals · ${approvals}</button>` : ''}
+      <button type="button" class="m18-pill accent" data-act="timeline">Crons · ${crons}${sysCount ? ` (${sysCount} sys)` : ''}</button>
+      ${failed ? `<button type="button" class="m18-pill danger" data-act="failed">Failed · ${failed}</button>` : ''}
+      <button type="button" class="m18-pill" data-act="palette" title="Command palette (Ctrl+K)">⌘K</button>
+      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.8.0')}</button>
+    `;
+    bar.onclick = e => {
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      if (act === 'approvals') document.querySelector('#rail-tabs [data-tab="decisions"]')?.click();
+      else if (act === 'timeline' || act === 'failed') openCronModal('');
+      else if (act === 'palette') openCommandPalette();
+      else if (act === 'updates') openUpdatesModal();
+      else if (act === 'working' && ov.working?.[0]) jumpToBot(ov.working[0].bot_id);
+    };
+  }
+
+  function jumpToBot(botId) {
+    const row = document.querySelector(`#projects [data-bot="${CSS.escape(botId)}"], #projects button`);
+    for (const el of document.querySelectorAll('#projects .bot-row, #projects button')) {
+      const txt = el.textContent || '';
+      const b = state.bots.find(x => x.id === botId);
+      if (el.dataset?.bot === botId || (b && txt.includes(b.name))) { el.click(); return; }
+    }
+    if (row) row.click();
+  }
+
+  // ---- 2. Decorate Bot Cards & Chat Header with Avatars + Cron Badges ----
+  function decorateRoster() {
+    const ov = state.overview;
+    if (!ov?.prefs) return;
+    for (const row of document.querySelectorAll('#projects .bot-row, #projects button')) {
+      const nameEl = row.querySelector('strong, .bot-name, h3');
+      const label = (nameEl?.textContent || row.textContent || '').trim();
+      const bot = state.bots.find(b => b.id === row.dataset?.bot || (label && label.startsWith(b.name)));
+      if (!bot) continue;
+      const prefs = ov.prefs[bot.id];
+      const av = row.querySelector('.avatar');
+      if (av && prefs?.avatar) {
+        av.classList.add('m18-has-img');
+        if (!av.querySelector('img.m18-avatar-img') || av.dataset.m18Av !== prefs.avatar) {
+          av.dataset.m18Av = prefs.avatar;
+          av.innerHTML = `<img class="m18-avatar-img" src="${avatarUrl(prefs.avatar)}" alt="">`;
+        }
+      }
+      const cCount = ov.counts_by_bot?.[bot.id] || 0;
+      let badge = row.querySelector('.m18-cron-badge');
+      if (cCount > 0 && nameEl) {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'm18-cron-badge';
+          nameEl.appendChild(badge);
+        }
+        badge.textContent = `⏱ ${cCount}`;
+      } else if (badge) {
+        badge.remove();
+      }
+    }
+  }
+
+  // ---- 3. Thread Header Buttons (Crons + Appearance) + Thread Strip + Quick Chips ----
+  function ensureChatChrome() {
+    const bar = document.querySelector('#chat .chat-bar');
+    if (bar && !document.getElementById('m18-crons-btn')) {
+      const cronsBtn = document.createElement('button');
+      cronsBtn.id = 'm18-crons-btn';
+      cronsBtn.type = 'button';
+      cronsBtn.className = 'small';
+      cronsBtn.textContent = '⏱ Crons';
+      cronsBtn.onclick = () => openCronModal(state.currentBot);
+
+      const lookBtn = document.createElement('button');
+      lookBtn.id = 'm18-look-btn';
+      lookBtn.type = 'button';
+      lookBtn.className = 'glyph';
+      lookBtn.title = 'Bot appearance, chips & controls';
+      lookBtn.textContent = '🎨';
+      lookBtn.onclick = () => openAppearanceModal(state.currentBot);
+
+      const boardBtn = document.getElementById('board');
+      if (boardBtn) {
+        bar.insertBefore(cronsBtn, boardBtn);
+        bar.insertBefore(lookBtn, boardBtn);
+      } else {
+        bar.append(cronsBtn, lookBtn);
+      }
+    }
+
+    const thread = document.getElementById('thread');
+    if (thread && !document.getElementById('m18-thread-strip')) {
+      const failBanner = document.createElement('div');
+      failBanner.id = 'm18-fail-banner';
+      failBanner.className = 'm18-fail-banner m18-hidden';
+      thread.parentNode.insertBefore(failBanner, thread);
+
+      const strip = document.createElement('div');
+      strip.id = 'm18-thread-strip';
+      strip.className = 'm18-thread-strip';
+      strip.innerHTML = `
+        <input id="m18-thread-search" type="search" placeholder="Filter thread…">
+        <button type="button" class="m18-pill active" data-f="all">All</button>
+        <button type="button" class="m18-pill" data-f="errors">Errors</button>
+        <button type="button" class="m18-pill" data-f="crons">Crons</button>
+        <span id="m18-git-chip" class="m18-git-chip m18-hidden"></span>
+        <button type="button" id="m18-export-btn" class="m18-pill" title="Export thread Markdown">Export</button>
+      `;
+      thread.parentNode.insertBefore(strip, thread);
+      strip.querySelector('#m18-thread-search').oninput = e => {
+        state.threadQuery = e.target.value.trim().toLowerCase();
+        applyThreadFilter();
+      };
+      strip.onclick = e => {
+        const f = e.target.closest('[data-f]');
+        if (f) {
+          state.threadFilter = f.dataset.f;
+          strip.querySelectorAll('[data-f]').forEach(b => b.classList.toggle('active', b === f));
+          applyThreadFilter();
+        }
+        if (e.target.id === 'm18-export-btn' && state.currentBot) {
+          window.open(`/api/mesh18/bots/${encodeURIComponent(state.currentBot)}/export`, '_blank');
+        }
+      };
+    }
+
+    const toolsHost = document.getElementById('ext-chat-tools');
+    if (toolsHost && !document.getElementById('m18-chips')) {
+      const chips = document.createElement('div');
+      chips.id = 'm18-chips';
+      chips.className = 'm18-chips';
+      toolsHost.parentNode.insertBefore(chips, toolsHost);
+    }
+
+    // Add extra buttons to Chat Tools dialog
+    const sheet = document.querySelector('#chat-tools-dialog .tools-sheet');
+    if (sheet && !document.getElementById('m18-tool-crons')) {
+      const mk = (id, icon, label, fn) => {
+        const b = document.createElement('button');
+        b.id = id; b.type = 'button';
+        b.innerHTML = `<span class="tool-ico" aria-hidden="true">${icon}</span><span class="tool-label">${label}</span>`;
+        b.onclick = () => { document.getElementById('chat-tools-dialog')?.close(); fn(); };
+        sheet.appendChild(b);
+      };
+      mk('m18-tool-crons', '⏱', 'Project Crons & Schedule', () => openCronModal(state.currentBot));
+      mk('m18-tool-look', '🎨', 'Bot Avatar, Background & Controls', () => openAppearanceModal(state.currentBot));
+      mk('m18-tool-export', '⬇', 'Export Thread (Markdown)', () => {
+        if (state.currentBot) window.open(`/api/mesh18/bots/${encodeURIComponent(state.currentBot)}/export`, '_blank');
+      });
+      mk('m18-tool-cmd', '⌘', 'Command Palette (Ctrl+K)', () => openCommandPalette());
+    }
+
+    // Add Bot Templates strip into New Project Bot dialog
+    const newForm = document.getElementById('new-form');
+    if (newForm && !document.getElementById('m18-tpl-row') && state.assets?.templates) {
+      const wrap = document.createElement('div');
+      wrap.id = 'm18-tpl-row';
+      wrap.className = 'm18-tpl-row';
+      for (const t of state.assets.templates) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'm18-pill';
+        b.textContent = t.label;
+        b.onclick = () => {
+          const nm = document.getElementById('name');
+          const rl = document.getElementById('new-role');
+          if (nm && !nm.value) nm.value = t.label;
+          if (rl) rl.value = t.role;
+          sessionStorage.setItem('m18_pending_tpl', JSON.stringify(t));
+        };
+        wrap.appendChild(b);
+      }
+      newForm.querySelector('h2')?.after(wrap);
+    }
+  }
+
+  function applyThreadFilter() {
+    const thread = document.getElementById('thread');
+    if (!thread) return;
+    const q = state.threadQuery;
+    const f = state.threadFilter;
+    for (const item of thread.children) {
+      const txt = (item.textContent || '').toLowerCase();
+      let show = true;
+      if (q && !txt.includes(q)) show = false;
+      if (show && f === 'errors' && !/(error|fail|blocked|denied|timeout)/.test(txt)) show = false;
+      if (show && f === 'crons' && !/(routine|cron|schedule)/.test(txt)) show = false;
+      item.classList.toggle('m18-hidden', !show);
+    }
+  }
+
+  async function syncActiveBot(botId) {
+    if (!botId) return;
+    state.currentBot = botId;
+    ensureChatChrome();
+    try {
+      const [prefsRes, cronRes, gitRes] = await Promise.all([
+        api(`/api/mesh18/bots/${encodeURIComponent(botId)}/prefs`),
+        api(`/api/mesh18/crons?bot=${encodeURIComponent(botId)}`),
+        api(`/api/mesh18/bots/${encodeURIComponent(botId)}/git`).catch(() => ({ has_git: false })),
+      ]);
+      state.currentPrefs = prefsRes.prefs;
+      state.currentPins = new Set(prefsRes.pins || []);
+
+      // Update chat header avatar
+      const chatAv = document.getElementById('chat-avatar');
+      if (chatAv && prefsRes.prefs?.avatar) {
+        chatAv.classList.add('m18-has-img');
+        chatAv.innerHTML = `<img class="m18-avatar-img" src="${avatarUrl(prefsRes.prefs.avatar)}" alt="">`;
+      }
+
+      // Apply subtle thread background (per-bot or global fallback)
+      const thread = document.getElementById('thread');
+      const bg = prefsRes.prefs?.background || localStorage.getItem('m18_global_bg') || '';
+      if (thread) {
+        if (bg) {
+          thread.classList.add('m18-bg-active');
+          thread.style.backgroundImage = `linear-gradient(rgba(11,15,23,0.72), rgba(11,15,23,0.78)), url('${bgUrl(bg)}')`;
+        } else {
+          thread.classList.remove('m18-bg-active');
+          thread.style.backgroundImage = '';
+        }
+      }
+
+      // Update Crons button badge
+      const cBtn = document.getElementById('m18-crons-btn');
+      if (cBtn) {
+        const n = (cronRes.jobs || []).length;
+        cBtn.textContent = n ? `⏱ Crons (${n})` : '⏱ Crons';
+      }
+
+      // Cron failure banner for this bot
+      const failBanner = document.getElementById('m18-fail-banner');
+      const botFailed = (cronRes.jobs || []).filter(j => ['error', 'failed', 'timeout'].includes((j.last_status || '').toLowerCase()));
+      if (failBanner) {
+        if (botFailed.length) {
+          const first = botFailed[0];
+          failBanner.classList.remove('m18-hidden');
+          failBanner.innerHTML = `
+            <span>⚠ Cron <strong>${esc(first.name)}</strong> failed${botFailed.length > 1 ? ` (+${botFailed.length - 1} more)` : ''}</span>
+            <span>
+              <button type="button" class="small" data-retry="${esc(first.id)}">Retry</button>
+              <button type="button" class="small" data-ask="${esc(first.name)}">Ask bot to fix</button>
+            </span>
+          `;
+          failBanner.onclick = async e => {
+            const r = e.target.closest('[data-retry]');
+            const a = e.target.closest('[data-ask]');
+            if (r) {
+              await api('/api/mesh18/crons', 'POST', { action: 'run_now', job_id: r.dataset.retry });
+              r.textContent = 'Triggered ✓';
+            } else if (a) {
+              sendQuickPrompt(`The scheduled cron "${a.dataset.ask}" failed. Please inspect its latest output, diagnose why, and fix it.`);
+            }
+          };
+        } else {
+          failBanner.classList.add('m18-hidden');
+        }
+      }
+
+      // Git status chip
+      const gitChip = document.getElementById('m18-git-chip');
+      if (gitChip) {
+        if (gitRes?.has_git) {
+          gitChip.classList.remove('m18-hidden');
+          gitChip.textContent = `⎇ ${gitRes.branch}${gitRes.dirty ? ` · ${gitRes.dirty} dirty` : ' · clean'}`;
+          gitChip.title = gitRes.last_commit || '';
+        } else {
+          gitChip.classList.add('m18-hidden');
+        }
+      }
+
+      // Quick-action prompt chips
+      const chipsHost = document.getElementById('m18-chips');
+      if (chipsHost) {
+        const list = prefsRes.prefs?.quick_chips || [];
+        chipsHost.innerHTML = list.map(c => `<button type="button" class="m18-chip">${esc(c)}</button>`).join('');
+        chipsHost.onclick = e => {
+          const btn = e.target.closest('.m18-chip');
+          if (btn) sendQuickPrompt(btn.textContent);
+        };
+      }
+    } catch (_) {}
+  }
+
+  function sendQuickPrompt(text) {
+    const input = document.getElementById('message');
+    const form = document.getElementById('compose');
+    if (!input || !form) return;
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    form.requestSubmit ? form.requestSubmit() : document.getElementById('send')?.click();
+  }
+
+  // ---- 4. Per-Project Cron Drawer + System Bucket Modal ----
+  function getOrMakeDialog(id) {
+    let d = document.getElementById(id);
+    if (!d) {
+      d = document.createElement('dialog');
+      d.id = id;
+      d.className = 'm18-dialog';
+      document.body.appendChild(d);
+    }
+    return d;
+  }
+
+  async function openCronModal(botId) {
+    const dlg = getOrMakeDialog('m18-cron-dialog');
+    const filter = botId || '';
+    const data = await api(`/api/mesh18/crons${filter ? `?bot=${encodeURIComponent(filter)}` : ''}`);
+    const botObj = state.bots.find(b => b.id === filter);
+    const title = filter ? `${botObj?.name || (filter === 'system' ? 'System' : filter)} · Schedules & Crons` : 'All Schedules & Crons (Projects + System)';
+    const botOptions = state.bots.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+
+    const cards = (data.jobs || []).length
+      ? data.jobs.map(j => `
+        <div class="m18-cron-card" data-jid="${esc(j.id)}">
+          <div class="m18-cron-top">
+            <strong>${esc(j.name)}</strong>
+            <span class="m18-pill ${j.enabled ? 'active' : ''}">${j.enabled ? 'Active' : 'Paused'} · ${esc(j.bot_name)}</span>
+          </div>
+          <div class="m18-cron-meta">
+            <code>${esc(j.schedule || 'unscheduled')}</code>
+            ${j.last_status ? ` · Last: <b>${esc(j.last_status)}</b>` : ''}
+            ${j.preview ? `<br>${esc(j.preview)}` : ''}
+          </div>
+          <div class="m18-cron-actions">
+            <button type="button" class="small primary" data-cact="run">Run now</button>
+            <button type="button" class="small" data-cact="toggle" data-en="${j.enabled ? '0' : '1'}">${j.enabled ? 'Pause' : 'Resume'}</button>
+            <select class="small" data-cact="move" aria-label="Assign to bot">
+              ${state.bots.map(b => `<option value="${esc(b.id)}" ${b.id === j.bot_id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
+            </select>
+            <button type="button" class="small danger" data-cact="del">Delete</button>
+          </div>
+        </div>
+      `).join('')
+      : `<p class="note">No cron jobs assigned here yet. Create one below, or switch to <b>All Crons</b> / <b>System</b> to assign existing jobs.</p>`;
+
+    dlg.innerHTML = `
+      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h2 style="margin:0;font-size:17px;">${esc(title)}</h2>
+        <div style="display:flex;gap:6px;">
+          ${filter ? `<button type="button" class="small" id="m18-show-all-crons">All (${data.total})</button>` : ''}
+          <button type="button" class="small" id="m18-show-sys-crons">System (${data.system_count})</button>
+          <button type="button" class="small dismiss">Close</button>
+        </div>
+      </header>
+      <div style="max-height:46vh;overflow-y:auto;">${cards}</div>
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;font-weight:600;font-size:13.5px;">+ New Scheduled Cron</summary>
+        <form id="m18-new-cron-form" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          <input name="name" required placeholder="Job name (e.g. Morning health check)">
+          <div class="m18-preset-row">
+            <button type="button" class="m18-pill" data-pre="*/15 * * * *">Every 15m</button>
+            <button type="button" class="m18-pill" data-pre="0 * * * *">Hourly</button>
+            <button type="button" class="m18-pill" data-pre="0 9 * * *">Daily 9am</button>
+            <button type="button" class="m18-pill" data-pre="0 9 * * 1">Weekly Mon 9am</button>
+          </div>
+          <input name="schedule" required placeholder="Cron expression (e.g. 0 9 * * *)">
+          <textarea name="prompt" rows="3" required placeholder="What should the bot do when this runs?"></textarea>
+          <label style="font-size:12.5px;">Project / Bot
+            <select name="bot_id">${botOptions}</select>
+          </label>
+          <label style="font-size:12.5px;"><input type="checkbox" name="deliver_chat" checked> Post summary into bot thread</label>
+          <button type="submit" class="primary small">Create Schedule</button>
+        </form>
+      </details>
+    `;
+    const sel = dlg.querySelector('select[name="bot_id"]');
+    if (sel && filter) sel.value = filter;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const allBtn = dlg.querySelector('#m18-show-all-crons');
+    if (allBtn) allBtn.onclick = () => openCronModal('');
+    dlg.querySelector('#m18-show-sys-crons').onclick = () => openCronModal('system');
+
+    dlg.onclick = async e => {
+      const pre = e.target.closest('[data-pre]');
+      if (pre) { dlg.querySelector('input[name="schedule"]').value = pre.dataset.pre; return; }
+      const actBtn = e.target.closest('button[data-cact]');
+      if (!actBtn) return;
+      const card = actBtn.closest('.m18-cron-card');
+      const jid = card.dataset.jid;
+      const act = actBtn.dataset.cact;
+      if (act === 'run') {
+        await api('/api/mesh18/crons', 'POST', { action: 'run_now', job_id: jid });
+        actBtn.textContent = 'Running ✓';
+      } else if (act === 'toggle') {
+        await api('/api/mesh18/crons', 'POST', { action: 'toggle', job_id: jid, enabled: actBtn.dataset.en === '1' });
+        await refreshOverview();
+        openCronModal(filter);
+      } else if (act === 'del') {
+        if (!confirm('Delete this scheduled cron job?')) return;
+        await api('/api/mesh18/crons', 'POST', { action: 'delete', job_id: jid });
+        await refreshOverview();
+        openCronModal(filter);
+      }
+    };
+    dlg.onchange = async e => {
+      const mv = e.target.closest('select[data-cact="move"]');
+      if (!mv) return;
+      const jid = mv.closest('.m18-cron-card').dataset.jid;
+      await api('/api/mesh18/crons', 'POST', { action: 'link', job_id: jid, bot_id: mv.value, deliver_chat: true });
+      await refreshOverview();
+      openCronModal(filter);
+    };
+    dlg.querySelector('#m18-new-cron-form').onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      await api('/api/mesh18/crons', 'POST', {
+        action: 'create',
+        name: fd.get('name'),
+        schedule: fd.get('schedule'),
+        prompt: fd.get('prompt'),
+        bot_id: fd.get('bot_id'),
+        deliver_chat: !!fd.get('deliver_chat'),
+      });
+      await refreshOverview();
+      openCronModal(filter);
+    };
+    if (!dlg.open) dlg.showModal();
+  }
+
+  // ---- 5. Bot Appearance, Background, Quick Chips, Notify & Safe Mode Modal ----
+  async function openAppearanceModal(botId) {
+    if (!botId) return;
+    if (!state.assets) state.assets = await api('/api/mesh18/assets');
+    const prefsRes = await api(`/api/mesh18/bots/${encodeURIComponent(botId)}/prefs`);
+    const p = prefsRes.prefs;
+    const dlg = getOrMakeDialog('m18-look-dialog');
+    dlg.innerHTML = `
+      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h2 style="margin:0;font-size:17px;">Bot Appearance &amp; Controls</h2>
+        <button type="button" class="small dismiss">Close</button>
+      </header>
+      <div style="font-size:12.5px;font-weight:600;">Bot Avatar</div>
+      <div class="m18-avatar-grid">
+        ${(state.assets.avatars || []).map(a => `
+          <button type="button" class="m18-pick ${p.avatar === a.file ? 'selected' : ''}" data-av="${esc(a.file)}">
+            <img src="${esc(a.url)}" alt=""><span>${esc(a.label)}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div style="font-size:12.5px;font-weight:600;">Thread Background</div>
+      <div class="m18-bg-grid">
+        ${(state.assets.backgrounds || []).map(b => `
+          <button type="button" class="m18-pick ${p.background === b.file ? 'selected' : ''}" data-bg="${esc(b.file)}">
+            <div class="m18-bg-thumb" style="${b.url ? `background-image:url('${esc(b.url)}')` : ''}"></div>
+            <span>${esc(b.label)}</span>
+          </button>
+        `).join('')}
+      </div>
+      <form id="m18-prefs-form" style="display:flex;flex-direction:column;gap:8px;">
+        <label style="font-size:12.5px;">Quick-action prompt chips (comma-separated)
+          <input name="quick_chips" value="${esc((p.quick_chips || []).join(', '))}">
+        </label>
+        <label style="font-size:12.5px;">Notifications
+          <select name="notify_mode">
+            <option value="all" ${p.notify_mode === 'all' ? 'selected' : ''}>All replies &amp; alerts</option>
+            <option value="alerts" ${p.notify_mode === 'alerts' ? 'selected' : ''}>Approvals &amp; errors only</option>
+            <option value="muted" ${p.notify_mode === 'muted' ? 'selected' : ''}>Muted (quiet)</option>
+          </select>
+        </label>
+        <label style="font-size:12.5px;">Workspace directory (for Git status chip)
+          <input name="workspace_path" placeholder="/path/to/repo" value="${esc(p.workspace_path || '')}">
+        </label>
+        <label style="font-size:12.5px;"><input type="checkbox" name="safe_mode" ${p.safe_mode ? 'checked' : ''}> Safe Mode (plan-only / read-only reminder)</label>
+        <button type="submit" class="primary small">Save</button>
+      </form>
+    `;
+    let chosenAv = p.avatar, chosenBg = p.background;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    dlg.onclick = e => {
+      const av = e.target.closest('[data-av]');
+      if (av) {
+        chosenAv = av.dataset.av;
+        dlg.querySelectorAll('[data-av]').forEach(x => x.classList.toggle('selected', x === av));
+      }
+      const bg = e.target.closest('[data-bg]');
+      if (bg) {
+        chosenBg = bg.dataset.bg;
+        dlg.querySelectorAll('[data-bg]').forEach(x => x.classList.toggle('selected', x === bg));
+      }
+    };
+    dlg.querySelector('#m18-prefs-form').onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const chips = String(fd.get('quick_chips') || '').split(',').map(s => s.trim()).filter(Boolean);
+      await api(`/api/mesh18/bots/${encodeURIComponent(botId)}/prefs`, 'POST', {
+        avatar: chosenAv,
+        background: chosenBg,
+        quick_chips: chips,
+        notify_mode: fd.get('notify_mode'),
+        workspace_path: fd.get('workspace_path'),
+        safe_mode: !!fd.get('safe_mode'),
+      });
+      dlg.close();
+      await refreshOverview();
+      await syncActiveBot(botId);
+    };
+    dlg.showModal();
+  }
+
+  // ---- 6. Global Command Palette (Ctrl+K) ----
+  function openCommandPalette() {
+    const dlg = getOrMakeDialog('m18-cmd-dialog');
+    const items = [
+      { label: '⏱ Open All Schedules & Crons', sub: 'Projects + System', run: () => openCronModal('') },
+      { label: '🖥 Open System Crons Bucket', sub: 'Global & unassigned crons', run: () => openCronModal('system') },
+      { label: '✅ Open Approvals / Decisions Inbox', sub: 'Pending approvals', run: () => document.querySelector('#rail-tabs [data-tab="decisions"]')?.click() },
+      { label: '➕ Create New Project Bot (with Templates)', sub: 'Wizard', run: () => document.getElementById('new')?.click() },
+      { label: '🔄 Check Hermes Mesh Version & Updates', sub: `v${state.overview?.version || '1.8.0'}`, run: () => openUpdatesModal() },
+      ...(state.currentBot ? [
+        { label: '🎨 Customize Current Bot Avatar & Background', sub: state.currentBot, run: () => openAppearanceModal(state.currentBot) },
+        { label: '⬇ Export Current Thread as Markdown', sub: state.currentBot, run: () => window.open(`/api/mesh18/bots/${encodeURIComponent(state.currentBot)}/export`, '_blank') },
+      ] : []),
+      ...state.bots.map(b => ({ label: `🤖 Jump to ${b.name}`, sub: b.role || b.id, run: () => jumpToBot(b.id) })),
+    ];
+    dlg.innerHTML = `
+      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h2 style="margin:0;font-size:16px;">Command Palette</h2>
+        <button type="button" class="small dismiss">Esc</button>
+      </header>
+      <input id="m18-cmd-input" type="search" placeholder="Jump to bot, cron, or action…" style="width:100%;padding:8px 10px;border-radius:10px;">
+      <div id="m18-cmd-list" class="m18-cmd-list"></div>
+    `;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const listEl = dlg.querySelector('#m18-cmd-list');
+    const render = q => {
+      const low = q.toLowerCase();
+      const filtered = items.filter(it => !low || it.label.toLowerCase().includes(low) || it.sub.toLowerCase().includes(low));
+      listEl.innerHTML = filtered.map((it, i) => `<button type="button" class="m18-cmd-item" data-i="${i}"><span>${esc(it.label)}</span><small style="opacity:.65">${esc(it.sub)}</small></button>`).join('');
+      listEl.onclick = e => {
+        const b = e.target.closest('[data-i]');
+        if (!b) return;
+        dlg.close();
+        filtered[Number(b.dataset.i)].run();
+      };
+    };
+    render('');
+    const inp = dlg.querySelector('#m18-cmd-input');
+    inp.oninput = () => render(inp.value);
+    dlg.showModal();
+    setTimeout(() => inp.focus(), 30);
+  }
+
+  function openUpdatesModal() {
+    const dlg = getOrMakeDialog('m18-upd-dialog');
+    dlg.innerHTML = `
+      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h2 style="margin:0;font-size:17px;">Hermes Mesh Updates</h2>
+        <button type="button" class="small dismiss">Close</button>
+      </header>
+      <p style="font-size:13.5px;margin:0 0 8px 0;"><strong>Host version:</strong> v${esc(state.overview?.version || '1.8.0')}<br><strong>Plugin version:</strong> hermes-mesh v${esc(state.overview?.plugin_version || '1.8.0')}</p>
+      <p class="note">To update on your server, run <code>hermes plugin update hermes-mesh</code> or check <a href="https://meshchief.com/hermes/" target="_blank" rel="noopener">meshchief.com/hermes/</a>.</p>
+    `;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    dlg.showModal();
+  }
+
+  // ---- 7. Boot & Reactive Sync ----
+  async function refreshOverview() {
+    try {
+      const [ov, botsRes] = await Promise.all([
+        api('/api/mesh18/overview'),
+        api('/api/bots').catch(() => ({ bots: [] })),
+      ]);
+      state.overview = ov;
+      state.bots = Array.isArray(botsRes?.bots) ? botsRes.bots : (Array.isArray(botsRes) ? botsRes : []);
+      if (!state.assets) state.assets = await api('/api/mesh18/assets').catch(() => null);
+      renderStatusBar();
+      decorateRoster();
+      ensureChatChrome();
+    } catch (_) {}
+  }
+
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openCommandPalette();
+    }
+  });
+
+  // Observe bot title changes & roster redraws to keep avatars, backgrounds & crons in sync
+  const observer = new MutationObserver(() => {
+    decorateRoster();
+    const bid = activeBotId();
+    if (bid && bid !== state.currentBot) syncActiveBot(bid);
+  });
+
+  function boot() {
+    refreshOverview();
+    const target = document.querySelector('.workspace') || document.body;
+    observer.observe(target, { childList: true, subtree: true, characterData: true });
+    setInterval(refreshOverview, 20000);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

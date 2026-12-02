@@ -1,0 +1,978 @@
+"""Conversation-owned research tabs on the owner's paired MeshChief MCP endpoint."""
+
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import quote_plus, urlsplit
+
+import aiohttp
+import yaml
+from aiohttp import web
+from dotenv import dotenv_values
+
+from reply_media import image_type
+
+
+class BrowserError(RuntimeError):
+    pass
+
+
+class BrowserDisconnected(BrowserError):
+    pass
+
+
+class BrowserCredentialError(BrowserError):
+    pass
+
+
+class LeaseEnded(BrowserError):
+    pass
+
+
+def research_url(value):
+    if (
+        not isinstance(value, str)
+        or len(value) > 3500
+        or re.search(r"[\s\\\x00-\x1f]", value)
+    ):
+        raise BrowserError("Enter a public web address.")
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+        if (
+            parsed.scheme not in ("https", "http")
+            or parsed.username is not None
+            or parsed.password is not None
+            or port not in (None, 80, 443)
+            or "." not in host
+            or host.endswith(
+                (".local", ".localhost", ".internal", ".ts.net", ".lan", ".test")
+            )
+        ):
+            raise ValueError()
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            numeric = r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*"
+            if not re.fullmatch(r"[a-z0-9.-]+", host) or re.fullmatch(numeric, host):
+                raise ValueError()
+        else:
+            if not ip.is_global:
+                raise ValueError()
+    except ValueError:
+        raise BrowserError(
+            "Choose a public HTTP or HTTPS page on its standard port."
+        ) from None
+    return value
+
+
+def explicit_destination(prompt):
+    """Short, unambiguous owner navigation commands; research questions still go to Hermes."""
+    match = re.fullmatch(
+        r"\s*(?:please\s+)?(?:go\s*to|open|visit|navigate to|pull\s+up)\s+(google|https?://[^\s]+|[a-z0-9.-]+\.[a-z]{2,}(?:/[^\s]*)?)(?:\s+(?:in|using|on)\s+(?:(?:our|the|my|your)\s+)?(?:meshchief(?:\s+browser)?|browser|agent tab)(?:\s+here)?)?(?:\s+for\s+(?:me|us))?[.!]?\s*",
+        prompt,
+        re.I,
+    )
+    if not match:
+        return None
+    raw = match[1]
+    return (
+        "https://www.google.com/"
+        if raw.lower() == "google"
+        else (
+            raw if raw.lower().startswith(("http://", "https://")) else "https://" + raw
+        )
+    )
+
+
+class MeshChief:
+    def __init__(self, home):
+        self.url = None
+        self.headers = {}
+        self.http = None
+        self.session = None
+        self.initialized = False
+        self.lock = asyncio.Lock()
+        try:
+            config = yaml.safe_load((home / "config.yaml").read_text()) or {}
+            spec = (config.get("mcp_servers") or {}).get("meshchief") or {}
+            if not spec.get("enabled", True) or not spec.get("url"):
+                return
+            env = {**dotenv_values(home / ".env", interpolate=False), **os.environ}
+            self.headers = {
+                k: re.sub(
+                    r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: env.get(m[1]) or "", v
+                )
+                for k, v in spec.get("headers", {}).items()
+            }
+            self.url = spec["url"]
+        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+            pass
+
+    async def rpc(self, method, params, notify=False):
+        packet = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notify:
+            packet["id"] = uuid.uuid4().hex
+        headers = {"Accept": "application/json, text/event-stream", **self.headers}
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        try:
+            async with self.http.post(
+                self.url, headers=headers, json=packet, allow_redirects=False
+            ) as response:
+                if response.status in (401, 403):
+                    raise BrowserCredentialError(
+                        "MeshChief refused the paired credential. Check Agents & MCP on the host."
+                    )
+                if response.status >= 300:
+                    if response.status == 404:
+                        self.initialized = False
+                        self.session = None
+                    raise BrowserError(
+                        "MeshChief connection returned HTTP "
+                        + str(response.status)
+                        + "."
+                    )
+                if method == "initialize":
+                    self.session = response.headers.get("Mcp-Session-Id")
+                if notify:
+                    return {}
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(body) + len(chunk) > 8 * 1024 * 1024:
+                        raise BrowserError("The browser response was too large.")
+                    body.extend(chunk)
+                if response.content_type == "text/event-stream":
+                    data = next(
+                        (
+                            line[5:].strip()
+                            for line in body.splitlines()
+                            if line.startswith(b"data:")
+                        ),
+                        b"",
+                    )
+                else:
+                    data = body
+                answer = json.loads(data)
+        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+            raise BrowserDisconnected(
+                "MeshChief is unreachable. Check its private connection."
+            ) from exc
+        except (ValueError, TypeError) as exc:
+            raise BrowserError("Invalid response from MeshChief.") from exc
+        if "error" in answer:
+            raise BrowserError("MeshChief refused this request.")
+        return answer.get("result", {})
+
+    async def tool(self, name, args):
+        if not self.url:
+            raise BrowserError("Connect MeshChief in the Hermes MCP settings first.")
+        async with self.lock:
+            if not self.http:
+                self.http = aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=15)
+                )
+            if not self.initialized:
+                r = await self.rpc(
+                    "initialize",
+                    {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "Hermes MeshChief adapter", "version": "1"},
+                    },
+                )
+                if (r.get("serverInfo") or {}).get("name", "").lower() != "meshchief":
+                    raise BrowserError(
+                        "The configured server did not identify itself as MeshChief."
+                    )
+                await self.rpc("notifications/initialized", {}, True)
+                self.initialized = True
+        result = await self.rpc("tools/call", {"name": name, "arguments": args})
+        content = result.get("content", [])
+        msg = next(
+            (v.get("text", "") for v in content if v.get("type") == "text"), "null"
+        )
+        if result.get("isError"):
+            if re.search(
+                r"code:(?:lease_released|lease_expired|human_takeover)\b", msg
+            ):
+                raise LeaseEnded("MeshChief ended remote control of this tab.")
+            if re.search(
+                r"(?:unknown|no such|not found|closed|no longer exists).*tab|tab.*(?:not found|closed|no longer exists)",
+                msg.replace("_", " "),
+                re.I,
+            ):
+                raise MissingTab("The MeshChief tab was closed on the host.")
+            if "switch to this tab" in msg:
+                raise BrowserError(
+                    "Another tab is visible on the host. Choose Show on host for a live image."
+                )
+            if "no painted frame" in msg.lower() or "code:control_refused" in msg.lower():
+                raise BrowserError(
+                    "Live image paused on the host browser. Open Agent tab to read the page or tap Show on host."
+                )
+            raise BrowserError("MeshChief: " + msg[:320])
+        try:
+            data = json.loads(msg)
+        except ValueError:
+            data = msg
+        if isinstance(data, dict) and data.get("pending"):
+            raise BrowserError(
+                "MeshChief is waiting for approval on the host. Check its Agents & MCP panel."
+            )
+        return data, content
+
+    async def close(self):
+        if self.http:
+            await self.http.close()
+
+
+class MissingTab(BrowserError):
+    pass
+
+
+@dataclass
+class TabControl:
+    tab: str
+    device: str
+    lease: str
+    id: str
+    expires: float
+    frame_key: tuple = ()
+    ticket: str = ""
+    mouse_token: str = ""
+    width: int = 0
+    height: int = 0
+
+    def bind_frame(self, meta, revision):
+        identity = (
+            revision,
+            meta.get("url"),
+            meta.get("documentGeneration"),
+            meta.get("inputRevision"),
+        )
+        if self.frame_key != identity or not self.ticket:
+            self.ticket = uuid.uuid4().hex
+        self.frame_key = identity
+        self.mouse_token = meta.get("token", "")
+        self.width = meta.get("imageWidth", 0)
+        self.height = meta.get("imageHeight", 0)
+        if not self.mouse_token or not self.width or not self.height:
+            self.ticket = ""
+
+
+ACCOUNT_URL = "https://meshchief.com/account/"
+
+
+class LoginForm(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.account_form = False
+        self.fields = {}
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form":
+            self.account_form = attrs.get("action") == "/account/" and attrs.get("method", "").lower() == "post"
+        elif self.account_form and tag == "input":
+            self.fields[attrs.get("name")] = attrs.get("value", "")
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.account_form = False
+
+
+async def request_account_email(email):
+    if not isinstance(email, str) or len(email)>254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email):
+        raise web.HTTPBadRequest(text="Enter your MeshChief account email.")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+            async with session.get(ACCOUNT_URL, allow_redirects=False) as page:
+                form = LoginForm()
+                form.feed(await page.text())
+                csrf = form.fields.get("csrf", "")
+                if page.status != 200 or form.fields.get("a") != "login" or "email" not in form.fields or not csrf:
+                    raise web.HTTPBadGateway(text="MeshChief’s email form is unavailable. Try again shortly.")
+            async with session.post(ACCOUNT_URL, allow_redirects=False, headers={"Accept":"application/json"},
+                                    data={"csrf":csrf, "a":"login", "next":"/account/", "email":email}) as result:
+                if result.status == 429:
+                    raise web.HTTPTooManyRequests(text="MeshChief has reached its email limit. Try again later.")
+                if result.status != 200 or (await result.json()).get("ok") is not True:
+                    raise web.HTTPBadGateway(text="MeshChief could not confirm the email request.")
+    except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        raise web.HTTPBadGateway(text="Could not reach MeshChief’s email service.") from exc
+
+
+def account_state(observed):
+    location = urlsplit(observed.get("url",""))
+    if location.scheme!="https" or location.netloc!="meshchief.com" or location.path.rstrip("/")!="/account":
+        return "unknown"
+    labels = {str(e.get("label","")).strip().casefold() for e in observed.get("elements",[]) if isinstance(e,dict)}
+    text = str(observed.get("text","")).casefold()
+    if labels & {"sign out","log out","logout"} and not ("password" in text and "sign in" in labels):
+        return "connected"
+    if ("sign in" in text or "log in" in text) and ("password" in text or "sign-in link" in text):
+        return "signed_out"
+    return "unknown"
+
+
+class ResearchTabs:
+    def __init__(self, desk, state):
+        self.desk = desk
+        self.remote = MeshChief(desk.home)
+        self.path = state / "research.sock"
+        self.server = None
+        self.grants = {}
+        self.controls = {}
+        self.locks = defaultdict(asyncio.Lock)
+        self.checked = {}
+        self.db = desk.db
+        self.db.execute("""CREATE TABLE IF NOT EXISTS research_tabs(
+            bot TEXT PRIMARY KEY,tab TEXT UNIQUE,turn TEXT,url TEXT,title TEXT,excerpt TEXT,
+            changed REAL,frame BLOB,revision TEXT,seen REAL,note TEXT)""")
+
+        origin = os.environ.get("DESK_MESHCHIEF_VIEWER_ORIGIN", "")
+        self.viewer_origin = origin if re.fullmatch(r"https://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", origin) else ""
+        self.account_lock = asyncio.Lock()
+        self.db.execute("""CREATE TABLE IF NOT EXISTS meshchief_account_check(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), tab TEXT, status TEXT, checked REAL)""")
+
+    async def account_status(self, *, open_signin=False, refresh=False):
+        messages = {
+            "connected": "The server browser is signed in to MeshChief.",
+            "signed_out": "Browser connected. Open the account viewer in Settings → MeshChief account to sign in.",
+            "unknown": "The browser is reachable, but MeshChief has not confirmed sign-in. Open Settings → MeshChief account.",
+            "unconfigured": "Set up the server browser in Settings → MeshChief account.",
+            "credential": "MeshChief rejected the browser connection. Open the connection guide in Settings → MeshChief account.",
+            "unavailable": "The configured browser did not respond to the account check. Check that MeshChief is running and reachable on its private network."}
+        async with self.account_lock:
+            row = self.db.execute("SELECT tab,status,checked FROM meshchief_account_check WHERE singleton=1").fetchone()
+            tab = row[0] if row else None
+            if row and not refresh and not open_signin and time.time()-row[2]<30:
+                return {"status":row[1],"message":messages[row[1]],"checked":row[2]}
+            status = "unavailable"
+            try:
+                observed = None
+                if tab and not open_signin:
+                    try:
+                        observed = await self.observe(tab)
+                    except MissingTab:
+                        tab = None
+                if observed is None:
+                    receipt,_ = await self.remote.tool("browser_new_tab",{"url":ACCOUNT_URL,"reuse":True,
+                        "activate":open_signin,"requestId":uuid.uuid4().hex})
+                    tab = receipt.get("tabId") if isinstance(receipt,dict) else None
+                    if not isinstance(tab,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}",tab):
+                        raise BrowserError("Account tab unavailable.")
+                    observed = await self.observe(tab)
+                if not observed.get("text"):
+                    await asyncio.sleep(1)
+                    observed = await self.observe(tab)
+                status = account_state(observed)
+            except BrowserCredentialError:
+                status = "credential"
+            except (BrowserError,aiohttp.ClientError,TimeoutError,OSError,ValueError):
+                if not self.remote.url:
+                    status = "unconfigured"
+            checked = time.time()
+            self.db.execute("INSERT OR REPLACE INTO meshchief_account_check VALUES(1,?,?,?)",(tab,status,checked))
+            return {"status":status,"message":messages[status],"checked":checked, **({"tab":tab} if open_signin else {})}
+
+    async def account(self, req):
+        from desk_io import request_data
+        if "bot" in req.match_info and self.desk.portfolio.slug(self.desk.bot(req)["id"])!="meshchief":
+            raise web.HTTPNotFound()
+        data = await request_data(req)
+        action = data.get("action")
+        origin = self.viewer_origin
+        if action == "email":
+            await request_account_email(data.get("email"))
+            return web.json_response({"requested": True})
+        if action == "approve_device":
+            expected = req.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+            if not (origin and req["tailnet_https"] and expected and req.headers.get("Tailscale-User-Login")):
+                raise web.HTTPForbidden(text="Open Settings using your private Tailscale address to approve this device.")
+            await self.approve_viewer(origin, expected, req.headers["Tailscale-User-Login"], data)
+            return web.json_response({"approved": True})
+        if action not in ("check","connect"):
+            raise web.HTTPBadRequest(text="Choose an account action.")
+        receipt = await self.account_status(open_signin=action=="connect",refresh=True)
+        return web.json_response({**receipt, "viewer_origin": origin})
+
+    @staticmethod
+    async def approve_viewer(origin, ip, login, data):
+        ident, code = data.get("id"), data.get("code")
+        if not isinstance(ident,str) or not re.fullmatch("[a-f0-9]{32}",ident) or not isinstance(code,str) or not re.fullmatch(r"[0-9]-[0-9]-[0-9]",code):
+            raise web.HTTPBadRequest(text="Request pairing again to get a new confirmation.")
+        async def owner(method, args):
+            try:
+                proc = await asyncio.create_subprocess_exec("/usr/local/bin/meshchief-owner", method, json.dumps(args),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                try:
+                    out, _ = await asyncio.wait_for(proc.communicate(), 8)
+                except (TimeoutError, asyncio.CancelledError):
+                    proc.kill()
+                    await proc.wait()
+                    raise
+                if proc.returncode == 0:
+                    return json.loads(out)
+            except (OSError,ValueError,TimeoutError):
+                pass
+            raise web.HTTPConflict(text="Open Devices in MeshChief and approve the matching request, then return here.")
+        state = await owner("pair_list", {})
+        request = next((r for r in state.get("incoming",[]) if r.get("requestId")==ident), {})
+        identity = request.get("identity") or {}
+        perms = {"viewTabs": True, "controlTabs": True, "agentDrive": False}
+        if not (state.get("self",{}).get("origin")==origin and request.get("status")=="pending"
+                and request.get("kind")=="phone" and request.get("matchingCode")==code
+                and request.get("name")=="Bot Desk account viewer" and identity.get("verified") is True
+                and identity.get("ip")==ip and identity.get("user")==login and request.get("permissions")==perms):
+            raise web.HTTPConflict(text="MeshChief could not match this request to your current device. Open Devices on the browser host to review it.")
+        await owner("pair_approve", {"requestId":ident, "permissions":perms})
+
+    def row(self, bot):
+        return self.db.execute(
+            "SELECT * FROM research_tabs WHERE bot=?", (bot,)
+        ).fetchone()
+
+    def summary(self, bot):
+        row = self.db.execute(
+            "SELECT tab,turn,url,title,excerpt,changed,revision,seen,note FROM research_tabs WHERE bot=?",
+            (bot,),
+        ).fetchone()
+        tab = dict(row) if row else None
+        if tab:
+            active = self.desk.active.get(bot) or {}
+            tab["driver"] = "agent" if tab["turn"] and active.get("id")==tab["turn"] else "idle"
+        host = urlsplit(self.remote.url).hostname if self.remote.url else None
+        return {"configured": bool(self.remote.url), "host":host, "tab":tab}
+
+    def current_control(self, bot):
+        control = self.controls.get(bot)
+        if control and time.monotonic() >= control.expires:
+            del self.controls[bot]
+            return None
+        return control
+
+    async def observe(self, tab, lease=None):
+        target = {"tabId": tab}
+        if lease:
+            target["leaseToken"] = lease
+        result, _ = await self.remote.tool("browser_observe", target)
+        if not isinstance(result, dict) or result.get("tabId") != tab:
+            raise BrowserError("MeshChief could not verify this tab.")
+        return result
+
+    async def capture(self, bot, tab, observed=None):
+        self.checked[bot] = time.monotonic()
+        control = self.current_control(bot)
+        target = {"tabId": tab}
+        if control and control.tab == tab:
+            target["leaseToken"] = control.lease
+        try:
+            meta, blocks = await self.remote.tool("browser_screenshot", target)
+            if not isinstance(meta, dict) or meta.get("tabId") != tab:
+                raise BrowserError("Frame identity was not confirmed.")
+            raw = next(
+                (
+                    b.get("data")
+                    for b in blocks
+                    if b.get("type") == "image" and b.get("mimeType") == "image/jpeg"
+                ),
+                None,
+            )
+            if not raw:
+                raise BrowserError("No image returned for this tab.")
+            image = base64.b64decode(raw, validate=True)
+            if image_type(image)[0] != "image/jpeg":
+                raise BrowserError("Invalid frame received.")
+            revision = hashlib.sha256(image).hexdigest()[:24]
+            source = str(meta.get("url") or "")
+            if observed is None:
+                row = self.row(bot)
+                if not row or row["url"] != source:
+                    observed = await self.observe(tab, target.get("leaseToken"))
+            if observed and observed.get("url") == source:
+                self.db.execute(
+                    "UPDATE research_tabs SET url=?,title=?,excerpt=? WHERE bot=? AND tab=?",
+                    (
+                        source,
+                        str(observed.get("title", ""))[:250],
+                        str(observed.get("text", ""))[:1600],
+                        bot,
+                        tab,
+                    ),
+                )
+            elif observed or self.row(bot)["url"] != source:
+                self.db.execute(
+                    "UPDATE research_tabs SET url=?,title='',excerpt='' WHERE bot=? AND tab=?",
+                    (source, bot, tab),
+                )
+            if control:
+                control.bind_frame(meta, revision)
+            current = self.db.execute(
+                "SELECT revision FROM research_tabs WHERE bot=? AND tab=?", (bot, tab)
+            ).fetchone()
+            if current and current[0] == revision:
+                self.db.execute(
+                    "UPDATE research_tabs SET seen=?,note='' WHERE bot=? AND tab=?",
+                    (time.time(), bot, tab),
+                )
+            else:
+                self.db.execute(
+                    "UPDATE research_tabs SET frame=?,revision=?,seen=?,note='' WHERE bot=? AND tab=?",
+                    (image, revision, time.time(), bot, tab),
+                )
+        except BrowserDisconnected as exc:
+            if control:
+                control.ticket = ""
+            self.db.execute("UPDATE research_tabs SET note=? WHERE bot=? AND tab=?",(str(exc),bot,tab))
+        except MissingTab:
+            self.controls.pop(bot, None)
+            self.db.execute(
+                "DELETE FROM research_tabs WHERE bot=? AND tab=?", (bot, tab)
+            )
+        except (BrowserError, ValueError, web.HTTPException) as exc:
+            if isinstance(exc, LeaseEnded):
+                self.controls.pop(bot, None)
+            elif control:
+                control.ticket = ""
+            self.db.execute(
+                "UPDATE research_tabs SET note=?,revision='',frame=NULL WHERE bot=? AND tab=?",
+                (str(exc)[:350], bot, tab),
+            )
+
+    async def operate(self, bot, turn, action, args, grant=None):
+        async with self.locks[bot]:
+            if self.current_control(bot):
+                raise BrowserError(
+                    "A person has control of this MeshChief tab. Try again after they give it back."
+                )
+            if grant is not None:
+                active = self.desk.active.get(bot, {})
+                if (
+                    self.grants.get(grant) != (bot, turn)
+                    or active.get("id") != turn
+                    or active.get("stopping")
+                ):
+                    raise BrowserError("This chat turn has ended.")
+            row = self.row(bot)
+            if action == "search":
+                q = args.get("query")
+                if not isinstance(q, str) or not q.strip() or len(q) > 500:
+                    raise BrowserError("Enter a search query of up to 500 characters.")
+                args = {"url": "https://www.google.com/search?q=" + quote_plus(q)}
+                action = "open"
+            if action == "open":
+                url = research_url(args.get("url"))
+                request = uuid.uuid4().hex
+                if row:
+                    try:
+                        receipt, _ = await self.remote.tool(
+                            "browser_navigate",
+                            {
+                                "tabId": row["tab"],
+                                "url": url,
+                                "requestId": request,
+                                "wait": 3,
+                            },
+                        )
+                        if (
+                            not isinstance(receipt, dict)
+                            or receipt.get("tabId") != row["tab"]
+                        ):
+                            raise BrowserError(
+                                "MeshChief could not confirm which tab navigated."
+                            )
+                    except MissingTab:
+                        row = None
+                if not row:
+                    result, _ = await self.remote.tool(
+                        "browser_new_tab",
+                        {
+                            "url": url,
+                            "reuse": False,
+                            "activate": True,
+                            "requestId": request,
+                        },
+                    )
+                    tab = result.get("tabId") if isinstance(result, dict) else None
+                    if not isinstance(tab, str) or not re.fullmatch(
+                        r"[a-zA-Z0-9_-]{1,128}", tab
+                    ):
+                        raise BrowserError("MeshChief did not return a new tab ID.")
+                    if self.db.execute(
+                        "SELECT 1 FROM research_tabs WHERE tab=? AND bot!=?", (tab, bot)
+                    ).fetchone():
+                        raise BrowserError(
+                            "MeshChief returned a tab already bound to another conversation."
+                        )
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO research_tabs VALUES(?,?,?,'','','',?,NULL,'',0,'Loading page…')",
+                        (bot, tab, turn, time.time()),
+                    )
+                else:
+                    tab = row["tab"]
+                    self.db.execute(
+                        "UPDATE research_tabs SET turn=?,changed=?,frame=NULL,revision='',url='',title='',excerpt='',note='Loading page…' WHERE bot=?",
+                        (turn, time.time(), bot),
+                    )
+                    await self.remote.tool("browser_switch_tab", {"tabId": tab})
+            elif action in ("focus", "read"):
+                if not row:
+                    raise BrowserError("Open a page in this conversation first.")
+                tab = row["tab"]
+                if action == "focus":
+                    await self.remote.tool("browser_switch_tab", {"tabId": tab})
+            else:
+                raise BrowserError("Unknown browser action.")
+            observed = await self.observe(tab)
+            if action == "open":
+                for delay in (0.2, 0.5, 1, 2):
+                    if observed.get("url") and observed["url"] != "about:blank":
+                        break
+                    await asyncio.sleep(delay)
+                    observed = await self.observe(tab)
+                if not observed.get("url") or observed["url"] == "about:blank":
+                    raise BrowserError(
+                        "MeshChief opened the tab and is still loading the page."
+                    )
+            url = str(observed.get("url", ""))
+            title = str(observed.get("title", ""))
+            text = str(observed.get("text", ""))
+            self.db.execute(
+                "UPDATE research_tabs SET url=?,title=?,excerpt=?,turn=?,changed=? WHERE bot=? AND tab=?",
+                (
+                    url,
+                    title[:250],
+                    text[:1600],
+                    turn or self.row(bot)["turn"],
+                    time.time(),
+                    bot,
+                    tab,
+                ),
+            )
+            await self.capture(bot, tab, observed)
+            links = [
+                {"label": str(e.get("label", ""))[:160], "url": str(e["href"])[:2000]}
+                for e in observed.get("elements", [])
+                if isinstance(e, dict)
+                and str(e.get("href", "")).startswith(("http://", "https://"))
+            ][:35]
+            return {
+                "browser": "MeshChief",
+                "tabId": tab,
+                "url": url,
+                "title": title,
+                "page_text": text[:12000],
+                "links": links,
+            }
+
+    @staticmethod
+    def editable_fields(observation):
+        fields = {}
+        for item in observation.get("elements", []):
+            if (
+                item.get("disabled")
+                or item.get("readOnly")
+                or item.get("nodeKey") is None
+            ):
+                continue
+            if item.get("tag") != "textarea" and not (
+                item.get("tag") == "input"
+                and item.get("type") in ("", "text", "email", "url", "tel", "search")
+            ):
+                continue
+            # Origin, frame and stable DOM node identify the user's selected field even if its index moves.
+            identity = [
+                observation.get("url"),
+                item.get("framePath"),
+                item["nodeKey"],
+                item.get("type"),
+                item.get("label"),
+            ]
+            key = hashlib.sha256(
+                json.dumps(identity, sort_keys=True).encode()
+            ).hexdigest()[:24]
+            fields[key] = item
+        return fields
+
+    async def control_action(self, bot, device, data):
+        async with self.locks[bot]:
+            row = self.row(bot)
+            if not row or data.get("tab") != row["tab"]:
+                raise BrowserError("This tab has changed. Reopen the viewer.")
+            tab = row["tab"]
+            action = data["action"]
+            control = self.current_control(bot)
+            if action == "take":
+                if control and control.device != device:
+                    raise BrowserError("Another paired device has control.")
+                if not control:
+                    task = uuid.uuid4().hex
+                    started = time.monotonic()
+                    claim, _ = await self.remote.tool(
+                        "browser_claim",
+                        {
+                            "tabId": tab,
+                            "taskId": task,
+                            "owner": "Workspace owner",
+                            "ttlSeconds": 300,
+                        },
+                    )
+                    if (
+                        not isinstance(claim, dict)
+                        or claim.get("tabId") != tab
+                        or not claim.get("leaseToken")
+                    ):
+                        raise BrowserError(
+                            "MeshChief did not confirm control of this tab."
+                        )
+                    control = TabControl(
+                        tab, device, claim["leaseToken"], task, started + 300
+                    )
+                    self.controls[bot] = control
+                await self.remote.tool(
+                    "browser_switch_tab", {"tabId": tab, "leaseToken": control.lease}
+                )
+                await self.capture(bot, tab)
+                return {}
+            if (
+                not control
+                or control.device != device
+                or control.id != data.get("controlId")
+            ):
+                raise BrowserError("Take control on this device first.")
+            target = {"tabId": tab, "leaseToken": control.lease}
+            if action == "release":
+                try:
+                    await self.remote.tool("browser_release", target)
+                except (LeaseEnded, MissingTab):
+                    pass
+                self.controls.pop(bot, None)
+                return {}
+            if not control.ticket or data.get("ticket") != control.ticket:
+                raise BrowserError(
+                    "The page changed. Check the refreshed view and try again."
+                )
+            if action in ("fields", "type"):
+                observed = await self.observe(tab, control.lease)
+                if observed.get("url") != row["url"]:
+                    raise BrowserError("The page changed. Check the current tab.")
+                fields = self.editable_fields(observed)
+                if action == "fields":
+                    return {
+                        "fields": [
+                            {
+                                "id": key,
+                                "label": str(item.get("label") or "Text field")[:100],
+                            }
+                            for key, item in fields.items()
+                        ]
+                    }
+                field = fields.get(data.get("field"))
+                value = data.get("text")
+                if (
+                    not field
+                    or not isinstance(value, str)
+                    or not 0 < len(value) <= 2000
+                ):
+                    raise BrowserError(
+                        "Choose a current text field and enter up to 2,000 characters."
+                    )
+                params = {
+                    **target,
+                    "action": "type",
+                    "token": observed["token"],
+                    "element": field["element"],
+                    "text": value,
+                    "requestId": uuid.uuid4().hex,
+                    "wait": 2,
+                }
+                tool = "browser_act"
+            else:
+                x, y = data.get("x"), data.get("y")
+                if not all(type(v) in (int, float) and 0 <= v < 1 for v in (x, y)):
+                    raise BrowserError("Tap inside the displayed page.")
+                params = {
+                    **target,
+                    "action": action,
+                    "token": control.mouse_token,
+                    "x": int(x * control.width),
+                    "y": int(y * control.height),
+                    "wait": 2,
+                }
+                if action == "scroll":
+                    delta = data.get("delta")
+                    if type(delta) != int or not 0 < abs(delta) <= 1000:
+                        raise BrowserError("Choose a valid scroll distance.")
+                    params["deltaY"] = delta
+                tool = "browser_mouse"
+            control.ticket = ""
+            try:
+                receipt, _ = await self.remote.tool(tool, params)
+                if (
+                    not isinstance(receipt, dict)
+                    or receipt.get("ok") is not True
+                    or receipt.get("tabId") != tab
+                ):
+                    raise BrowserError(
+                        "MeshChief could not confirm this input. Check the tab before trying again."
+                    )
+                if (
+                    action == "type"
+                    and (receipt.get("verification") or {}).get("status") == "failed"
+                ):
+                    raise BrowserError(
+                        "MeshChief could not verify the text in that field."
+                    )
+            finally:
+                await self.capture(bot, tab)
+            return {}
+
+    async def view(self, req):
+        bot = self.desk.bot(req)["id"]
+        if "frame" in req.query:
+            row = self.row(bot)
+            if not row or not row["frame"] or req.query["frame"] != row["revision"]:
+                raise web.HTTPNotFound()
+            return web.Response(body=row["frame"], content_type="image/jpeg")
+        device = self.desk.device_digest(req, req.cookies["desk_session"])
+        extra = {}
+        if req.method == "POST":
+            from desk_io import request_data
+
+            data = await request_data(req)
+            try:
+                if data.get("action") in (
+                    "take",
+                    "release",
+                    "click",
+                    "scroll",
+                    "fields",
+                    "type",
+                ):
+                    extra = await self.control_action(bot, device, data)
+                elif data.get("action") == "close":
+                    async with self.locks[bot]:
+                        if self.current_control(bot):
+                            raise BrowserError(
+                                "Give back control before closing this tab."
+                            )
+                        row = self.row(bot)
+                        if row:
+                            try:
+                                await self.remote.tool(
+                                    "browser_close_tab",
+                                    {
+                                        "tabId": row["tab"],
+                                        "requestId": uuid.uuid4().hex,
+                                    },
+                                )
+                            except MissingTab:
+                                pass
+                            self.db.execute(
+                                "DELETE FROM research_tabs WHERE bot=?", (bot,)
+                            )
+                else:
+                    await self.operate(bot, "", data.get("action"), data)
+            except BrowserError as exc:
+                raise web.HTTPConflict(text=str(exc)) from exc
+        elif req.query.get("refresh") == "1":
+            async with self.locks[bot]:
+                row = self.row(bot)
+                if row and time.monotonic() - self.checked.get(bot, 0) > 1.5:
+                    await self.capture(bot, row["tab"])
+        control = self.current_control(bot)
+        details = None
+        if control:
+            details = {"mine": control.device == device}
+            if details["mine"]:
+                details.update(
+                    id=control.id,
+                    ticket=control.ticket,
+                    remaining=max(0, int(control.expires - time.monotonic())),
+                )
+        return web.json_response({**self.summary(bot), "control": details, **extra})
+
+    def grant(self, bot, turn):
+        key = secrets.token_urlsafe(32)
+        self.grants[key] = (bot, turn)
+        spec = {
+            "name": "desk_research",
+            "command": sys.executable,
+            "args": [str(Path(__file__).with_name("meshchief_mcp.py"))],
+            "env": [
+                {"name": "DESK_RESEARCH_SOCKET", "value": str(self.path)},
+                {"name": "DESK_RESEARCH_GRANT", "value": key},
+            ],
+        }
+        return key, spec
+
+    async def request(self, reader, writer):
+        try:
+            message = json.loads(await asyncio.wait_for(reader.readline(), 4))
+            grant = message.get("grant")
+            pair = self.grants.get(grant)
+            active = self.desk.active.get(pair[0], {}) if pair else {}
+            if not pair or active.get("id") != pair[1] or active.get("stopping"):
+                raise BrowserError("This chat turn has ended.")
+            bot, turn = pair
+            result = await self.operate(
+                bot, turn, message.get("action"), message.get("args", {}), grant=grant
+            )
+            response = {"result": result}
+        except Exception as exc:
+            response = {
+                "error": (
+                    str(exc)[:350]
+                    if isinstance(exc, BrowserError)
+                    else "Research request was unavailable."
+                )
+            }
+        try:
+            writer.write(json.dumps(response).encode() + b"\n")
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def start(self, app):
+        if self.remote.url:
+            self.path.unlink(missing_ok=True)
+            self.server = await asyncio.start_unix_server(
+                self.request, path=self.path, limit=16384
+            )
+            self.path.chmod(0o600)
+
+    async def close(self):
+        self.grants.clear()
+        if self.server:
+            self.server.close()
+            await self.server.wait_closed()
+            self.path.unlink(missing_ok=True)
+        if self.controls:
+            await asyncio.gather(
+                *(
+                    self.remote.tool(
+                        "browser_release",
+                        {"tabId": control.tab, "leaseToken": control.lease},
+                    )
+                    for control in self.controls.values()
+                ),
+                return_exceptions=True
+            )
+            self.controls.clear()
+        await self.remote.close()

@@ -1,0 +1,34 @@
+id: prompt-shortcuts
+name: Prompt Shortcuts & Activity
+version: "1.0.0"
+description: >-
+  Adds a Board Activity summary widget on Home, a one-tap Prompt Shortcuts bar
+  in every project chat, automatic task completion tracking, and customizable
+  shortcuts in Settings.
+author: Hermes Mesh
+slots:
+  - home_card
+  - chat_tool
+  - board_hook
+  - api_route
+  - settings_panel
+permissions:
+  - read_board
+  - write_storage
+settings_schema:
+  shortcuts:
+    type: list
+    label: Quick prompts (one per line)
+    default:
+      - "Summarize project status and next action"
+      - "/plan Review open issues and propose the smallest verified fix"
+      - "Run the test suite and report observed results"
+    description: "Buttons shown in the chat Prompt Shortcuts bar."
+  show_home_widget:
+    type: bool
+    label: Show activity card on Home
+    default: false
+    description: "Display the Board Activity summary widget on the Home screen."
+backend: backend.py
+ui: ui.js
+css: style.css
