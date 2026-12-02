@@ -126,7 +126,8 @@
           badge.className = 'm18-cron-badge';
           nameEl.appendChild(badge);
         }
-        badge.textContent = `⏱ ${cCount}`;
+        const want = `⏱ ${cCount}`;
+        if (badge.textContent !== want) badge.textContent = want;
       } else if (badge) {
         badge.remove();
       }
@@ -660,15 +661,26 @@
     }
   });
 
-  // Observe bot title changes, home visibility & roster redraws to keep avatars, backgrounds & crons in sync
+  // Observe bot title changes, home visibility & roster redraws (debounced to prevent self-trigger loops)
+  let obsTimer = null;
+  let obsMuted = false;
   const observer = new MutationObserver(() => {
-    if (!state.overview && !document.getElementById('home')?.hidden) {
-      refreshOverview();
-    } else {
-      decorateRoster();
-    }
-    const bid = activeBotId();
-    if (bid && bid !== state.currentBot) syncActiveBot(bid);
+    if (obsMuted || obsTimer) return;
+    obsTimer = setTimeout(() => {
+      obsTimer = null;
+      obsMuted = true;
+      try {
+        if (!state.overview && !document.getElementById('home')?.hidden) {
+          refreshOverview();
+        } else {
+          decorateRoster();
+        }
+        const bid = activeBotId();
+        if (bid && bid !== state.currentBot) syncActiveBot(bid);
+      } finally {
+        obsMuted = false;
+      }
+    }, 80);
   });
 
   function boot() {
