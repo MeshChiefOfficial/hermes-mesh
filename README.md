@@ -52,3 +52,6 @@ Configure an enabled `meshchief` HTTP MCP server in your Hermes profile's `confi
 
 - **Let your AI agent set it up (MCP-style):** Paste our [AGENT_SETUP.md](./AGENT_SETUP.md) runbook into Hermes Agent, Claude Code, Codex, or OpenClaw to install, register MeshChief MCP, run `hermes mesh doctor`, and print your phone pairing link automatically.
 - **Simple 4-step human guide:** See [meshchief.com/hermes/](https://meshchief.com/hermes/) for the step-by-step walkthrough, stylized bot avatars (plus custom image upload), per-project crons, and 30-second fixes.
+
+## Roadmap
+- **Native MeshChief Android integration (always-connected background push):** Embed Hermes Mesh directly inside the single MeshChief Android app for always-on Tailscale/E2E Relay connectivity and screen-off push notifications for bot replies, cron failures, and approvals — while keeping the zero-install PWA for desktop and iOS.
