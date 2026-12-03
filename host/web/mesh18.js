@@ -213,7 +213,7 @@
       sysInst.onclick = () => {
         dlg.close();
         jumpToBot('system');
-        setTimeout(() => sendQuickPrompt('Download and install the latest MeshChief Desktop AppImage on this host server, register it as a Hermes MCP server, and create an isolated browser profile per project bot when needed.'), 500);
+        setTimeout(() => sendQuickPrompt(`Please install MeshChief Desktop on this host server and wire it into Hermes MCP using this command:\n\n${cmd}\n\nThen verify it is executable and registered. Full agent setup guide: https://meshchief.com/hermes/#agent-setup`), 500);
       };
     }
     const sysSign = dlg.querySelector('#m18-sys-signin-mc');
@@ -234,13 +234,15 @@
   }
 
   function jumpToBot(botId) {
-    const row = document.querySelector(`#projects [data-bot="${CSS.escape(botId)}"], #projects button`);
-    for (const el of document.querySelectorAll('#projects .bot-row, #projects button')) {
+    const sel = '#home-studio-bots .bot-row, #home-studio-bots button, #studio-bots .bot-row, #studio-bots button, #projects .bot-row, #projects button';
+    const b = state.bots.find(x => x.id === botId);
+    for (const el of document.querySelectorAll(sel)) {
       const txt = el.textContent || '';
-      const b = state.bots.find(x => x.id === botId);
-      if (el.dataset?.bot === botId || (b && txt.includes(b.name))) { el.click(); return; }
+      if (el.dataset?.bot === botId) { el.click(); return; }
+      if (botId === 'system' && /System Bot/i.test(txt)) { el.click(); return; }
+      if (botId === 'plugin' && /Plugin Bot/i.test(txt)) { el.click(); return; }
+      if (b && txt.includes(b.name)) { el.click(); return; }
     }
-    if (row) row.click();
   }
 
   // ---- 2. Decorate Bot Cards & Chat Header with Avatars + Cron Badges ----

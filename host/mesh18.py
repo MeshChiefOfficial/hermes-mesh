@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -429,45 +429,26 @@ def export_thread_markdown(db, bot_id):
 
 
 def _meshchief_status():
-    installed = bool(shutil.which("meshchief"))
-    if not installed:
-        candidates = [
-            Path.home() / ".local" / "share" / "meshchief" / "bin" / "meshchief",
-            Path.home() / "Applications" / "MeshChief.AppImage",
-            Path("/usr/bin/meshchief"),
-        ]
-        home_root = Path("/home")
-        if home_root.is_dir():
-            for user_dir in home_root.iterdir():
-                if not user_dir.is_dir():
-                    continue
-                candidates.append(user_dir / ".local" / "share" / "meshchief" / "bin" / "meshchief")
-                app_dir = user_dir / "Applications"
-                if app_dir.is_dir():
-                    for p in app_dir.glob("MeshChief*.AppImage"):
-                        candidates.append(p)
-        installed = any(p.exists() for p in candidates)
+    candidates = [
+        Path.home() / ".local" / "share" / "meshchief" / "bin" / "meshchief",
+        Path.home() / "Applications" / "MeshChief.AppImage",
+        Path("/usr/bin/meshchief"),
+    ]
+    installed = bool(shutil.which("meshchief")) or any(p.is_file() and os.access(p, os.X_OK) for p in candidates)
     signed_in = False
-    cfg_paths = [Path.home() / ".config" / "orbit-agent-browser" / "account-link.json"]
-    home_root = Path("/home")
-    if home_root.is_dir():
-        for user_dir in home_root.iterdir():
-            if user_dir.is_dir():
-                cfg_paths.append(user_dir / ".config" / "orbit-agent-browser" / "account-link.json")
-    for cp in cfg_paths:
-        if cp.is_file():
-            try:
-                data = json.loads(cp.read_text("utf-8"))
-                if isinstance(data, dict) and data.get("device") and (data.get("account") or data.get("token") or data.get("tokenEnc")):
-                    signed_in = True
-                    break
-            except Exception:
-                pass
+    cp = Path.home() / ".config" / "orbit-agent-browser" / "account-link.json"
+    if cp.is_file():
+        try:
+            data = json.loads(cp.read_text("utf-8"))
+            if isinstance(data, dict) and data.get("device") and (data.get("account") or data.get("token") or data.get("tokenEnc")):
+                signed_in = True
+        except Exception:
+            pass
     return {
         "installed": installed,
         "signed_in": signed_in,
         "download_url": "https://meshchief.com/download/",
-        "install_cmd": "mkdir -p ~/Applications && curl -fsSL https://meshchief.com/updates/MeshChief-0.1.242.AppImage -o ~/Applications/MeshChief.AppImage && chmod +x ~/Applications/MeshChief.AppImage && hermes mcp add meshchief --command ~/Applications/MeshChief.AppImage --args --mcp",
+        "install_cmd": "mkdir -p ~/.local/share/meshchief/bin && curl -fsSL https://meshchief.com/updates/MeshChief-0.1.242.AppImage -o ~/.local/share/meshchief/bin/meshchief && chmod +x ~/.local/share/meshchief/bin/meshchief && hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args --mcp",
     }
 
 
