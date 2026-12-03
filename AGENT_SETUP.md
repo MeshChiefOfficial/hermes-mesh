@@ -28,7 +28,11 @@ fi
 ```
 - **Downloads (GitHub Releases, zero source code):** https://github.com/MeshChiefOfficial/meshchief/releases/latest
 - **No account required for local browsing.** Sign in with email (6-digit code) in MeshChief **Settings → MeshChief account** only when connecting your phone or other computers.
-> **Browser routing order for agents:** Always use **this machine's local MeshChief browser first**. Only route to another signed-in computer's browser (e.g., the user's desktop) when the user explicitly requests it and has enabled **Allow my signed-in devices & servers** in **Settings → Agents & MCP** on that device (still subject to per-profile `Off` / `Observe` / `Act with approval` / `Act` rules). If no browser is installed or nobody is signed in, stop and give the user the 3-step setup instructions above.
+> **Browser routing & escalation ladder for agents:**
+> 1. **Tier 1 — Lightweight / Headless (default for lookups):** For quick info lookup or reading public pages, use headless/fetch on the bot's **Primary Browser Device** (`host` by default, where Hermes runs).
+> 2. **Tier 2 — Interactive Live Tab (isolated per-bot profile `Bot: <name>`):** When the user asks to *see* a page ("show me Google") or the site needs JS/interaction, open a streamable live tab on the Primary device so the user can watch or take over from their phone.
+> 3. **Tier 3 — Escalate to Headed Desktop Backup (`browser_device_call`):** If a site hits a CAPTCHA / anti-bot check, needs a humanized desktop browser, or needs the user's personal logged-in session, escalate to the bot's configured **Backup / Escalation Device** (configured in the bot's 🎨 Controls drawer; requires **Allow my signed-in devices & servers** on that desktop, still enforcing per-profile approvals).
+> 4. **Headless server sign-in:** Run `meshchief --sign-in` on a headless server to print a 1-tap `https://meshchief.com/device/?code=XXXX-XXXX` approval link for the user's phone (no GUI needed on the server).
 
 ### 2. Install or Update Hermes Mesh Plugin & Host
 ```bash

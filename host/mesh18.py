@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.2"
+VERSION = "1.9.3"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -43,9 +43,20 @@ def init_tables(db):
             notify_mode TEXT NOT NULL DEFAULT 'all',
             safe_mode INTEGER NOT NULL DEFAULT 0,
             workspace_path TEXT NOT NULL DEFAULT '',
+            browser_primary TEXT NOT NULL DEFAULT 'host',
+            browser_backup TEXT NOT NULL DEFAULT '',
+            browser_mode TEXT NOT NULL DEFAULT 'auto',
             updated REAL NOT NULL DEFAULT 0
         )"""
     )
+    existing_cols = {r[1] for r in db.execute("PRAGMA table_info(bot_prefs)")}
+    for col, ddl in (
+        ("browser_primary", "TEXT NOT NULL DEFAULT 'host'"),
+        ("browser_backup", "TEXT NOT NULL DEFAULT ''"),
+        ("browser_mode", "TEXT NOT NULL DEFAULT 'auto'"),
+    ):
+        if col not in existing_cols:
+            db.execute(f"ALTER TABLE bot_prefs ADD COLUMN {col} {ddl}")
     db.execute(
         """CREATE TABLE IF NOT EXISTS turn_pins(
             turn_id TEXT PRIMARY KEY,
@@ -152,6 +163,9 @@ def get_bot_prefs(db, bot_id, name="", role=""):
             "notify_mode": "all",
             "safe_mode": False,
             "workspace_path": "",
+            "browser_primary": "host",
+            "browser_backup": "",
+            "browser_mode": "auto",
         }
     try:
         chips = json.loads(row["quick_chips"] or "[]")
@@ -160,6 +174,12 @@ def get_bot_prefs(db, bot_id, name="", role=""):
     except ValueError:
         chips = DEFAULT_CHIPS["default"]
     avatar = row["avatar"] or default_avatar(bot_id, name, role)
+    keys = row.keys()
+    b_primary = (row["browser_primary"] if "browser_primary" in keys else "host") or "host"
+    b_backup = (row["browser_backup"] if "browser_backup" in keys else "") or ""
+    b_mode = (row["browser_mode"] if "browser_mode" in keys else "auto") or "auto"
+    if b_mode not in ("auto", "interactive", "headless"):
+        b_mode = "auto"
     return {
         "bot_id": bot_id,
         "avatar": avatar,
@@ -168,6 +188,9 @@ def get_bot_prefs(db, bot_id, name="", role=""):
         "notify_mode": row["notify_mode"] if row["notify_mode"] in ("all", "alerts", "muted") else "all",
         "safe_mode": bool(row["safe_mode"]),
         "workspace_path": row["workspace_path"] or "",
+        "browser_primary": b_primary,
+        "browser_backup": b_backup,
+        "browser_mode": b_mode,
     }
 
 
@@ -197,10 +220,21 @@ def set_bot_prefs(db, bot_id, patch):
         wp = str(patch.get("workspace_path") or "").strip()[:300]
         if wp == "" or (wp.startswith("/") and ".." not in wp):
             workspace = wp
+    b_primary = cur["browser_primary"]
+    if "browser_primary" in patch:
+        bp = re.sub(r"[^A-Za-z0-9._ -]", "", str(patch.get("browser_primary") or "host")).strip()[:64] or "host"
+        b_primary = bp
+    b_backup = cur["browser_backup"]
+    if "browser_backup" in patch:
+        bb = re.sub(r"[^A-Za-z0-9._ -]", "", str(patch.get("browser_backup") or "")).strip()[:64]
+        b_backup = bb
+    b_mode = cur["browser_mode"]
+    if "browser_mode" in patch and patch["browser_mode"] in ("auto", "interactive", "headless"):
+        b_mode = patch["browser_mode"]
     db.execute(
-        """INSERT OR REPLACE INTO bot_prefs(bot_id, avatar, background, quick_chips, notify_mode, safe_mode, workspace_path, updated)
-           VALUES(?,?,?,?,?,?,?,?)""",
-        (bot_id, avatar, background, json.dumps(chips), notify, 1 if safe_mode else 0, workspace, time.time()),
+        """INSERT OR REPLACE INTO bot_prefs(bot_id, avatar, background, quick_chips, notify_mode, safe_mode, workspace_path, browser_primary, browser_backup, browser_mode, updated)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (bot_id, avatar, background, json.dumps(chips), notify, 1 if safe_mode else 0, workspace, b_primary, b_backup, b_mode, time.time()),
     )
     db.commit()
     return get_bot_prefs(db, bot_id)

@@ -712,6 +712,19 @@
             <option value="muted" ${p.notify_mode === 'muted' ? 'selected' : ''}>Muted (quiet)</option>
           </select>
         </label>
+        <label class="m18-label">Primary Browser Device (default: this Hermes host)
+          <input name="browser_primary" placeholder="host (or paired device name, e.g. omarchy)" value="${esc(p.browser_primary || 'host')}">
+        </label>
+        <label class="m18-label">Backup / Escalation Device (for CAPTCHA, headed mode, or personal logins)
+          <input name="browser_backup" placeholder="None (or paired desktop name, e.g. omarchy)" value="${esc(p.browser_backup || '')}">
+        </label>
+        <label class="m18-label">Browser Mode
+          <select name="browser_mode">
+            <option value="auto" ${(p.browser_mode || 'auto') === 'auto' ? 'selected' : ''}>Auto (Headless lookup → escalate to headed/backup if needed)</option>
+            <option value="interactive" ${p.browser_mode === 'interactive' ? 'selected' : ''}>Always Interactive / Live View</option>
+            <option value="headless" ${p.browser_mode === 'headless' ? 'selected' : ''}>Headless / Server Only</option>
+          </select>
+        </label>
         <label class="m18-label">Workspace directory (for Git status chip)
           <input name="workspace_path" placeholder="/path/to/repo" value="${esc(p.workspace_path || '')}">
         </label>
@@ -766,6 +779,9 @@
         quick_chips: chips,
         notify_mode: fd.get('notify_mode'),
         workspace_path: fd.get('workspace_path'),
+        browser_primary: String(fd.get('browser_primary') || 'host').trim() || 'host',
+        browser_backup: String(fd.get('browser_backup') || '').trim(),
+        browser_mode: String(fd.get('browser_mode') || 'auto'),
         safe_mode: !!fd.get('safe_mode'),
       });
       dlg.close();
