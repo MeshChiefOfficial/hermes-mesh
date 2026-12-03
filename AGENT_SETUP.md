@@ -10,16 +10,24 @@ This runbook is written for AI agents (Hermes Agent, Claude Code, Codex, OpenCla
 
 ### 1. Check for MeshChief Desktop & Register MCP Server (Local PC First)
 ```bash
-MESHCHIEF_BIN=$(command -v meshchief || echo "$HOME/.local/share/meshchief/bin/meshchief")
-if [ -x "$MESHCHIEF_BIN" ]; then
-  hermes mcp add meshchief --command "$MESHCHIEF_BIN" --args --mcp
+# First check if a working 'meshchief' MCP server is already configured — do NOT overwrite a live setup!
+if hermes mcp list 2>/dev/null | grep -qi meshchief; then
+  echo "MeshChief MCP is already configured."
 else
-  echo "ACTION_FOR_USER: No MeshChief browser is set up on this machine yet."
-  echo "1. Download & install MeshChief from https://meshchief.com/download/"
-  echo "2. Sign in with your email (6-digit code) for Instant Access."
-  echo "3. Open Settings -> Agents & MCP and enable External agents (and optionally 'Allow my signed-in devices & servers' if you want other signed-in computers/servers to use this browser with per-profile limits)."
+  MESHCHIEF_BIN=$(command -v meshchief || echo "$HOME/.local/share/meshchief/bin/meshchief")
+  if [ ! -x "$MESHCHIEF_BIN" ]; then
+    mkdir -p "$HOME/.local/share/meshchief/bin"
+    curl -fsSL https://github.com/MeshChiefOfficial/meshchief/releases/latest/download/MeshChief-linux-x86_64.AppImage -o "$MESHCHIEF_BIN"
+    chmod +x "$MESHCHIEF_BIN"
+  fi
+  ARGS="--mcp"
+  [ "$(id -u)" -eq 0 ] && ARGS="--no-sandbox $ARGS"
+  [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && ARGS="--ozone-platform=headless $ARGS"
+  hermes mcp add meshchief --command "$MESHCHIEF_BIN" --args $ARGS
 fi
 ```
+- **Downloads (GitHub Releases, zero source code):** https://github.com/MeshChiefOfficial/meshchief/releases/latest
+- **No account required for local browsing.** Sign in with email (6-digit code) in MeshChief **Settings → MeshChief account** only when connecting your phone or other computers.
 > **Browser routing order for agents:** Always use **this machine's local MeshChief browser first**. Only route to another signed-in computer's browser (e.g., the user's desktop) when the user explicitly requests it and has enabled **Allow my signed-in devices & servers** in **Settings → Agents & MCP** on that device (still subject to per-profile `Off` / `Observe` / `Act with approval` / `Act` rules). If no browser is installed or nobody is signed in, stop and give the user the 3-step setup instructions above.
 
 ### 2. Install or Update Hermes Mesh Plugin & Host

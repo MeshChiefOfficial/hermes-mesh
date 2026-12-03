@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -434,21 +434,42 @@ def _meshchief_status():
         Path.home() / "Applications" / "MeshChief.AppImage",
         Path("/usr/bin/meshchief"),
     ]
-    installed = bool(shutil.which("meshchief")) or any(p.is_file() and os.access(p, os.X_OK) for p in candidates)
-    signed_in = False
-    cp = Path.home() / ".config" / "orbit-agent-browser" / "account-link.json"
-    if cp.is_file():
+    has_bin = bool(shutil.which("meshchief")) or any(p.is_file() and os.access(p, os.X_OK) for p in candidates)
+    mcp_configured = False
+    cfg_yaml = Path.home() / ".hermes" / "config.yaml"
+    if cfg_yaml.is_file():
         try:
-            data = json.loads(cp.read_text("utf-8"))
-            if isinstance(data, dict) and data.get("device") and (data.get("account") or data.get("token") or data.get("tokenEnc")):
-                signed_in = True
+            txt = cfg_yaml.read_text("utf-8", errors="ignore")
+            if re.search(r"(?m)^\s*meshchief\s*:", txt):
+                mcp_configured = True
         except Exception:
             pass
+    installed = has_bin or mcp_configured
+    signed_in = False
+    for cp in [
+        Path.home() / ".config" / "orbit-agent-browser" / "account-link.json",
+        *[u / ".config" / "orbit-agent-browser" / "account-link.json" for u in (Path("/home").iterdir() if Path("/home").is_dir() else []) if u.is_dir()],
+    ]:
+        if cp.is_file():
+            try:
+                data = json.loads(cp.read_text("utf-8"))
+                if isinstance(data, dict) and data.get("device") and (data.get("account") or data.get("token") or data.get("tokenEnc")):
+                    signed_in = True
+                    break
+            except Exception:
+                pass
+    extra_args = []
+    if os.geteuid() == 0:
+        extra_args.append("--no-sandbox")
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        extra_args.append("--ozone-platform=headless")
+    mcp_flags = " ".join(extra_args + ["--mcp"])
     return {
         "installed": installed,
+        "mcp_configured": mcp_configured,
         "signed_in": signed_in,
-        "download_url": "https://meshchief.com/download/",
-        "install_cmd": "mkdir -p ~/.local/share/meshchief/bin && curl -fsSL https://meshchief.com/updates/MeshChief-0.1.242.AppImage -o ~/.local/share/meshchief/bin/meshchief && chmod +x ~/.local/share/meshchief/bin/meshchief && hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args --mcp",
+        "download_url": "https://github.com/MeshChiefOfficial/meshchief/releases/latest",
+        "install_cmd": f"mkdir -p ~/.local/share/meshchief/bin && curl -fsSL https://github.com/MeshChiefOfficial/meshchief/releases/latest/download/MeshChief-linux-x86_64.AppImage -o ~/.local/share/meshchief/bin/meshchief && chmod +x ~/.local/share/meshchief/bin/meshchief && hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args {mcp_flags}",
     }
 
 
