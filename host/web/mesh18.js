@@ -113,6 +113,16 @@
       </header>
       <p class="m18-cron-meta">Compiles a clean, zero-dependency <b>Android APK</b> directly from open-source template code on your own server — signed with your host&#x27;s local key, pre-configured with your server URL, and including <b>always-on/battery-saver notification toggles, Home-Screen Widget, Quick Settings Tile, Share Sheet, Biometric Lock &amp; Offline Queue</b>.</p>
       <form id="m18-build-app-form" class="m18-form">
+        <div class="m18-upload-row">
+          <img id="m18-app-icon-preview" src="${esc(st.icon_url || '/icon-192.png')}" alt="" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:1px solid var(--line);flex-shrink:0;">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <label class="small m18-upload-btn">Change App Icon
+              <input id="m18-app-icon-file" type="file" accept="image/png,image/jpeg,image/webp" class="m18-hidden">
+            </label>
+            ${st.has_custom_icon ? `<button type="button" class="small" id="m18-app-icon-reset">Reset Default</button>` : ''}
+            <span id="m18-app-icon-status" class="m18-cron-meta">PNG, JPG, or WebP · full-bleed Adaptive Icon</span>
+          </div>
+        </div>
         <label class="m18-label">App Name
           <input name="app_name" maxlength="28" value="${esc(apk?.app_name || 'Hermes Mesh')}" placeholder="Hermes Mesh">
         </label>
@@ -131,6 +141,32 @@
       <p class="m18-cron-meta"><b>iPhone:</b> Use Safari → Share → <b>Add to Home Screen</b> for instant PWA access (or open <code>mobile-template/ios/HermesMeshApp.swift</code> in Xcode on a Mac).</p>
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const iconFile = dlg.querySelector('#m18-app-icon-file');
+    const iconStatus = dlg.querySelector('#m18-app-icon-status');
+    if (iconFile) {
+      iconFile.onchange = async () => {
+        const f = iconFile.files?.[0];
+        if (!f) return;
+        if (iconStatus) iconStatus.textContent = 'Uploading icon…';
+        try {
+          const fd = new FormData();
+          fd.append('file', f);
+          const res = await fetch('/api/mesh18/app-builder/icon', { method: 'POST', body: fd, credentials: 'same-origin' });
+          const j = await res.json();
+          if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+          openAppBuilderModal();
+        } catch (err) {
+          if (iconStatus) iconStatus.textContent = `Upload failed: ${err.message}`;
+        }
+      };
+    }
+    const iconReset = dlg.querySelector('#m18-app-icon-reset');
+    if (iconReset) {
+      iconReset.onclick = async () => {
+        await fetch('/api/mesh18/app-builder/icon', { method: 'DELETE', credentials: 'same-origin' });
+        openAppBuilderModal();
+      };
+    }
     const auditBtn = dlg.querySelector('#m18-audit-tpl-btn');
     if (auditBtn) {
       auditBtn.onclick = () => {

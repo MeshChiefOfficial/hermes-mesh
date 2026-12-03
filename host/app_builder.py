@@ -95,6 +95,81 @@ def template_files():
     return sorted(str(p.relative_to(TEMPLATE_DIR)) for p in TEMPLATE_DIR.rglob("*") if p.is_file())
 
 
+def custom_icon_path(state_dir):
+    return Path(state_dir) / "app-builder" / "custom-icon.png"
+
+
+def save_custom_icon(state_dir, raw_bytes):
+    if not raw_bytes or len(raw_bytes) > 2 * 1024 * 1024:
+        raise ValueError("Icon image must be non-empty and under 2 MB.")
+    out_dir = Path(state_dir) / "app-builder"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = custom_icon_path(state_dir)
+    try:
+        from io import BytesIO
+        from PIL import Image
+        im = Image.open(BytesIO(raw_bytes)).convert("RGBA")
+        w, h = im.size
+        side = min(w, h)
+        left, top = (w - side) // 2, (h - side) // 2
+        im = im.crop((left, top, left + side, top + side)).resize((512, 512), Image.Resampling.LANCZOS)
+        im.save(dst, format="PNG")
+    except ImportError:
+        if not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Pillow not installed; please upload a PNG image.")
+        dst.write_bytes(raw_bytes)
+    return dst
+
+
+def clear_custom_icon(state_dir):
+    p = custom_icon_path(state_dir)
+    if p.is_file():
+        p.unlink()
+
+
+def _prepare_icons(state_dir, web_dir, res_dir):
+    custom = custom_icon_path(state_dir)
+    if custom.is_file():
+        src = custom
+    elif (Path(web_dir) / "icon-512.png").is_file():
+        src = Path(web_dir) / "icon-512.png"
+    else:
+        src = Path(web_dir) / "icon-192.png"
+    bg_hex = "#183D39"
+    if not src.is_file():
+        return bg_hex
+    try:
+        from PIL import Image
+        im = Image.open(src).convert("RGBA")
+        w, h = im.size
+        side = min(w, h)
+        left, top = (w - side) // 2, (h - side) // 2
+        sq = im.crop((left, top, left + side, top + side))
+
+        # Detect whether corners are transparent (like rounded-square icons) vs full-bleed square photo
+        c_alpha = sq.getpixel((0, 0))[3]
+        sample_pt = sq.getpixel((max(1, side // 8), max(1, side // 8)))
+        if sample_pt[3] > 200:
+            bg_hex = f"#{sample_pt[0]:02X}{sample_pt[1]:02X}{sample_pt[2]:02X}"
+
+        # Legacy 192x192 icon (notifications / Quick Settings tile / legacy launchers)
+        sq.resize((192, 192), Image.Resampling.LANCZOS).save(res_dir / "mipmap-xxxhdpi" / "ic_launcher.png", format="PNG")
+
+        # Adaptive icon 432x432 foreground (108dp @ xxxhdpi):
+        # Full-bleed opaque icons fill 432x432 edge-to-edge; transparent-corner icons sit at 80% centered over matching bg
+        if c_alpha < 200:
+            canvas = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+            inner = sq.resize((346, 346), Image.Resampling.LANCZOS)
+            canvas.paste(inner, (43, 43), inner)
+            canvas.save(res_dir / "mipmap-xxxhdpi" / "ic_launcher_foreground.png", format="PNG")
+        else:
+            sq.resize((432, 432), Image.Resampling.LANCZOS).save(res_dir / "mipmap-xxxhdpi" / "ic_launcher_foreground.png", format="PNG")
+    except Exception:
+        shutil.copy2(src, res_dir / "mipmap-xxxhdpi" / "ic_launcher.png")
+        shutil.copy2(src, res_dir / "mipmap-xxxhdpi" / "ic_launcher_foreground.png")
+    return bg_hex
+
+
 def status(state_dir):
     tc = find_toolchain()
     out_dir = Path(state_dir) / "app-builder"
@@ -106,6 +181,7 @@ def status(state_dir):
             meta = json.loads(meta_file.read_text("utf-8"))
         except Exception:
             meta = None
+    has_custom = custom_icon_path(state_dir).is_file()
     return {
         "ready": tc["ready"],
         "missing": tc["missing"],
@@ -113,6 +189,8 @@ def status(state_dir):
         "template_files": template_files(),
         "ios_template": str(BASE_DIR / "mobile-template" / "ios" / "HermesMeshApp.swift"),
         "apk": meta,
+        "has_custom_icon": has_custom,
+        "icon_url": f"/api/mesh18/app-builder/icon?t={int(custom_icon_path(state_dir).stat().st_mtime)}" if has_custom else "/icon-192.png",
         "download_url": "/api/mesh18/app-builder/download" if meta else "",
     }
 
@@ -147,17 +225,15 @@ def build_personal_apk(state_dir, web_dir, host_origin, start_url="", app_name="
         for d in (res_dir / "mipmap-xxxhdpi", src_dir, gen_dir, obj_dir, assets_dir, flat_dir):
             d.mkdir(parents=True, exist_ok=True)
 
+        icon_bg = _prepare_icons(state_dir, web_dir, res_dir)
+
         # Copy XML resources with placeholders replaced
         for src_res in (TEMPLATE_DIR / "res").rglob("*.xml"):
             rel = src_res.relative_to(TEMPLATE_DIR / "res")
             dst = res_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            txt = src_res.read_text("utf-8").replace("__APP_NAME__", clean_name)
+            txt = src_res.read_text("utf-8").replace("__APP_NAME__", clean_name).replace("__ICON_BG__", icon_bg)
             dst.write_text(txt, "utf-8")
-
-        icon_src = Path(web_dir) / "icon-192.png"
-        if icon_src.is_file():
-            shutil.copy2(icon_src, res_dir / "mipmap-xxxhdpi" / "ic_launcher.png")
 
         manifest = (TEMPLATE_DIR / "AndroidManifest.xml").read_text("utf-8")
         allow_cleartext = "true" if origin.lower().startswith("http://") else "false"

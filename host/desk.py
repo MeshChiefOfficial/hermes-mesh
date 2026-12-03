@@ -1081,6 +1081,44 @@ class Desk:
             },
         )
 
+    async def mesh18_app_builder_icon(self, req):
+        if req.method == "GET":
+            p = app_builder.custom_icon_path(self.state)
+            if not p.is_file():
+                p = WEB / "icon-192.png"
+            if not p.is_file():
+                raise web.HTTPNotFound()
+            return web.FileResponse(p, headers={"Cache-Control": "no-cache"})
+        if req.method == "DELETE":
+            app_builder.clear_custom_icon(self.state)
+            return web.json_response({"ok": True, "has_custom_icon": False, "icon_url": "/icon-192.png"})
+        reader = await req.multipart()
+        data = b""
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "file":
+                chunks = []
+                total = 0
+                while True:
+                    chunk = await part.read_chunk(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > 2 * 1024 * 1024:
+                        raise web.HTTPBadRequest(text="Icon must be under 2 MB.")
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+                break
+        if not data:
+            raise web.HTTPBadRequest(text="No image uploaded.")
+        try:
+            p = app_builder.save_custom_icon(self.state, data)
+        except Exception as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response({"ok": True, "has_custom_icon": True, "icon_url": f"/api/mesh18/app-builder/icon?t={int(p.stat().st_mtime)}"})
+
     async def phone_alerts(self, req):
         events = []
         for bot, run in self.active.items():
@@ -2346,6 +2384,9 @@ def make_app(desk, origin):
             web.get("/api/mesh18/app-builder", desk.mesh18_app_builder),
             web.post("/api/mesh18/app-builder/build", desk.mesh18_app_builder),
             web.get("/api/mesh18/app-builder/download", desk.mesh18_app_builder_download),
+            web.get("/api/mesh18/app-builder/icon", desk.mesh18_app_builder_icon),
+            web.post("/api/mesh18/app-builder/icon", desk.mesh18_app_builder_icon),
+            web.delete("/api/mesh18/app-builder/icon", desk.mesh18_app_builder_icon),
             web.get("/api/studio/health", desk.studio_health),
             web.post("/api/studio/settings", desk.studio_settings),
             web.post("/api/studio/snapshots", desk.studio_snapshots),
