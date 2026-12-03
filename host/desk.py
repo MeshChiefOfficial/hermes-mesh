@@ -916,7 +916,8 @@ class Desk:
             path = self.state / "custom-avatars" / fname
         if not path.is_file():
             raise web.HTTPNotFound()
-        return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+        cache_hdr = "public, max-age=86400" if path.parent.parent.name == "assets" else "no-cache"
+        return web.FileResponse(path, headers={"Cache-Control": cache_hdr})
 
     async def mesh18_overview(self, req):
         return web.json_response(mesh18.overview_payload(self))

@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.7"
+VERSION = "1.9.8"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -76,31 +76,31 @@ def init_tables(db):
 
 
 CHARACTER_POOL = [
-    "scout.jpg",
-    "coder.jpg",
-    "spark.jpg",
-    "sage.jpg",
-    "nova.jpg",
-    "pixel.jpg",
-    "builder.jpg",
-    "researcher.jpg",
-    "ops.jpg",
+    "bot-scout.svg",
+    "bot-coder.svg",
+    "bot-spark.svg",
+    "bot-sage.svg",
+    "bot-nova.svg",
+    "bot-pixel.svg",
+    "bot-builder.svg",
+    "bot-researcher.svg",
+    "bot-ops.svg",
 ]
 
 
 def default_avatar(bot_id, name="", role=""):
     hay = f"{bot_id} {name} {role}".casefold()
     if bot_id == SYSTEM_BOT_ID or "system" in hay or "cron" in hay:
-        return "ops.jpg"
+        return "bot-ops.svg"
     if "meshchief" in hay or "browser" in hay or "relay" in hay:
-        return "meshchief.jpg"
+        return "bot-meshchief.svg"
     if "research" in hay or "audit" in hay or "analyst" in hay:
-        return "researcher.jpg"
+        return "bot-researcher.svg"
     if "ops" in hay or "deploy" in hay or "server" in hay or "infra" in hay:
-        return "ops.jpg"
+        return "bot-ops.svg"
     if "design" in hay or "creative" in hay or "ui" in hay or "brand" in hay:
-        return "spark.jpg"
-    # Deterministic varied character look per bot so random bots don't all look the same
+        return "bot-spark.svg"
+    # Deterministic varied 16-bit animated character per bot
     seed = f"{bot_id}:{name}".encode("utf-8", "ignore")
     idx = int.from_bytes(hashlib.sha256(seed).digest()[:4], "big") % len(CHARACTER_POOL)
     return CHARACTER_POOL[idx]
@@ -118,25 +118,46 @@ def save_custom_avatar(state_dir, bot_id, data):
     else:
         raise ValueError("Only PNG, JPEG, or WebP images are supported.")
     safe_bot = re.sub(r"[^a-z0-9_-]", "", (bot_id or "bot").lower())[:24] or "bot"
-    fname = f"custom-{safe_bot}-{uuid.uuid4().hex[:8]}.{ext}"
     d = Path(state_dir) / "custom-avatars"
     d.mkdir(parents=True, exist_ok=True)
-    (d / fname).write_bytes(data)
-    return fname
+    # Auto-resize custom uploads to crisp 192x192 (~8 KB) so avatars load instantaneously on mobile
+    try:
+        from io import BytesIO
+        from PIL import Image
+        im = Image.open(BytesIO(data)).convert("RGBA")
+        w, h = im.size
+        side = min(w, h)
+        im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2)).resize((192, 192), Image.Resampling.LANCZOS)
+        fname = f"custom-{safe_bot}-{uuid.uuid4().hex[:8]}.webp"
+        im.save(d / fname, format="WEBP", quality=85)
+        return fname
+    except Exception:
+        fname = f"custom-{safe_bot}-{uuid.uuid4().hex[:8]}.{ext}"
+        (d / fname).write_bytes(data)
+        return fname
 
 
 def list_assets(web_dir, state_dir=None):
     base = Path(web_dir) / "assets"
-    avatars = sorted(p.name for p in (base / "avatars").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)) if (base / "avatars").is_dir() else []
+    raw_avatars = [p.name for p in (base / "avatars").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)] if (base / "avatars").is_dir() else []
+    # Show animated 16-bit bot-*.svg sprites first, then legacy static icons
+    anim_svgs = sorted(f for f in raw_avatars if f.startswith("bot-") and f.endswith(".svg"))
+    others = sorted(f for f in raw_avatars if f not in anim_svgs)
+    avatars = anim_svgs + others
     custom = []
     if state_dir is not None:
         cd = Path(state_dir) / "custom-avatars"
         if cd.is_dir():
             custom = sorted(p.name for p in cd.iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name))
     backgrounds = sorted(p.name for p in (base / "backgrounds").iterdir() if p.is_file() and SAFE_ASSET_RE.match(p.name)) if (base / "backgrounds").is_dir() else []
+    def _av_label(f):
+        stem = Path(f).stem
+        if stem.startswith("bot-"):
+            return stem[4:].replace("-", " ").title() + " (16-bit)"
+        return stem.replace("-", " ").title()
     return {
         "avatars": [
-            {"file": f, "url": f"/assets/avatars/{f}", "label": Path(f).stem.replace("-", " ").title()}
+            {"file": f, "url": f"/assets/avatars/{f}", "label": _av_label(f)}
             for f in avatars
         ] + [
             {"file": f, "url": f"/assets/avatars/{f}", "label": "Custom", "custom": True}
@@ -639,9 +660,20 @@ def overview_payload(desk):
         p["meshchief_profile"] = f"Bot: {b.get('name') or b['id']}"
         prefs_map[b["id"]] = p
     mc = _meshchief_status(getattr(desk, "home", None))
+    app_ready = False
+    has_apk = False
+    try:
+        import app_builder
+        st = app_builder.status(desk.state)
+        app_ready = bool(st.get("ready"))
+        has_apk = bool(st.get("apk"))
+    except Exception:
+        pass
     return {
         "version": VERSION,
         "plugin_version": VERSION,
+        "app_builder_ready": app_ready,
+        "has_built_apk": has_apk,
         "meshchief_installed": mc["installed"],
         "meshchief_signed_in": mc["signed_in"],
         "meshchief_download_url": mc["download_url"],

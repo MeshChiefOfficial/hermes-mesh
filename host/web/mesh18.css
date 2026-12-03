@@ -434,3 +434,35 @@ dialog.m18-dialog {
   margin: 0;
   flex-shrink: 0;
 }
+
+.m18-apk-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  margin: 0 0 8px 0;
+  border-radius: 10px;
+  background: var(--card, #ffffff);
+  border: 1px solid color-mix(in srgb, var(--accent, #695a92) 35%, var(--line, #dedde5));
+}
+.m18-apk-cta-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.m18-apk-cta-copy strong {
+  font-size: 13px;
+  color: var(--ink, #22212a);
+}
+.m18-apk-cta-copy span {
+  font-size: 11.5px;
+  color: var(--muted, #6b6a78);
+}
+.m18-apk-cta-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

@@ -121,6 +121,39 @@
       else if (act === 'menu') openWorkspaceMenu();
       else if (act === 'working' && ov.working?.[0]) jumpToBot(ov.working[0].bot_id);
     };
+
+    // Prominent Home banner for web users on hosts that can compile a Personal Phone App
+    const showApkBanner = !window.HermesNative && ov.app_builder_ready && !localStorage.getItem('m18_hide_apk_cta');
+    let apkBanner = document.getElementById('m18-apk-cta');
+    if (showApkBanner) {
+      if (!apkBanner) {
+        apkBanner = document.createElement('div');
+        apkBanner.id = 'm18-apk-cta';
+        apkBanner.className = 'm18-apk-cta';
+        bar.insertAdjacentElement('afterend', apkBanner);
+      }
+      apkBanner.innerHTML = `
+        <div class="m18-apk-cta-copy">
+          <strong>Personal Phone App</strong>
+          <span>${ov.has_built_apk ? 'Your signed Android APK is ready to install or customize' : 'Compile your own private signed Android APK right on this host (~5s)'}</span>
+        </div>
+        <div class="m18-apk-cta-actions">
+          <button type="button" class="small primary" data-apk-act="open">${ov.has_built_apk ? 'Get APK' : 'Build App'}</button>
+          <button type="button" class="small" data-apk-act="hide" aria-label="Dismiss">✕</button>
+        </div>
+      `;
+      apkBanner.onclick = e => {
+        const b = e.target.closest('[data-apk-act]');
+        if (!b) return;
+        if (b.dataset.apkAct === 'open') openAppBuilderModal();
+        else if (b.dataset.apkAct === 'hide') {
+          localStorage.setItem('m18_hide_apk_cta', '1');
+          apkBanner.remove();
+        }
+      };
+    } else if (apkBanner) {
+      apkBanner.remove();
+    }
   }
 
   function openWorkspaceMenu() {
