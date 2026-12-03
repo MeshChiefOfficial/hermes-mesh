@@ -8,15 +8,19 @@ This runbook is written for AI agents (Hermes Agent, Claude Code, Codex, OpenCla
 
 ## Step-by-Step Autonomous Procedure
 
-### 1. Check for MeshChief Desktop & Register MCP Server
+### 1. Check for MeshChief Desktop & Register MCP Server (Local PC First)
 ```bash
 MESHCHIEF_BIN=$(command -v meshchief || echo "$HOME/.local/share/meshchief/bin/meshchief")
 if [ -x "$MESHCHIEF_BIN" ]; then
   hermes mcp add meshchief --command "$MESHCHIEF_BIN" --args --mcp
 else
-  echo "ACTION_FOR_USER: Install MeshChief Desktop from https://meshchief.com/download/ and sign in with your email."
+  echo "ACTION_FOR_USER: No MeshChief browser is set up on this machine yet."
+  echo "1. Download & install MeshChief from https://meshchief.com/download/"
+  echo "2. Sign in with your email (6-digit code) for Instant Access."
+  echo "3. Open Settings -> Agents & MCP and enable External agents (and optionally 'Allow my signed-in devices & servers' if you want other signed-in computers/servers to use this browser with per-profile limits)."
 fi
 ```
+> **Browser routing order for agents:** Always use **this machine's local MeshChief browser first**. Only route to another signed-in computer's browser (e.g., the user's desktop) when the user explicitly requests it and has enabled **Allow my signed-in devices & servers** in **Settings → Agents & MCP** on that device (still subject to per-profile `Off` / `Observe` / `Act with approval` / `Act` rules). If no browser is installed or nobody is signed in, stop and give the user the 3-step setup instructions above.
 
 ### 2. Install or Update Hermes Mesh Plugin & Host
 ```bash
