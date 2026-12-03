@@ -670,6 +670,23 @@
     if (!state.assets) state.assets = await api('/api/mesh18/assets');
     const prefsRes = await api(`/api/mesh18/bots/${encodeURIComponent(botId)}/prefs`);
     const p = prefsRes.prefs;
+    const devices = Array.isArray(prefsRes.browser_devices) && prefsRes.browser_devices.length
+      ? prefsRes.browser_devices
+      : [{ id: 'host', label: 'This Hermes host' }];
+    const renderDevOpts = (cur, allowNone) => {
+      const val = String(cur || '');
+      const known = new Set(devices.map(d => String(d.id)));
+      const opts = [];
+      if (allowNone) opts.push(`<option value="" ${!val ? 'selected' : ''}>None (stay on primary device)</option>`);
+      for (const d of devices) {
+        opts.push(`<option value="${esc(d.id)}" ${val === String(d.id) ? 'selected' : ''}>${esc(d.label || d.name || d.id)}</option>`);
+      }
+      if (val && !known.has(val)) {
+        opts.push(`<option value="${esc(val)}" selected>${esc(val)} (saved)</option>`);
+      }
+      opts.push(`<option value="__custom__">Custom device name…</option>`);
+      return opts.join('');
+    };
     const dlg = getOrMakeDialog('m18-look-dialog');
     dlg.innerHTML = `
       <header class="m18-dlg-head">
@@ -712,11 +729,13 @@
             <option value="muted" ${p.notify_mode === 'muted' ? 'selected' : ''}>Muted (quiet)</option>
           </select>
         </label>
-        <label class="m18-label">Primary Browser Device (default: this Hermes host)
-          <input name="browser_primary" placeholder="host (or paired device name, e.g. omarchy)" value="${esc(p.browser_primary || 'host')}">
+        <label class="m18-label">Primary Browser Device
+          <select name="browser_primary" id="m18-dev-primary">${renderDevOpts(p.browser_primary || 'host', false)}</select>
+          <input name="browser_primary_custom" id="m18-dev-primary-custom" class="m18-hidden" placeholder="Enter device hostname">
         </label>
-        <label class="m18-label">Backup / Escalation Device (for CAPTCHA, headed mode, or personal logins)
-          <input name="browser_backup" placeholder="None (or paired desktop name, e.g. omarchy)" value="${esc(p.browser_backup || '')}">
+        <label class="m18-label">Backup / Escalation Device (CAPTCHA, headed mode, or personal logins)
+          <select name="browser_backup" id="m18-dev-backup">${renderDevOpts(p.browser_backup || '', true)}</select>
+          <input name="browser_backup_custom" id="m18-dev-backup-custom" class="m18-hidden" placeholder="Enter backup device hostname">
         </label>
         <label class="m18-label">Browser Mode
           <select name="browser_mode">
@@ -728,7 +747,7 @@
         <label class="m18-label">Workspace directory (for Git status chip)
           <input name="workspace_path" placeholder="/path/to/repo" value="${esc(p.workspace_path || '')}">
         </label>
-        <label class="m18-label"><input type="checkbox" name="safe_mode" ${p.safe_mode ? 'checked' : ''}> Safe Mode (plan-only / read-only reminder)</label>
+        <label class="m18-check"><input type="checkbox" name="safe_mode" ${p.safe_mode ? 'checked' : ''}><span>Safe Mode (plan-only / read-only reminder)</span></label>
         <button type="submit" class="primary small">Save</button>
       </form>
     `;
@@ -769,18 +788,33 @@
         dlg.querySelectorAll('[data-bg]').forEach(x => x.classList.toggle('selected', x === bg));
       }
     };
+    const wireCustom = (selId, inpId) => {
+      const sel = dlg.querySelector(selId), inp = dlg.querySelector(inpId);
+      if (!sel || !inp) return;
+      sel.onchange = () => {
+        const isC = sel.value === '__custom__';
+        inp.classList.toggle('m18-hidden', !isC);
+        if (isC) inp.focus();
+      };
+    };
+    wireCustom('#m18-dev-primary', '#m18-dev-primary-custom');
+    wireCustom('#m18-dev-backup', '#m18-dev-backup-custom');
     dlg.querySelector('#m18-prefs-form').onsubmit = async e => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const chips = String(fd.get('quick_chips') || '').split(',').map(s => s.trim()).filter(Boolean);
+      const rawPri = String(fd.get('browser_primary') || 'host');
+      const rawBak = String(fd.get('browser_backup') || '');
+      const pri = (rawPri === '__custom__' ? String(fd.get('browser_primary_custom') || 'host') : rawPri).trim() || 'host';
+      const bak = (rawBak === '__custom__' ? String(fd.get('browser_backup_custom') || '') : rawBak).trim();
       await api(`/api/mesh18/bots/${encodeURIComponent(botId)}/prefs`, 'POST', {
         avatar: chosenAv,
         background: chosenBg,
         quick_chips: chips,
         notify_mode: fd.get('notify_mode'),
         workspace_path: fd.get('workspace_path'),
-        browser_primary: String(fd.get('browser_primary') || 'host').trim() || 'host',
-        browser_backup: String(fd.get('browser_backup') || '').trim(),
+        browser_primary: pri,
+        browser_backup: bak,
         browser_mode: String(fd.get('browser_mode') || 'auto'),
         safe_mode: !!fd.get('safe_mode'),
       });

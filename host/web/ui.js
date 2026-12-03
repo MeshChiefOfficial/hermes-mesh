@@ -168,17 +168,27 @@ function goHome(){
   renderDesktopWelcome();
 }
 function allBots(){return [...state.bots,...state.studioBots];}
+let homeExtGen=0,chatExtGen=0;
 async function mountHomeExtensions(){
+  const gen=++homeExtGen;
   const box=$("#ext-home-cards");if(!box)return;
   box.replaceChildren();
   if(state.extensions.safe_mode)return;
   const activeIds=new Set((state.extensions.installed||[]).filter(e=>e.active).map(e=>e.id));
   for(const [id,fn] of extRegistry.homeCards){
+    if(gen!==homeExtGen)return;
     if(!activeIds.has(id))continue;
-    try{await fn(box);}catch(err){console.warn("Extension home_card error:",id,err);}
+    box.querySelectorAll(`[data-ext-slot="${CSS.escape(id)}"]`).forEach(n=>n.remove());
+    const slot=document.createElement("div");
+    slot.style.display="contents";
+    slot.dataset.extSlot=id;
+    box.append(slot);
+    try{await fn(slot);}catch(err){console.warn("Extension home_card error:",id,err);}
+    if(gen!==homeExtGen){slot.remove();return;}
   }
 }
 async function mountChatExtensions(){
+  const gen=++chatExtGen;
   const box=$("#ext-chat-tools");if(!box)return;
   box.replaceChildren();
   if(state.bot?.id==="system"||state.bot?.id==="plugins"){
@@ -193,8 +203,15 @@ async function mountChatExtensions(){
   if(state.extensions.safe_mode)return;
   const activeIds=new Set((state.extensions.installed||[]).filter(e=>e.active).map(e=>e.id));
   for(const [id,fn] of extRegistry.chatTools){
+    if(gen!==chatExtGen)return;
     if(!activeIds.has(id))continue;
-    try{await fn(box);}catch(err){console.warn("Extension chat_tool error:",id,err);}
+    box.querySelectorAll(`[data-ext-slot="${CSS.escape(id)}"]`).forEach(n=>n.remove());
+    const slot=document.createElement("div");
+    slot.style.display="contents";
+    slot.dataset.extSlot=id;
+    box.append(slot);
+    try{await fn(slot);}catch(err){console.warn("Extension chat_tool error:",id,err);}
+    if(gen!==chatExtGen){slot.remove();return;}
   }
 }
 function syncExtensions(extData){

@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.3"
+VERSION = "1.9.4"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -462,28 +462,43 @@ def export_thread_markdown(db, bot_id):
     return "\n".join(lines)
 
 
-def _meshchief_status():
+def _meshchief_status(hermes_home=None):
     candidates = [
         Path.home() / ".local" / "share" / "meshchief" / "bin" / "meshchief",
         Path.home() / "Applications" / "MeshChief.AppImage",
         Path("/usr/bin/meshchief"),
     ]
+    if Path("/home").is_dir():
+        for u in Path("/home").iterdir():
+            if u.is_dir():
+                candidates.append(u / "Applications" / "MeshChief.AppImage")
+                candidates.append(u / ".local" / "share" / "meshchief" / "bin" / "meshchief")
     has_bin = bool(shutil.which("meshchief")) or any(p.is_file() and os.access(p, os.X_OK) for p in candidates)
     mcp_configured = False
-    cfg_yaml = Path.home() / ".hermes" / "config.yaml"
-    if cfg_yaml.is_file():
-        try:
-            txt = cfg_yaml.read_text("utf-8", errors="ignore")
-            if re.search(r"(?m)^\s*meshchief\s*:", txt):
-                mcp_configured = True
-        except Exception:
-            pass
+    cfg_paths = [Path.home() / ".hermes" / "config.yaml"]
+    if hermes_home:
+        cfg_paths.insert(0, Path(hermes_home) / "config.yaml")
+    for cfg_yaml in cfg_paths:
+        if cfg_yaml.is_file():
+            try:
+                txt = cfg_yaml.read_text("utf-8", errors="ignore")
+                if re.search(r"(?m)^\s*meshchief\s*:", txt):
+                    mcp_configured = True
+                    break
+            except Exception:
+                pass
     installed = has_bin or mcp_configured
     signed_in = False
-    for cp in [
+    acct_candidates = [
         Path.home() / ".config" / "orbit-agent-browser" / "account-link.json",
-        *[u / ".config" / "orbit-agent-browser" / "account-link.json" for u in (Path("/home").iterdir() if Path("/home").is_dir() else []) if u.is_dir()],
-    ]:
+        Path.home() / ".config-meshchief" / "orbit-agent-browser" / "account-link.json",
+    ]
+    if Path("/home").is_dir():
+        for u in Path("/home").iterdir():
+            if u.is_dir():
+                acct_candidates.append(u / ".config" / "orbit-agent-browser" / "account-link.json")
+                acct_candidates.append(u / ".config-meshchief" / "orbit-agent-browser" / "account-link.json")
+    for cp in acct_candidates:
         if cp.is_file():
             try:
                 data = json.loads(cp.read_text("utf-8"))
@@ -507,6 +522,107 @@ def _meshchief_status():
     }
 
 
+async def discover_browser_devices(desk=None):
+    import socket
+    hostname = socket.gethostname()
+    devices = [{
+        "id": "host",
+        "name": hostname,
+        "label": f"This Hermes host ({hostname})",
+        "source": "host",
+        "online": True,
+    }]
+    seen = {"host", hostname.lower()}
+
+    def _add(dev_id, name, source, online=True, detail=""):
+        key = str(dev_id or name or "").strip()
+        if not key:
+            return
+        lk = key.lower()
+        if lk in seen:
+            return
+        seen.add(lk)
+        if name:
+            seen.add(str(name).strip().lower())
+        status = "online" if online else "offline"
+        parts = [p for p in (detail, source, status) if p]
+        devices.append({
+            "id": key,
+            "name": name or key,
+            "label": f"{name or key} ({' · '.join(parts)})",
+            "source": source,
+            "online": bool(online),
+        })
+
+    # 1. Live MeshChief account devices via MCP (if connected)
+    try:
+        srv = getattr(getattr(desk, "research", None), "server", None) if desk else None
+        if srv and getattr(srv, "url", None):
+            raw = await asyncio.wait_for(srv.tool("browser_devices", {}), timeout=2.5)
+            if isinstance(raw, tuple) and raw:
+                raw = raw[0]
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+            items = parsed.get("devices") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+            for d in items or []:
+                if not isinstance(d, dict):
+                    continue
+                plat = str(d.get("platform") or d.get("kind") or "").lower()
+                if plat in ("phone", "android", "ios"):
+                    continue
+                nm = d.get("name") or d.get("hostname") or d.get("device") or d.get("id") or ""
+                is_ready = bool(d.get("online") or d.get("relayReady") or d.get("reachableDirect"))
+                _add(nm, nm, "MeshChief", online=is_ready)
+    except Exception:
+        pass
+
+    # 2. Local MeshChief mesh-peers.json files
+    peer_files = [
+        Path.home() / ".config" / "orbit-agent-browser" / "mesh-peers.json",
+        Path.home() / ".config-meshchief" / "orbit-agent-browser" / "mesh-peers.json",
+    ]
+    if Path("/home").is_dir():
+        for u in Path("/home").iterdir():
+            if u.is_dir():
+                peer_files.append(u / ".config" / "orbit-agent-browser" / "mesh-peers.json")
+                peer_files.append(u / ".config-meshchief" / "orbit-agent-browser" / "mesh-peers.json")
+    for pf in peer_files:
+        if not pf.is_file():
+            continue
+        try:
+            pdata = json.loads(pf.read_text("utf-8"))
+            for p in (pdata.get("peers") or []):
+                if isinstance(p, dict) and p.get("name"):
+                    _add(p["name"], p["name"], "MeshChief peer", online=True)
+        except Exception:
+            pass
+
+    # 3. Tailscale desktop/server peers (if tailscale CLI is present)
+    ts_bin = shutil.which("tailscale")
+    if ts_bin:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ts_bin, "status", "--json",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=1.5)
+            if proc.returncode == 0 and out:
+                ts = json.loads(out.decode("utf-8", errors="ignore"))
+                peers = list((ts.get("Peer") or {}).values())
+                peers.sort(key=lambda x: (not bool(x.get("Online")), str(x.get("HostName") or "").lower()))
+                for p in peers:
+                    os_name = str(p.get("OS") or "").lower()
+                    if os_name not in ("linux", "windows", "macos"):
+                        continue
+                    hn = str(p.get("HostName") or "").strip()
+                    if not hn:
+                        continue
+                    _add(hn, hn, "Tailscale", online=bool(p.get("Online")), detail=os_name.capitalize())
+        except Exception:
+            pass
+
+    return devices
+
+
 def overview_payload(desk):
     init_tables(desk.db)
     bots = [dict(r) for r in desk.db.execute("SELECT id, name, role, model, color, starred, edit_mode FROM bots WHERE COALESCE(kind,'project')='project'")]
@@ -522,7 +638,7 @@ def overview_payload(desk):
         p = get_bot_prefs(desk.db, b["id"], b.get("name", ""), b.get("role", ""))
         p["meshchief_profile"] = f"Bot: {b.get('name') or b['id']}"
         prefs_map[b["id"]] = p
-    mc = _meshchief_status()
+    mc = _meshchief_status(getattr(desk, "home", None))
     return {
         "version": VERSION,
         "plugin_version": VERSION,

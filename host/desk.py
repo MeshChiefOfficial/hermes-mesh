@@ -1007,7 +1007,8 @@ class Desk:
             return web.json_response({"ok": True, "prefs": prefs})
         row = self.db.execute("SELECT name, role FROM bots WHERE id=?", (bot_id,)).fetchone()
         prefs = mesh18.get_bot_prefs(self.db, bot_id, row["name"] if row else "", row["role"] if row else "")
-        return web.json_response({"ok": True, "prefs": prefs, "pins": mesh18.list_pins(self.db, bot_id)})
+        devices = await mesh18.discover_browser_devices(self)
+        return web.json_response({"ok": True, "prefs": prefs, "pins": mesh18.list_pins(self.db, bot_id), "browser_devices": devices})
 
     async def mesh18_bot_pin(self, req):
         bot_id = req.match_info["bot"]

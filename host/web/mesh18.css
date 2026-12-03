@@ -335,3 +335,20 @@ dialog.m18-dialog {
 .m18-bg-thumb-midnight-aurora { background-image: url('/assets/backgrounds/bg-midnight-aurora.jpg'); }
 .m18-bg-thumb-carbon-topo { background-image: url('/assets/backgrounds/bg-carbon-topo.svg'); }
 .m18-bg-thumb-daylight-silk { background-image: url('/assets/backgrounds/bg-daylight-silk.svg'); }
+
+.m18-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+}
+.m18-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+}
