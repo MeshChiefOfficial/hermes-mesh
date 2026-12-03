@@ -8,13 +8,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 import uuid
 
 import routines
 
-VERSION = "1.8.0"
+VERSION = "1.8.2"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -427,6 +428,19 @@ def export_thread_markdown(db, bot_id):
     return "\n".join(lines)
 
 
+def _meshchief_installed():
+    if shutil.which("meshchief"):
+        return True
+    for p in (
+        Path.home() / ".local" / "share" / "meshchief" / "bin" / "meshchief",
+        Path.home() / "Applications" / "MeshChief.AppImage",
+        Path("/usr/bin/meshchief"),
+    ):
+        if p.exists():
+            return True
+    return False
+
+
 def overview_payload(desk):
     init_tables(desk.db)
     bots = [dict(r) for r in desk.db.execute("SELECT id, name, role, model, color, starred, edit_mode FROM bots WHERE COALESCE(kind,'project')='project'")]
@@ -441,6 +455,8 @@ def overview_payload(desk):
     return {
         "version": VERSION,
         "plugin_version": VERSION,
+        "meshchief_installed": _meshchief_installed(),
+        "meshchief_download_url": "https://meshchief.com/download/",
         "working": working,
         "pending_approvals": int(pending_perms) + int(pending_decisions),
         "cron_total": crons["total"],

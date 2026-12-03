@@ -76,7 +76,8 @@
       <button type="button" class="m18-pill accent" data-act="timeline">Crons · ${crons}${sysCount ? ` (${sysCount} sys)` : ''}</button>
       ${failed ? `<button type="button" class="m18-pill danger" data-act="failed">Failed · ${failed}</button>` : ''}
       <button type="button" class="m18-pill" data-act="palette" title="Command palette (Ctrl+K)">⌘K</button>
-      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.8.0')}</button>
+      ${ov.meshchief_installed === false ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Install & connect MeshChief browser">Get MeshChief</button>` : ''}
+      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.8.2')}</button>
     `;
     bar.onclick = e => {
       const btn = e.target.closest('[data-act]');
@@ -85,9 +86,33 @@
       if (act === 'approvals') document.querySelector('#rail-tabs [data-tab="decisions"]')?.click();
       else if (act === 'timeline' || act === 'failed') openCronModal('');
       else if (act === 'palette') openCommandPalette();
+      else if (act === 'get-mc') openMeshChiefSetupModal();
       else if (act === 'updates') openUpdatesModal();
       else if (act === 'working' && ov.working?.[0]) jumpToBot(ov.working[0].bot_id);
     };
+  }
+
+  function openMeshChiefSetupModal() {
+    const dlg = getOrMakeDialog('m18-mc-setup-dialog');
+    const url = state.overview?.meshchief_download_url || 'https://meshchief.com/download/';
+    dlg.innerHTML = `
+      <header class="m18-dlg-head">
+        <h2>Install &amp; Connect MeshChief Browser</h2>
+        <button type="button" class="small dismiss">Close</button>
+      </header>
+      <p class="m18-cron-meta">MeshChief works locally with <b>no account required</b>. Sign in with your email only when you want to connect your phone or another computer.</p>
+      <ol class="m18-cron-meta">
+        <li><b>Download MeshChief Desktop:</b> <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></li>
+        <li><b>Connect to Hermes Agent (local PC first):</b><br><code>hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args --mcp</code></li>
+        <li><b>Pair phone or another desktop (optional):</b> Sign in with your email (6-digit code) in MeshChief <b>Settings → MeshChief account</b>, and turn on <b>Allow my signed-in devices &amp; servers</b> in <b>Settings → Agents &amp; MCP</b> on any computer you want your bots to access (per-profile approval rules still apply).</li>
+      </ol>
+      <div class="m18-cron-actions">
+        <a class="m18-upload-btn" href="${esc(url)}" target="_blank" rel="noopener">Download MeshChief</a>
+        <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Full setup guide</a>
+      </div>
+    `;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    dlg.showModal();
   }
 
   function jumpToBot(botId) {
