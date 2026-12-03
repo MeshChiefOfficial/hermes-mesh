@@ -15,6 +15,12 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <queries>
+        <package android:name="com.meshchief.android" />
+        <package android:name="dev.orbit.companion" />
+        <package android:name="dev.orbit.companion.uxpreview" />
+    </queries>
+
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"

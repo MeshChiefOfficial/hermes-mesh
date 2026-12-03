@@ -49,7 +49,30 @@
     return state.currentBot || '';
   }
 
-  // ---- 1. Slim Live Status Bar (working bots, approvals, crons, failed, Ctrl+K, updates) ----
+  // Native Android app class (prevents double safe-area top padding) + Back-swipe handler
+  if (window.HermesNative) document.documentElement.classList.add('m18-native-app');
+
+  window.__hermesHandleBack = () => {
+    const openDlgs = Array.from(document.querySelectorAll('dialog[open]'));
+    if (openDlgs.length) {
+      openDlgs[openDlgs.length - 1].close();
+      return 'handled';
+    }
+    const chat = document.getElementById('chat');
+    if (chat && !chat.hidden) {
+      const backBtn = document.getElementById('back');
+      if (backBtn) backBtn.click();
+      return 'handled';
+    }
+    const activeTab = document.querySelector('#rail-tabs [data-tab].active, #rail-tabs [aria-selected="true"]');
+    if (activeTab && activeTab.dataset.tab && activeTab.dataset.tab !== 'bots') {
+      document.querySelector('#rail-tabs [data-tab="bots"]')?.click();
+      return 'handled';
+    }
+    return 'home';
+  };
+
+  // ---- 1. Clean Single-Row Status Toolbar + Workspace Menu ----
   function renderStatusBar() {
     const ov = state.overview;
     if (!ov) return;
@@ -66,25 +89,26 @@
     const approvals = ov.pending_approvals || 0;
     const failed = ov.cron_failed_count || 0;
     const crons = ov.cron_total || 0;
-    const sysCount = ov.cron_system_count || 0;
+    const mcLabel = ov.meshchief_installed === false
+      ? 'Install MeshChief'
+      : ov.meshchief_signed_in === false
+        ? 'Sign in'
+        : 'MeshChief';
+    const mcOk = ov.meshchief_installed !== false && ov.meshchief_signed_in !== false;
     bar.innerHTML = `
-      <button type="button" class="m18-pill ${workingCount ? 'active' : ''}" data-act="working">
-        <span class="m18-dot ${workingCount ? 'pulse' : ''}"></span>
-        ${workingCount ? `${workingCount} working` : 'All idle'}
-      </button>
-      ${approvals ? `<button type="button" class="m18-pill danger" data-act="approvals">Approvals · ${approvals}</button>` : ''}
-      <button type="button" class="m18-pill accent" data-act="timeline">Crons · ${crons}${sysCount ? ` (${sysCount} sys)` : ''}</button>
-      ${failed ? `<button type="button" class="m18-pill danger" data-act="failed">Failed · ${failed}</button>` : ''}
-      <button type="button" class="m18-pill" data-act="palette" title="Command palette (Ctrl+K)">⌘K</button>
-      ${window.HermesNative
-        ? `<button type="button" class="m18-pill accent" data-act="phone-settings" title="Notification mode &amp; biometric lock">Phone Settings</button>`
-        : `<button type="button" class="m18-pill accent" data-act="build-app" title="Compile your own signed Android app on this host">Build Phone App</button>`}
-      ${ov.meshchief_installed === false
-        ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Install MeshChief on server">Install MeshChief</button>`
-        : ov.meshchief_signed_in === false
-          ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Sign in to MeshChief to link phone &amp; computers">Sign in to MeshChief</button>`
-          : `<button type="button" class="m18-pill active" data-act="get-mc" title="MeshChief installed &amp; signed in">MeshChief ✓</button>`}
-      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.9.0')}</button>
+      <div class="m18-bar-left">
+        <button type="button" class="m18-bar-btn ${workingCount ? 'is-active' : ''}" data-act="working">
+          <span class="m18-dot ${workingCount ? 'pulse' : ''}"></span>
+          <span>${workingCount ? `${workingCount} working` : 'Idle'}</span>
+        </button>
+        ${approvals ? `<button type="button" class="m18-bar-btn is-danger" data-act="approvals">${approvals} pending</button>` : ''}
+        ${failed ? `<button type="button" class="m18-bar-btn is-danger" data-act="failed">${failed} failed</button>` : ''}
+      </div>
+      <div class="m18-bar-right">
+        <button type="button" class="m18-bar-btn" data-act="timeline">Crons · ${crons}</button>
+        <button type="button" class="m18-bar-btn ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc">${mcLabel}${mcOk ? ' ✓' : ''}</button>
+        <button type="button" class="m18-bar-btn" data-act="menu" title="Tools &amp; settings">⚙</button>
+      </div>
     `;
     bar.onclick = e => {
       const btn = e.target.closest('[data-act]');
@@ -93,13 +117,45 @@
       if (act === 'approvals') document.querySelector('#rail-tabs [data-tab="decisions"]')?.click();
       else if (act === 'timeline') openCronModal('');
       else if (act === 'failed') openCronModal('', { failedOnly: true });
-      else if (act === 'palette') openCommandPalette();
-      else if (act === 'phone-settings' && window.HermesNative) window.HermesNative.openSettings();
-      else if (act === 'build-app') openAppBuilderModal();
       else if (act === 'get-mc') openMeshChiefSetupModal();
-      else if (act === 'updates') openUpdatesModal();
+      else if (act === 'menu') openWorkspaceMenu();
       else if (act === 'working' && ov.working?.[0]) jumpToBot(ov.working[0].bot_id);
     };
+  }
+
+  function openWorkspaceMenu() {
+    const ov = state.overview || {};
+    const dlg = getOrMakeDialog('m18-menu-dialog');
+    dlg.innerHTML = `
+      <header class="m18-dlg-head">
+        <h2>Workspace &amp; App</h2>
+        <button type="button" class="small dismiss">Close</button>
+      </header>
+      <div class="m18-menu-list">
+        ${window.HermesNative
+          ? `<button type="button" class="m18-menu-item" data-m="phone-settings"><span>Phone App Settings</span><small>Notifications &amp; biometric lock</small></button>`
+          : `<button type="button" class="m18-menu-item" data-m="build-app"><span>Build Phone App</span><small>Compile signed Android APK on host</small></button>`}
+        <button type="button" class="m18-menu-item" data-m="build-app-always"><span>Rebuild / Customize Phone APK</span><small>App name, custom icon &amp; pairing</small></button>
+        <button type="button" class="m18-menu-item" data-m="get-mc"><span>MeshChief Browser</span><small>${ov.meshchief_signed_in ? 'Installed &amp; signed in' : 'Install or sign in'}</small></button>
+        <button type="button" class="m18-menu-item" data-m="timeline"><span>All Schedules &amp; Crons</span><small>${ov.cron_total || 0} total${ov.cron_system_count ? ` · ${ov.cron_system_count} system` : ''}</small></button>
+        <button type="button" class="m18-menu-item" data-m="palette"><span>Command Palette</span><small>Jump to bot or action (⌘K)</small></button>
+        <button type="button" class="m18-menu-item" data-m="updates"><span>Hermes Mesh Version</span><small>v${esc(ov.version || '1.9.7')}</small></button>
+      </div>
+    `;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    dlg.onclick = e => {
+      const item = e.target.closest('[data-m]');
+      if (!item) return;
+      const m = item.dataset.m;
+      dlg.close();
+      if (m === 'phone-settings' && window.HermesNative) window.HermesNative.openSettings();
+      else if (m === 'build-app' || m === 'build-app-always') openAppBuilderModal();
+      else if (m === 'get-mc') openMeshChiefSetupModal();
+      else if (m === 'timeline') openCronModal('');
+      else if (m === 'palette') openCommandPalette();
+      else if (m === 'updates') openUpdatesModal();
+    };
+    dlg.showModal();
   }
 
   async function openAppBuilderModal() {

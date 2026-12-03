@@ -18,9 +18,11 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Message;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -97,6 +99,12 @@ public class MainActivity extends Activity {
             bootPage(getIntent());
         }
         applyNotificationMode(prefs().getString(KEY_NOTIFY_MODE, "battery"));
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                this::handleBackAction
+            );
+        }
     }
 
     private SharedPreferences prefs() {
@@ -131,6 +139,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
+        s.setSupportMultipleWindows(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
@@ -152,12 +161,7 @@ public class MainActivity extends Activity {
                 if (!hostOrigin.isEmpty() && href.startsWith(hostOrigin)) {
                     return false;
                 }
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                    return true;
-                } catch (Exception ignored) {
-                    return false;
-                }
+                return openInMeshChiefOrBrowser(uri);
             }
 
             @Override
@@ -167,6 +171,33 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                WebView.HitTestResult hit = view.getHitTestResult();
+                String extra = hit != null ? hit.getExtra() : null;
+                if (extra != null && (extra.startsWith("http://") || extra.startsWith("https://"))) {
+                    openInMeshChiefOrBrowser(Uri.parse(extra));
+                    return false;
+                }
+                WebView tmp = new WebView(MainActivity.this);
+                tmp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        Uri u = req.getUrl();
+                        if (!hostOrigin.isEmpty() && u.toString().startsWith(hostOrigin)) {
+                            web.loadUrl(u.toString());
+                        } else {
+                            openInMeshChiefOrBrowser(u);
+                        }
+                        v.destroy();
+                        return true;
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
+            }
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 runOnUiThread(() -> request.grant(request.getResources()));
@@ -302,10 +333,65 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
     }
 
+    private boolean openInMeshChiefOrBrowser(Uri uri) {
+        if (uri == null) return false;
+        String[] meshChiefPkgs = new String[]{
+            "com.meshchief.android",
+            "dev.orbit.companion",
+            "dev.orbit.companion.uxpreview"
+        };
+        PackageManager pm = getPackageManager();
+        for (String pkg : meshChiefPkgs) {
+            try {
+                Intent mc = new Intent(Intent.ACTION_VIEW, uri);
+                mc.setPackage(pkg);
+                if (mc.resolveActivity(pm) != null) {
+                    startActivity(mc);
+                    return true;
+                }
+            } catch (Exception ignored) {}
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void handleBackAction() {
+        if (web == null) {
+            confirmExitApp();
+            return;
+        }
+        web.evaluateJavascript(
+            "(function(){ try { return typeof window.__hermesHandleBack === 'function' ? window.__hermesHandleBack() : 'home'; } catch(e){ return 'home'; } })()",
+            val -> {
+                if (val != null && val.contains("handled")) {
+                    return;
+                }
+                if (web.canGoBack()) {
+                    web.goBack();
+                } else {
+                    confirmExitApp();
+                }
+            }
+        );
+    }
+
+    private void confirmExitApp() {
+        new AlertDialog.Builder(this)
+            .setTitle("Close " + getString(R.string.app_name) + "?")
+            .setMessage("Are you sure you want to close the app?")
+            .setNegativeButton("Stay", null)
+            .setPositiveButton("Close", (d, w) -> finish())
+            .show();
+    }
+
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+        handleBackAction();
     }
 
     final class NativeBridge {
