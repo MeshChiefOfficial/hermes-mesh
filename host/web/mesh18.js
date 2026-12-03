@@ -116,7 +116,7 @@
         <label class="m18-label">App Name
           <input name="app_name" maxlength="28" value="${esc(apk?.app_name || 'Hermes Mesh')}" placeholder="Hermes Mesh">
         </label>
-        <label class="m18-label"><input type="checkbox" name="include_pair" checked> Bake in a one-time pairing link so the app opens signed in</label>
+        <label class="m18-check"><input type="checkbox" name="include_pair" checked><span>Bake in a one-time pairing link so the app opens signed in</span></label>
         <div class="m18-cron-actions">
           <button type="submit" class="small primary" id="m18-build-btn" ${st.ready ? '' : 'disabled'}>${apk ? 'Rebuild Signed APK' : 'Build &amp; Sign APK (~5s)'}</button>
           <button type="button" class="small" id="m18-audit-tpl-btn">Audit template with System Bot</button>

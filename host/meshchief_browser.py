@@ -220,10 +220,12 @@ class MeshChief:
                 raise BrowserError(
                     "Another tab is visible on the host. Choose Show on host for a live image."
                 )
-            if "no painted frame" in msg.lower() or "code:control_refused" in msg.lower():
+            if "no painted frame" in msg.lower():
                 raise BrowserError(
                     "Live image paused on the host browser. Open Agent tab to read the page or tap Show on host."
                 )
+            if "code:control_refused" in msg.lower():
+                raise BrowserError("MeshChief refused browser control: " + msg[:280])
             raise BrowserError("MeshChief: " + msg[:320])
         try:
             data = json.loads(msg)

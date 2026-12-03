@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.4"
+VERSION = "1.9.5"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 

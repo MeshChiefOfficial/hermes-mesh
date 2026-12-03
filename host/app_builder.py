@@ -160,10 +160,12 @@ def build_personal_apk(state_dir, web_dir, host_origin, start_url="", app_name="
             shutil.copy2(icon_src, res_dir / "mipmap-xxxhdpi" / "ic_launcher.png")
 
         manifest = (TEMPLATE_DIR / "AndroidManifest.xml").read_text("utf-8")
+        allow_cleartext = "true" if origin.lower().startswith("http://") else "false"
         manifest = (
             manifest.replace("__PACKAGE_NAME__", pkg)
             .replace("__VERSION_CODE__", vcode)
             .replace("__VERSION_NAME__", str(version_name))
+            .replace("__ALLOW_CLEARTEXT__", allow_cleartext)
         )
         manifest_path = work / "AndroidManifest.xml"
         manifest_path.write_text(manifest, "utf-8")

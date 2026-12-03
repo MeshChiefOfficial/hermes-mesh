@@ -1032,11 +1032,25 @@ class Desk:
             body = await request_data(req)
             app_name = str(body.get("app_name") or "Hermes Mesh").strip()[:28] or "Hermes Mesh"
             include_pair = bool(body.get("include_pair", True))
-            origin = f"{req.scheme}://{req.host}".rstrip("/")
-            if origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost"):
-                ts_origin = self.public_origin() if hasattr(self, "public_origin") else ""
-                if ts_origin:
-                    origin = ts_origin.rstrip("/")
+            # Resolve the real external origin (reverse proxies like Tailscale Serve terminate TLS)
+            hdr_origin = (req.headers.get("Origin") or "").strip().rstrip("/")
+            cfg_origin = ""
+            try:
+                cfg_p = self.state / "config.json"
+                if cfg_p.is_file():
+                    cfg_origin = str(json.loads(cfg_p.read_text("utf-8")).get("origin") or "").strip().rstrip("/")
+            except Exception:
+                pass
+            fwd_proto = (req.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            scheme = fwd_proto if fwd_proto in ("http", "https") else req.scheme
+            if scheme == "http" and (".ts.net" in req.host or (cfg_origin.startswith("https://") and req.host in cfg_origin)):
+                scheme = "https"
+            if hdr_origin.startswith(("https://", "http://")) and not hdr_origin.startswith(("http://127.0.0.1", "http://localhost")):
+                origin = hdr_origin
+            elif cfg_origin.startswith(("https://", "http://")):
+                origin = cfg_origin
+            else:
+                origin = f"{scheme}://{req.host}".rstrip("/")
             start_url = f"{origin}/hermes-mesh/app"
             if include_pair:
                 try:
