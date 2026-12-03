@@ -76,12 +76,15 @@
       <button type="button" class="m18-pill accent" data-act="timeline">Crons · ${crons}${sysCount ? ` (${sysCount} sys)` : ''}</button>
       ${failed ? `<button type="button" class="m18-pill danger" data-act="failed">Failed · ${failed}</button>` : ''}
       <button type="button" class="m18-pill" data-act="palette" title="Command palette (Ctrl+K)">⌘K</button>
+      ${window.HermesNative
+        ? `<button type="button" class="m18-pill accent" data-act="phone-settings" title="Notification mode &amp; biometric lock">Phone Settings</button>`
+        : `<button type="button" class="m18-pill accent" data-act="build-app" title="Compile your own signed Android app on this host">Build Phone App</button>`}
       ${ov.meshchief_installed === false
         ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Install MeshChief on server">Install MeshChief</button>`
         : ov.meshchief_signed_in === false
           ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Sign in to MeshChief to link phone &amp; computers">Sign in to MeshChief</button>`
           : `<button type="button" class="m18-pill active" data-act="get-mc" title="MeshChief installed &amp; signed in">MeshChief ✓</button>`}
-      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.8.3')}</button>
+      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.9.0')}</button>
     `;
     bar.onclick = e => {
       const btn = e.target.closest('[data-act]');
@@ -91,10 +94,73 @@
       else if (act === 'timeline') openCronModal('');
       else if (act === 'failed') openCronModal('', { failedOnly: true });
       else if (act === 'palette') openCommandPalette();
+      else if (act === 'phone-settings' && window.HermesNative) window.HermesNative.openSettings();
+      else if (act === 'build-app') openAppBuilderModal();
       else if (act === 'get-mc') openMeshChiefSetupModal();
       else if (act === 'updates') openUpdatesModal();
       else if (act === 'working' && ov.working?.[0]) jumpToBot(ov.working[0].bot_id);
     };
+  }
+
+  async function openAppBuilderModal() {
+    const dlg = getOrMakeDialog('m18-app-builder-dialog');
+    const st = await api('/api/mesh18/app-builder').catch(() => ({ ready: false, missing: ['unavailable'], template_files: [] }));
+    const apk = st.apk;
+    dlg.innerHTML = `
+      <header class="m18-dlg-head">
+        <h2>Compile Your Personal Phone App</h2>
+        <button type="button" class="small dismiss">Close</button>
+      </header>
+      <p class="m18-cron-meta">Compiles a clean, zero-dependency <b>Android APK</b> directly from open-source template code on your own server — signed with your host&#x27;s local key, pre-configured with your server URL, and including <b>always-on/battery-saver notification toggles, Home-Screen Widget, Quick Settings Tile, Share Sheet, Biometric Lock &amp; Offline Queue</b>.</p>
+      <form id="m18-build-app-form" class="m18-form">
+        <label class="m18-label">App Name
+          <input name="app_name" maxlength="28" value="${esc(apk?.app_name || 'Hermes Mesh')}" placeholder="Hermes Mesh">
+        </label>
+        <label class="m18-label"><input type="checkbox" name="include_pair" checked> Bake in a one-time pairing link so the app opens signed in</label>
+        <div class="m18-cron-actions">
+          <button type="submit" class="small primary" id="m18-build-btn" ${st.ready ? '' : 'disabled'}>${apk ? 'Rebuild Signed APK' : 'Build &amp; Sign APK (~5s)'}</button>
+          <button type="button" class="small" id="m18-audit-tpl-btn">Audit template with System Bot</button>
+          ${apk ? `<a class="m18-upload-btn" href="/api/mesh18/app-builder/download" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>` : ''}
+        </div>
+      </form>
+      <p id="m18-build-status" class="m18-cron-meta">${!st.ready
+        ? `Android build tools missing on this host (${esc((st.missing || []).join(', '))}). Ask System Bot to install OpenJDK + Android SDK build-tools, or use the PWA ("Add to Home Screen").`
+        : apk
+          ? `Last built v${esc(apk.version)} in ${(apk.build_ms / 1000).toFixed(1)}s · SHA-256: <code>${esc((apk.sha256 || '').slice(0, 16))}…</code>`
+          : `Toolchain ready · ${(st.template_files || []).length} auditable source files (zero third-party JARs).`}</p>
+      <p class="m18-cron-meta"><b>iPhone:</b> Use Safari → Share → <b>Add to Home Screen</b> for instant PWA access (or open <code>mobile-template/ios/HermesMeshApp.swift</code> in Xcode on a Mac).</p>
+    `;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const auditBtn = dlg.querySelector('#m18-audit-tpl-btn');
+    if (auditBtn) {
+      auditBtn.onclick = () => {
+        dlg.close();
+        jumpToBot('system');
+        setTimeout(() => sendQuickPrompt(`Please audit every source file in ${st.template_dir || 'mobile-template/android'} for safety: list all Android permissions, network endpoints, third-party dependencies, and tell me if it is safe to compile and install on my phone.`), 450);
+      };
+    }
+    const form = dlg.querySelector('#m18-build-app-form');
+    if (form) {
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const btn = dlg.querySelector('#m18-build-btn');
+        const out = dlg.querySelector('#m18-build-status');
+        const fd = new FormData(form);
+        if (btn) { btn.disabled = true; btn.textContent = 'Compiling & signing…'; }
+        if (out) out.textContent = 'Compiling Java sources, dexing, aligning & signing with your local keystore…';
+        try {
+          await api('/api/mesh18/app-builder/build', 'POST', {
+            app_name: String(fd.get('app_name') || 'Hermes Mesh').trim(),
+            include_pair: !!fd.get('include_pair'),
+          });
+          openAppBuilderModal();
+        } catch (err) {
+          if (btn) { btn.disabled = false; btn.textContent = 'Build & Sign APK (~5s)'; }
+          if (out) out.textContent = `Build failed: ${err.message}`;
+        }
+      };
+    }
+    dlg.showModal();
   }
 
   function openMeshChiefSetupModal() {

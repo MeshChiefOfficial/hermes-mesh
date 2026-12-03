@@ -1,0 +1,311 @@
+package __PACKAGE_NAME__;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
+public class MainActivity extends Activity {
+    public static final String PREFS = "hermes_mesh_app";
+    public static final String KEY_NOTIFY_MODE = "notify_mode"; // instant | battery | manual
+    public static final String KEY_BIOMETRIC = "biometric_lock";
+    public static final String KEY_QUEUE = "offline_queue";
+    public static final String KEY_HOST = "host_origin";
+    private static final int FILE_CHOOSER_REQ = 1001;
+
+    private WebView web;
+    private ValueCallback<Uri[]> filePathCallback;
+    private String hostOrigin = "";
+    private String startUrl = "";
+    private boolean unlocked = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        loadConfig();
+        requestNeededPermissions();
+
+        web = new WebView(this);
+        setContentView(web);
+        setupWebView();
+
+        if (prefs().getBoolean(KEY_BIOMETRIC, false) && !unlocked) {
+            promptBiometric();
+        } else {
+            unlocked = true;
+            bootPage(getIntent());
+        }
+        applyNotificationMode(prefs().getString(KEY_NOTIFY_MODE, "battery"));
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private void loadConfig() {
+        try (InputStream is = getAssets().open("mesh_config.json")) {
+            byte[] buf = is.readAllBytes();
+            JSONObject cfg = new JSONObject(new String(buf, StandardCharsets.UTF_8));
+            hostOrigin = cfg.optString("origin", "").replaceAll("/+$", "");
+            startUrl = cfg.optString("start_url", hostOrigin + "/hermes-mesh/app");
+            prefs().edit().putString(KEY_HOST, hostOrigin).apply();
+        } catch (Exception e) {
+            Toast.makeText(this, "Missing mesh_config.json", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void requestNeededPermissions() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 101);
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+        }
+    }
+
+    private void setupWebView() {
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+
+        web.addJavascriptInterface(new NativeBridge(), "HermesNative");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                String href = uri.toString();
+                if (href.startsWith("intent://")) {
+                    try {
+                        Intent intent = Intent.parseUri(href, Intent.URI_INTENT_SCHEME);
+                        startActivity(intent);
+                        return true;
+                    } catch (Exception ignored) {
+                        return false;
+                    }
+                }
+                if (!hostOrigin.isEmpty() && href.startsWith(hostOrigin)) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                CookieManager.getInstance().flush();
+                flushOfflineQueueToJs();
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> request.grant(request.getResources()));
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = cb;
+                try {
+                    startActivityForResult(params.createIntent(), FILE_CHOOSER_REQ);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
+        });
+    }
+
+    private void bootPage(Intent intent) {
+        String target = startUrl;
+        if (intent != null && intent.hasExtra("open_hash")) {
+            target = hostOrigin + "/hermes-mesh/app" + intent.getStringExtra("open_hash");
+        }
+        web.loadUrl(target);
+        handleShareIntent(intent);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.hasExtra("open_hash")) {
+            web.loadUrl(hostOrigin + "/hermes-mesh/app" + intent.getStringExtra("open_hash"));
+        }
+        handleShareIntent(intent);
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        if (text == null || text.trim().isEmpty()) return;
+        String safeTitle = JSONObject.quote(subject == null ? "" : subject);
+        String safeBody = JSONObject.quote(text);
+        web.postDelayed(() -> web.evaluateJavascript(
+            "if (typeof deskReceivePage === 'function') { deskReceivePage(" + safeBody + ", " + safeTitle + ", ''); }",
+            null
+        ), 1200);
+    }
+
+    private void promptBiometric() {
+        if (Build.VERSION.SDK_INT < 29) { unlocked = true; bootPage(getIntent()); return; }
+        BiometricPrompt bp = new BiometricPrompt.Builder(this)
+            .setTitle(getString(R.string.app_name))
+            .setSubtitle("Unlock your Hermes Mesh bots")
+            .setDeviceCredentialAllowed(true)
+            .build();
+        bp.authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+            @Override
+            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                unlocked = true;
+                bootPage(getIntent());
+            }
+
+            @Override
+            public void onAuthenticationError(int code, CharSequence errString) {
+                finish();
+            }
+        });
+    }
+
+    public void applyNotificationMode(String mode) {
+        prefs().edit().putString(KEY_NOTIFY_MODE, mode).apply();
+        JobScheduler js = (JobScheduler) getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if ("instant".equals(mode)) {
+            if (js != null) js.cancel(MeshPollJobService.JOB_ID);
+            Intent svc = new Intent(this, MeshSyncService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+        } else if ("battery".equals(mode)) {
+            stopService(new Intent(this, MeshSyncService.class));
+            if (js != null) {
+                JobInfo job = new JobInfo.Builder(MeshPollJobService.JOB_ID, new ComponentName(this, MeshPollJobService.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(15 * 60 * 1000L)
+                    .setPersisted(true)
+                    .build();
+                js.schedule(job);
+            }
+        } else {
+            stopService(new Intent(this, MeshSyncService.class));
+            if (js != null) js.cancel(MeshPollJobService.JOB_ID);
+        }
+    }
+
+    private void showNativeSettings() {
+        String curMode = prefs().getString(KEY_NOTIFY_MODE, "battery");
+        boolean bio = prefs().getBoolean(KEY_BIOMETRIC, false);
+        String[] labels = new String[]{
+            ("instant".equals(curMode) ? "● " : "○ ") + "Instant (Always-On foreground service)",
+            ("battery".equals(curMode) ? "● " : "○ ") + "Battery Saver (Periodic background check)",
+            ("manual".equals(curMode) ? "● " : "○ ") + "Manual / Quiet (No background alerts)",
+            (bio ? "☑ " : "☐ ") + "Biometric / PIN App Lock"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Phone App Settings")
+            .setItems(labels, (d, which) -> {
+                if (which == 0) applyNotificationMode("instant");
+                else if (which == 1) applyNotificationMode("battery");
+                else if (which == 2) applyNotificationMode("manual");
+                else if (which == 3) prefs().edit().putBoolean(KEY_BIOMETRIC, !bio).apply();
+                Toast.makeText(this, "Saved phone app settings", Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    private void flushOfflineQueueToJs() {
+        String raw = prefs().getString(KEY_QUEUE, "[]");
+        if ("[]".equals(raw)) return;
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('hermes-offline-queue', { detail: " + raw + " }));", null);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        if (req == FILE_CHOOSER_REQ && filePathCallback != null) {
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(res, data);
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
+        }
+        super.onActivityResult(req, res, data);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web != null && web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    final class NativeBridge {
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(MainActivity.this::showNativeSettings);
+        }
+
+        @JavascriptInterface
+        public String getNotifyMode() {
+            return prefs().getString(KEY_NOTIFY_MODE, "battery");
+        }
+
+        @JavascriptInterface
+        public void setNotifyMode(String mode) {
+            runOnUiThread(() -> applyNotificationMode(mode));
+        }
+
+        @JavascriptInterface
+        public void queueOfflineMessage(String botId, String text) {
+            try {
+                JSONArray arr = new JSONArray(prefs().getString(KEY_QUEUE, "[]"));
+                JSONObject item = new JSONObject();
+                item.put("botId", botId);
+                item.put("text", text);
+                item.put("at", System.currentTimeMillis());
+                arr.put(item);
+                prefs().edit().putString(KEY_QUEUE, arr.toString()).apply();
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void clearOfflineQueue() {
+            prefs().edit().putString(KEY_QUEUE, "[]").apply();
+        }
+    }
+}

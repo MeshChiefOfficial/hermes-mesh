@@ -27,8 +27,9 @@ from reply_media import image_type, store_agent_image
 from meshchief_browser import ResearchTabs
 
 if __package__:
-    from . import companion, extensions, mesh18, receipts, routines, studio
+    from . import app_builder, companion, extensions, mesh18, receipts, routines, studio
 else:
+    import app_builder
     import companion
     import extensions
     import mesh18
@@ -36,7 +37,7 @@ else:
     import routines
     import studio
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 WEB = Path(__file__).resolve().parent / "web"
 STATIC = {
     "index.html",
@@ -1024,6 +1025,46 @@ class Desk:
         bot_id = req.match_info["bot"]
         md = mesh18.export_thread_markdown(self.db, bot_id)
         return web.Response(text=md, content_type="text/markdown", headers={"Content-Disposition": f'attachment; filename="{bot_id}-thread.md"'})
+
+    async def mesh18_app_builder(self, req):
+        if req.method == "POST":
+            body = await request_data(req)
+            app_name = str(body.get("app_name") or "Hermes Mesh").strip()[:28] or "Hermes Mesh"
+            include_pair = bool(body.get("include_pair", True))
+            origin = f"{req.scheme}://{req.host}".rstrip("/")
+            if origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost"):
+                ts_origin = self.public_origin() if hasattr(self, "public_origin") else ""
+                if ts_origin:
+                    origin = ts_origin.rstrip("/")
+            start_url = f"{origin}/hermes-mesh/app"
+            if include_pair:
+                try:
+                    code = enrollment(self.db)
+                    start_url = f"{origin}/hermes-mesh/app#pair={code}"
+                except Exception:
+                    pass
+            try:
+                meta = await asyncio.to_thread(
+                    app_builder.build_personal_apk,
+                    self.state, WEB, origin, start_url, app_name, mesh18.VERSION,
+                )
+            except Exception as e:
+                raise web.HTTPBadRequest(text=str(e))
+            return web.json_response({"ok": True, "apk": meta, "download_url": "/api/mesh18/app-builder/download"})
+        return web.json_response(app_builder.status(self.state))
+
+    async def mesh18_app_builder_download(self, req):
+        apk = self.state / "app-builder" / "hermes-mesh-personal.apk"
+        if not apk.is_file():
+            raise web.HTTPNotFound(text="No personal APK built yet.")
+        return web.FileResponse(
+            apk,
+            headers={
+                "Content-Type": "application/vnd.android.package-archive",
+                "Content-Disposition": 'attachment; filename="HermesMesh-Personal.apk"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     async def phone_alerts(self, req):
         events = []
@@ -2287,6 +2328,9 @@ def make_app(desk, origin):
             web.post("/api/mesh18/bots/{bot}/pin", desk.mesh18_bot_pin),
             web.get("/api/mesh18/bots/{bot}/git", desk.mesh18_bot_git),
             web.get("/api/mesh18/bots/{bot}/export", desk.mesh18_bot_export),
+            web.get("/api/mesh18/app-builder", desk.mesh18_app_builder),
+            web.post("/api/mesh18/app-builder/build", desk.mesh18_app_builder),
+            web.get("/api/mesh18/app-builder/download", desk.mesh18_app_builder_download),
             web.get("/api/studio/health", desk.studio_health),
             web.post("/api/studio/settings", desk.studio_settings),
             web.post("/api/studio/snapshots", desk.studio_snapshots),
