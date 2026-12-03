@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -428,17 +428,47 @@ def export_thread_markdown(db, bot_id):
     return "\n".join(lines)
 
 
-def _meshchief_installed():
-    if shutil.which("meshchief"):
-        return True
-    for p in (
-        Path.home() / ".local" / "share" / "meshchief" / "bin" / "meshchief",
-        Path.home() / "Applications" / "MeshChief.AppImage",
-        Path("/usr/bin/meshchief"),
-    ):
-        if p.exists():
-            return True
-    return False
+def _meshchief_status():
+    installed = bool(shutil.which("meshchief"))
+    if not installed:
+        candidates = [
+            Path.home() / ".local" / "share" / "meshchief" / "bin" / "meshchief",
+            Path.home() / "Applications" / "MeshChief.AppImage",
+            Path("/usr/bin/meshchief"),
+        ]
+        home_root = Path("/home")
+        if home_root.is_dir():
+            for user_dir in home_root.iterdir():
+                if not user_dir.is_dir():
+                    continue
+                candidates.append(user_dir / ".local" / "share" / "meshchief" / "bin" / "meshchief")
+                app_dir = user_dir / "Applications"
+                if app_dir.is_dir():
+                    for p in app_dir.glob("MeshChief*.AppImage"):
+                        candidates.append(p)
+        installed = any(p.exists() for p in candidates)
+    signed_in = False
+    cfg_paths = [Path.home() / ".config" / "orbit-agent-browser" / "account-link.json"]
+    home_root = Path("/home")
+    if home_root.is_dir():
+        for user_dir in home_root.iterdir():
+            if user_dir.is_dir():
+                cfg_paths.append(user_dir / ".config" / "orbit-agent-browser" / "account-link.json")
+    for cp in cfg_paths:
+        if cp.is_file():
+            try:
+                data = json.loads(cp.read_text("utf-8"))
+                if isinstance(data, dict) and data.get("device") and (data.get("account") or data.get("token") or data.get("tokenEnc")):
+                    signed_in = True
+                    break
+            except Exception:
+                pass
+    return {
+        "installed": installed,
+        "signed_in": signed_in,
+        "download_url": "https://meshchief.com/download/",
+        "install_cmd": "mkdir -p ~/Applications && curl -fsSL https://meshchief.com/updates/MeshChief-0.1.242.AppImage -o ~/Applications/MeshChief.AppImage && chmod +x ~/Applications/MeshChief.AppImage && hermes mcp add meshchief --command ~/Applications/MeshChief.AppImage --args --mcp",
+    }
 
 
 def overview_payload(desk):
@@ -451,12 +481,19 @@ def overview_payload(desk):
         pending_perms += len(run.get("permissions") or {})
     pending_decisions = desk.db.execute("SELECT COUNT(*) FROM decisions WHERE status='pending'").fetchone()[0]
     crons = cron_inventory(desk.home, desk.db)
-    prefs_map = {b["id"]: get_bot_prefs(desk.db, b["id"], b.get("name", ""), b.get("role", "")) for b in bots}
+    prefs_map = {}
+    for b in bots:
+        p = get_bot_prefs(desk.db, b["id"], b.get("name", ""), b.get("role", ""))
+        p["meshchief_profile"] = f"Bot: {b.get('name') or b['id']}"
+        prefs_map[b["id"]] = p
+    mc = _meshchief_status()
     return {
         "version": VERSION,
         "plugin_version": VERSION,
-        "meshchief_installed": _meshchief_installed(),
-        "meshchief_download_url": "https://meshchief.com/download/",
+        "meshchief_installed": mc["installed"],
+        "meshchief_signed_in": mc["signed_in"],
+        "meshchief_download_url": mc["download_url"],
+        "meshchief_install_cmd": mc["install_cmd"],
         "working": working,
         "pending_approvals": int(pending_perms) + int(pending_decisions),
         "cron_total": crons["total"],

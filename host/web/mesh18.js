@@ -76,15 +76,20 @@
       <button type="button" class="m18-pill accent" data-act="timeline">Crons · ${crons}${sysCount ? ` (${sysCount} sys)` : ''}</button>
       ${failed ? `<button type="button" class="m18-pill danger" data-act="failed">Failed · ${failed}</button>` : ''}
       <button type="button" class="m18-pill" data-act="palette" title="Command palette (Ctrl+K)">⌘K</button>
-      ${ov.meshchief_installed === false ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Install & connect MeshChief browser">Get MeshChief</button>` : ''}
-      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.8.2')}</button>
+      ${ov.meshchief_installed === false
+        ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Install MeshChief on server">Install MeshChief</button>`
+        : ov.meshchief_signed_in === false
+          ? `<button type="button" class="m18-pill accent" data-act="get-mc" title="Sign in to MeshChief to link phone &amp; computers">Sign in to MeshChief</button>`
+          : `<button type="button" class="m18-pill active" data-act="get-mc" title="MeshChief installed &amp; signed in">MeshChief ✓</button>`}
+      <button type="button" class="m18-pill" data-act="updates" title="Hermes Mesh version">v${esc(ov.version || '1.8.3')}</button>
     `;
     bar.onclick = e => {
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       const act = btn.dataset.act;
       if (act === 'approvals') document.querySelector('#rail-tabs [data-tab="decisions"]')?.click();
-      else if (act === 'timeline' || act === 'failed') openCronModal('');
+      else if (act === 'timeline') openCronModal('');
+      else if (act === 'failed') openCronModal('', { failedOnly: true });
       else if (act === 'palette') openCommandPalette();
       else if (act === 'get-mc') openMeshChiefSetupModal();
       else if (act === 'updates') openUpdatesModal();
@@ -94,24 +99,71 @@
 
   function openMeshChiefSetupModal() {
     const dlg = getOrMakeDialog('m18-mc-setup-dialog');
-    const url = state.overview?.meshchief_download_url || 'https://meshchief.com/download/';
+    const ov = state.overview || {};
+    const url = ov.meshchief_download_url || 'https://meshchief.com/download/';
+    const cmd = ov.meshchief_install_cmd || 'hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args --mcp';
+    const installed = !!ov.meshchief_installed;
+    const signedIn = !!ov.meshchief_signed_in;
+    const heading = !installed
+      ? 'Install MeshChief on Server'
+      : !signedIn
+        ? 'Sign in to MeshChief'
+        : 'MeshChief Connected ✓';
     dlg.innerHTML = `
       <header class="m18-dlg-head">
-        <h2>Install &amp; Connect MeshChief Browser</h2>
+        <h2>${esc(heading)}</h2>
         <button type="button" class="small dismiss">Close</button>
       </header>
-      <p class="m18-cron-meta">MeshChief works locally with <b>no account required</b>. Sign in with your email only when you want to connect your phone or another computer.</p>
-      <ol class="m18-cron-meta">
-        <li><b>Download MeshChief Desktop:</b> <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></li>
-        <li><b>Connect to Hermes Agent (local PC first):</b><br><code>hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args --mcp</code></li>
-        <li><b>Pair phone or another desktop (optional):</b> Sign in with your email (6-digit code) in MeshChief <b>Settings → MeshChief account</b>, and turn on <b>Allow my signed-in devices &amp; servers</b> in <b>Settings → Agents &amp; MCP</b> on any computer you want your bots to access (per-profile approval rules still apply).</li>
-      </ol>
-      <div class="m18-cron-actions">
-        <a class="m18-upload-btn" href="${esc(url)}" target="_blank" rel="noopener">Download MeshChief</a>
-        <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Full setup guide</a>
-      </div>
+      ${!installed ? `
+        <p class="m18-cron-meta">Choose how you want to install MeshChief Desktop on this host server (no account required to browse locally; each project bot gets its own isolated browser profile <code>Bot: &lt;name&gt;</code>):</p>
+        <div class="m18-cron-actions">
+          <button type="button" class="small primary" id="m18-sys-install-mc">Ask System Bot to install on server</button>
+          <button type="button" class="small" id="m18-copy-mc-cmd">Copy server command</button>
+          <a class="m18-pill" href="${esc(url)}" target="_blank" rel="noopener">Download for PC / Phone</a>
+        </div>
+        <pre class="m18-cron-card"><code>${esc(cmd)}</code></pre>
+      ` : !signedIn ? `
+        <p class="m18-cron-meta"><b>MeshChief is installed on this host.</b> Local browsing works with no account. To pair your phone or control other signed-in computers:</p>
+        <ol class="m18-cron-meta">
+          <li>Open MeshChief on this host (or your desktop) → <b>Settings → MeshChief account</b> and sign in with your email (6-digit code).</li>
+          <li>Optional: in <b>Settings → Agents &amp; MCP</b>, enable <b>Allow my signed-in devices &amp; servers</b> so your bots can drive tabs across your signed-in computers with per-profile approvals.</li>
+          <li>Each Hermes Mesh bot uses its own isolated profile (<code>Bot: &lt;name&gt;</code>) so logins stay separate.</li>
+        </ol>
+        <div class="m18-cron-actions">
+          <button type="button" class="small primary" id="m18-sys-signin-mc">Ask System Bot to check status</button>
+          <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Setup guide</a>
+        </div>
+      ` : `
+        <p class="m18-cron-meta"><b>MeshChief is installed and signed in on this host.</b> Each project bot automatically uses an isolated browser profile (<code>Bot: &lt;name&gt;</code>), and you can enable cross-device control in <b>Settings → Agents &amp; MCP → Allow my signed-in devices &amp; servers</b>.</p>
+        <div class="m18-cron-actions">
+          <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Hermes + MeshChief guide</a>
+          <a class="m18-pill" href="${esc(url)}" target="_blank" rel="noopener">Downloads</a>
+        </div>
+      `}
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const sysInst = dlg.querySelector('#m18-sys-install-mc');
+    if (sysInst) {
+      sysInst.onclick = () => {
+        dlg.close();
+        jumpToBot('system');
+        setTimeout(() => sendQuickPrompt('Download and install the latest MeshChief Desktop AppImage on this host server, register it as a Hermes MCP server, and create an isolated browser profile per project bot when needed.'), 500);
+      };
+    }
+    const sysSign = dlg.querySelector('#m18-sys-signin-mc');
+    if (sysSign) {
+      sysSign.onclick = () => {
+        dlg.close();
+        jumpToBot('system');
+        setTimeout(() => sendQuickPrompt('Check local MeshChief Desktop status, verify MCP connection, and tell me how to sign in or link my phone/other computers.'), 500);
+      };
+    }
+    const copyBtn = dlg.querySelector('#m18-copy-mc-cmd');
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        try { await navigator.clipboard.writeText(cmd); copyBtn.textContent = 'Copied ✓'; } catch { copyBtn.textContent = 'Select & copy below'; }
+      };
+    }
     dlg.showModal();
   }
 
@@ -326,11 +378,12 @@
         cBtn.innerHTML = n ? `⏱<span class="m18-crons-label"> Crons</span> (${n})` : `⏱<span class="m18-crons-label"> Crons</span>`;
       }
 
-      // Cron failure banner for this bot
+      // Floating dismissible cron failure banner for this bot
       const failBanner = document.getElementById('m18-fail-banner');
       const botFailed = (cronRes.jobs || []).filter(j => ['error', 'failed', 'timeout'].includes((j.last_status || '').toLowerCase()));
+      const dismissedKey = 'm18_dismiss_fail_' + botId;
       if (failBanner) {
-        if (botFailed.length) {
+        if (botFailed.length && !sessionStorage.getItem(dismissedKey)) {
           const first = botFailed[0];
           failBanner.classList.remove('m18-hidden');
           failBanner.innerHTML = `
@@ -338,12 +391,17 @@
             <span>
               <button type="button" class="small" data-retry="${esc(first.id)}">Retry</button>
               <button type="button" class="small" data-ask="${esc(first.name)}">Ask bot to fix</button>
+              <button type="button" class="small" data-close-fail="1" aria-label="Dismiss">×</button>
             </span>
           `;
           failBanner.onclick = async e => {
             const r = e.target.closest('[data-retry]');
             const a = e.target.closest('[data-ask]');
-            if (r) {
+            const x = e.target.closest('[data-close-fail]');
+            if (x) {
+              sessionStorage.setItem(dismissedKey, '1');
+              failBanner.classList.add('m18-hidden');
+            } else if (r) {
               await api('/api/mesh18/crons', 'POST', { action: 'run_now', job_id: r.dataset.retry });
               r.textContent = 'Triggered ✓';
             } else if (a) {
@@ -401,20 +459,30 @@
     return d;
   }
 
-  async function openCronModal(botId) {
+  async function openCronModal(botId, opts = {}) {
     const dlg = getOrMakeDialog('m18-cron-dialog');
     const filter = botId || '';
+    const failedOnly = !!opts.failedOnly;
     const data = await api(`/api/mesh18/crons${filter ? `?bot=${encodeURIComponent(filter)}` : ''}`);
     const botObj = state.bots.find(b => b.id === filter);
-    const title = filter ? `${botObj?.name || (filter === 'system' ? 'System' : filter)} · Schedules & Crons` : 'All Schedules & Crons (Projects + System)';
+    const allJobs = data.jobs || [];
+    const failedJobs = allJobs.filter(j => ['error', 'failed', 'timeout'].includes((j.last_status || '').toLowerCase()));
+    const shownJobs = failedOnly ? failedJobs : allJobs;
+    const title = failedOnly
+      ? `Failed Crons (${failedJobs.length})`
+      : filter
+        ? `${botObj?.name || (filter === 'system' ? 'System' : filter)} · Schedules & Crons`
+        : 'All Schedules & Crons (Projects + System)';
     const botOptions = state.bots.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
 
-    const cards = (data.jobs || []).length
-      ? data.jobs.map(j => `
-        <div class="m18-cron-card" data-jid="${esc(j.id)}">
+    const cards = shownJobs.length
+      ? shownJobs.map(j => {
+        const isFail = ['error', 'failed', 'timeout'].includes((j.last_status || '').toLowerCase());
+        return `
+        <div class="m18-cron-card" data-jid="${esc(j.id)}" data-jname="${esc(j.name)}" data-jbot="${esc(j.bot_id)}">
           <div class="m18-cron-top">
             <strong>${esc(j.name)}</strong>
-            <span class="m18-pill ${j.enabled ? 'active' : ''}">${j.enabled ? 'Active' : 'Paused'} · ${esc(j.bot_name)}</span>
+            <span class="m18-pill ${isFail ? 'danger' : (j.enabled ? 'active' : '')}">${isFail ? 'Failed' : (j.enabled ? 'Active' : 'Paused')} · ${esc(j.bot_name)}</span>
           </div>
           <div class="m18-cron-meta">
             <code>${esc(j.schedule || 'unscheduled')}</code>
@@ -423,6 +491,7 @@
           </div>
           <div class="m18-cron-actions">
             <button type="button" class="small primary" data-cact="run">Run now</button>
+            ${isFail ? `<button type="button" class="small" data-cact="fix">Ask bot to fix</button>` : ''}
             <button type="button" class="small" data-cact="toggle" data-en="${j.enabled ? '0' : '1'}">${j.enabled ? 'Pause' : 'Resume'}</button>
             <select class="small" data-cact="move" aria-label="Assign to bot">
               ${state.bots.map(b => `<option value="${esc(b.id)}" ${b.id === j.bot_id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
@@ -430,14 +499,16 @@
             <button type="button" class="small danger" data-cact="del">Delete</button>
           </div>
         </div>
-      `).join('')
-      : `<p class="note">No cron jobs assigned here yet. Create one below, or switch to <b>All Crons</b> / <b>System</b> to assign existing jobs.</p>`;
+      `;
+      }).join('')
+      : `<p class="note">${failedOnly ? 'No failed crons right now — all schedules look healthy!' : 'No cron jobs assigned here yet. Create one below, or switch to <b>All Crons</b> / <b>System</b> to assign existing jobs.'}</p>`;
 
     dlg.innerHTML = `
       <header class="m18-dlg-head">
         <h2>${esc(title)}</h2>
         <div class="m18-dlg-head-acts">
-          ${filter ? `<button type="button" class="small" id="m18-show-all-crons">All (${data.total})</button>` : ''}
+          ${(filter || failedOnly) ? `<button type="button" class="small" id="m18-show-all-crons">All (${data.total})</button>` : ''}
+          ${!failedOnly && (data.failed_count || failedJobs.length) ? `<button type="button" class="small danger" id="m18-show-failed-crons">Failed (${data.failed_count || failedJobs.length})</button>` : ''}
           <button type="button" class="small" id="m18-show-sys-crons">System (${data.system_count})</button>
           <button type="button" class="small dismiss">Close</button>
         </div>
@@ -468,6 +539,8 @@
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
     const allBtn = dlg.querySelector('#m18-show-all-crons');
     if (allBtn) allBtn.onclick = () => openCronModal('');
+    const failBtn = dlg.querySelector('#m18-show-failed-crons');
+    if (failBtn) failBtn.onclick = () => openCronModal('', { failedOnly: true });
     dlg.querySelector('#m18-show-sys-crons').onclick = () => openCronModal('system');
 
     dlg.onclick = async e => {
@@ -481,6 +554,12 @@
       if (act === 'run') {
         await api('/api/mesh18/crons', 'POST', { action: 'run_now', job_id: jid });
         actBtn.textContent = 'Running ✓';
+      } else if (act === 'fix') {
+        const jname = card.dataset.jname || jid;
+        const jbot = card.dataset.jbot || 'system';
+        dlg.close();
+        jumpToBot(jbot);
+        setTimeout(() => sendQuickPrompt(`The scheduled cron "${jname}" failed. Please inspect its latest output, diagnose why, and fix it.`), 450);
       } else if (act === 'toggle') {
         await api('/api/mesh18/crons', 'POST', { action: 'toggle', job_id: jid, enabled: actBtn.dataset.en === '1' });
         await refreshOverview();
