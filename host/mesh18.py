@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.8"
+VERSION = "1.9.9"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -75,35 +75,218 @@ def init_tables(db):
     db.commit()
 
 
-CHARACTER_POOL = [
-    "bot-scout.svg",
-    "bot-coder.svg",
-    "bot-spark.svg",
-    "bot-sage.svg",
-    "bot-nova.svg",
-    "bot-pixel.svg",
-    "bot-builder.svg",
-    "bot-researcher.svg",
-    "bot-ops.svg",
+GEN_PALETTES = [
+    # bg1, bg2, body, hi, sh, visor, eye, accent
+    ("#10211e", "#1a3530", "#3a635b", "#568a80", "#24423c", "#0a1715", "#5eead4", "#fbbf24"),  # emerald & gold
+    ("#181c2e", "#252c47", "#4a5680", "#6b7ab0", "#313a59", "#0e1221", "#7dd3fc", "#a78bfa"),  # twilight slate
+    ("#211929", "#332640", "#5e4973", "#81679c", "#3e2f4d", "#140e1a", "#e879f9", "#fde047"),  # dusty plum
+    ("#1f1a16", "#332922", "#695547", "#8c7462", "#47382e", "#14100d", "#fdba74", "#38bdf8"),  # warm espresso
+    ("#122129", "#1c3440", "#3c687a", "#588da3", "#264654", "#0a151a", "#67e8f9", "#f472b6"),  # ocean mist
+    ("#152119", "#213628", "#436b50", "#619471", "#2c4a36", "#0b140e", "#86efac", "#fb923c"),  # cozy sage
+    ("#24171d", "#3b232e", "#73465a", "#99627a", "#4f2d3c", "#170d12", "#fda4af", "#fde68a"),  # muted rose
+    ("#1a1e24", "#29303b", "#525e70", "#738299", "#37404d", "#0f1217", "#93c5fd", "#4ade80"),  # soft steel
+    ("#1d1b29", "#2e2a42", "#59527d", "#7b73a8", "#3b3657", "#11101a", "#c4b5fd", "#2dd4bf"),  # lavender night
+    ("#1f1d14", "#332f1e", "#6b6342", "#91875d", "#4a442c", "#14130c", "#fde047", "#34d399"),  # olive & honey
+    ("#131f24", "#1d3138", "#3e626e", "#5b8796", "#27414a", "#0a1317", "#a5f3fc", "#facc15"),  # arctic teal
+    ("#211717", "#362323", "#6e4747", "#946464", "#4a2e2e", "#140d0d", "#fca5a5", "#7dd3fc"),  # soft terracotta
 ]
+
+
+def render_procedural_bot_svg(seed_str):
+    h = hashlib.sha256(str(seed_str or "bot").encode("utf-8", "ignore")).digest()
+    bg1, bg2, body, hi, sh, visor, eye, acc = GEN_PALETTES[h[0] % len(GEN_PALETTES)]
+    head_style = h[1] % 4        # 0: classic, 1: rounded-top, 2: wide-crt, 3: compact-chibi
+    hat_style = h[2] % 8         # 0: antenna, 1: twin-ears, 2: sprout, 3: headphones, 4: tiny-crown, 5: halo-orb, 6: cap, 7: radar
+    eye_style = h[3] % 6         # 0: classic-blink, 1: happy-arcs, 2: cyclops, 3: tall-cute, 4: pixel-specs, 5: chill-bar
+    chest_style = h[4] % 4       # 0: core-dot, 1: eq-bars, 2: tiny-tie, 3: heart-spark
+    bob_dur = f"{2.3 + (h[5] % 14) * 0.12:.2f}s"
+    blink_dur = f"{3.2 + (h[6] % 24) * 0.14:.2f}s"
+    glow_dur = f"{1.9 + (h[7] % 15) * 0.12:.2f}s"
+    star_x1, star_y1 = 1 + (h[8] % 3), 1 + (h[9] % 3)
+    star_x2, star_y2 = 13 + (h[10] % 2), 1 + (h[11] % 3)
+    gid = hashlib.sha256(str(seed_str).encode("utf-8", "ignore")).hexdigest()[:8]
+
+    # Head geometry
+    if head_style == 1:  # rounded-top
+        head = (
+            f'<rect x="4" y="4" width="8" height="1" fill="{hi}"/>'
+            f'<rect x="3" y="5" width="10" height="5" fill="{body}"/>'
+            f'<rect x="4" y="10" width="8" height="1" fill="{sh}"/>'
+        )
+    elif head_style == 2:  # wide CRT
+        head = (
+            f'<rect x="2" y="4" width="12" height="7" fill="{body}"/>'
+            f'<rect x="2" y="4" width="12" height="1" fill="{hi}"/>'
+            f'<rect x="2" y="10" width="12" height="1" fill="{sh}"/>'
+        )
+    elif head_style == 3:  # compact chibi
+        head = (
+            f'<rect x="4" y="5" width="8" height="6" fill="{body}"/>'
+            f'<rect x="4" y="5" width="8" height="1" fill="{hi}"/>'
+            f'<rect x="4" y="10" width="8" height="1" fill="{sh}"/>'
+            f'<rect x="3" y="7" width="1" height="2" fill="{sh}"/>'
+            f'<rect x="12" y="7" width="1" height="2" fill="{sh}"/>'
+        )
+    else:  # classic
+        head = (
+            f'<rect x="3" y="4" width="10" height="7" fill="{body}"/>'
+            f'<rect x="3" y="4" width="10" height="1" fill="{hi}"/>'
+            f'<rect x="3" y="10" width="10" height="1" fill="{sh}"/>'
+            f'<rect x="2" y="6" width="1" height="3" fill="{sh}"/>'
+            f'<rect x="13" y="6" width="1" height="3" fill="{sh}"/>'
+        )
+
+    # Fun headgear
+    if hat_style == 0:  # pulsing antenna
+        hat = (
+            f'<rect x="7" y="2" width="2" height="2" fill="{hi}"/>'
+            f'<rect x="7" y="1" width="2" height="1" fill="{acc}">'
+            f'<animate attributeName="opacity" values="1;0.35;1" dur="{glow_dur}" repeatCount="indefinite"/></rect>'
+        )
+    elif hat_style == 1:  # cute twin ears
+        hat = (
+            f'<rect x="3" y="2" width="2" height="2" fill="{body}"/>'
+            f'<rect x="11" y="2" width="2" height="2" fill="{body}"/>'
+            f'<rect x="4" y="3" width="1" height="1" fill="{acc}"/>'
+            f'<rect x="11" y="3" width="1" height="1" fill="{acc}"/>'
+        )
+    elif hat_style == 2:  # cozy leaf sprout
+        hat = (
+            f'<rect x="7" y="2" width="1" height="2" fill="#4ade80"/>'
+            f'<rect x="8" y="1" width="2" height="1" fill="#86efac"/>'
+            f'<rect x="6" y="2" width="1" height="1" fill="#86efac"/>'
+        )
+    elif hat_style == 3:  # headphones
+        hat = (
+            f'<rect x="4" y="3" width="8" height="1" fill="{acc}"/>'
+            f'<rect x="2" y="5" width="1" height="4" fill="{acc}"/>'
+            f'<rect x="13" y="5" width="1" height="4" fill="{acc}"/>'
+        )
+    elif hat_style == 4:  # tiny crown
+        hat = (
+            f'<rect x="5" y="2" width="1" height="2" fill="{acc}"/>'
+            f'<rect x="7" y="1" width="2" height="3" fill="{acc}"/>'
+            f'<rect x="10" y="2" width="1" height="2" fill="{acc}"/>'
+            f'<rect x="5" y="3" width="6" height="1" fill="{acc}"/>'
+        )
+    elif hat_style == 5:  # floating orb
+        hat = (
+            f'<rect x="7" y="1" width="2" height="2" fill="{acc}">'
+            f'<animate attributeName="y" values="1.2;0.4;1.2" dur="{glow_dur}" repeatCount="indefinite"/></rect>'
+        )
+    elif hat_style == 6:  # mini visor cap
+        hat = (
+            f'<rect x="4" y="2" width="8" height="2" fill="{acc}"/>'
+            f'<rect x="3" y="3" width="10" height="1" fill="{acc}"/>'
+        )
+    else:  # mini radar
+        hat = (
+            f'<rect x="7" y="2" width="2" height="2" fill="{hi}"/>'
+            f'<rect x="6" y="1" width="4" height="1" fill="{acc}"/>'
+        )
+
+    # Expressive eyes
+    if eye_style == 1:  # happy ^ ^
+        eyes = (
+            f'<rect x="5" y="7" width="2" height="1" fill="{eye}"/>'
+            f'<rect x="5" y="8" width="1" height="1" fill="{eye}" opacity="0.5"/>'
+            f'<rect x="9" y="7" width="2" height="1" fill="{eye}"/>'
+            f'<rect x="10" y="8" width="1" height="1" fill="{eye}" opacity="0.5"/>'
+        )
+    elif eye_style == 2:  # cyclops scanner
+        eyes = (
+            f'<rect x="5" y="7" width="6" height="2" fill="{eye}" opacity="0.25"/>'
+            f'<rect x="6" y="7" width="2" height="2" fill="{eye}">'
+            f'<animate attributeName="x" values="5;9;5" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+        )
+    elif eye_style == 3:  # tall cute blinking eyes
+        eyes = (
+            f'<rect x="5" y="6" width="2" height="3" fill="{eye}">'
+            f'<animate attributeName="height" values="3;3;0.4;3;3" keyTimes="0;0.88;0.92;0.96;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+            f'<rect x="9" y="6" width="2" height="3" fill="{eye}">'
+            f'<animate attributeName="height" values="3;3;0.4;3;3" keyTimes="0;0.88;0.92;0.96;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+            f'<rect x="5" y="6" width="1" height="1" fill="#ffffff" opacity="0.8"/>'
+            f'<rect x="9" y="6" width="1" height="1" fill="#ffffff" opacity="0.8"/>'
+        )
+    elif eye_style == 4:  # pixel specs
+        eyes = (
+            f'<rect x="4" y="7" width="3" height="2" fill="{acc}" opacity="0.35"/>'
+            f'<rect x="9" y="7" width="3" height="2" fill="{acc}" opacity="0.35"/>'
+            f'<rect x="7" y="7" width="2" height="1" fill="{acc}" opacity="0.6"/>'
+            f'<rect x="5" y="7" width="2" height="2" fill="{eye}">'
+            f'<animate attributeName="height" values="2;2;0.3;2;2" keyTimes="0;0.89;0.93;0.97;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+            f'<rect x="9" y="7" width="2" height="2" fill="{eye}">'
+            f'<animate attributeName="height" values="2;2;0.3;2;2" keyTimes="0;0.89;0.93;0.97;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+        )
+    elif eye_style == 5:  # chill sleek bar
+        eyes = (
+            f'<rect x="5" y="7" width="6" height="1" fill="{eye}">'
+            f'<animate attributeName="opacity" values="1;0.55;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+            f'<rect x="6" y="8" width="4" height="1" fill="{eye}" opacity="0.3"/>'
+        )
+    else:  # classic friendly blink
+        eyes = (
+            f'<rect x="5" y="7" width="2" height="2" fill="{eye}">'
+            f'<animate attributeName="height" values="2;2;0.3;2;2" keyTimes="0;0.88;0.92;0.96;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+            f'<rect x="9" y="7" width="2" height="2" fill="{eye}">'
+            f'<animate attributeName="height" values="2;2;0.3;2;2" keyTimes="0;0.88;0.92;0.96;1" dur="{blink_dur}" repeatCount="indefinite"/></rect>'
+            f'<rect x="5" y="7" width="1" height="1" fill="#ffffff" opacity="0.7"/>'
+            f'<rect x="9" y="7" width="1" height="1" fill="#ffffff" opacity="0.7"/>'
+        )
+
+    # Subtle chest detail
+    if chest_style == 1:  # mini equalizer
+        chest = (
+            f'<rect x="6" y="13" width="1" height="2" fill="{eye}" opacity="0.8"/>'
+            f'<rect x="8" y="14" width="1" height="1" fill="{acc}"/>'
+            f'<rect x="9" y="13" width="1" height="2" fill="{eye}" opacity="0.6"/>'
+        )
+    elif chest_style == 2:  # tiny pixel bowtie
+        chest = (
+            f'<rect x="6" y="12" width="1" height="2" fill="{acc}"/>'
+            f'<rect x="7" y="13" width="2" height="1" fill="{eye}"/>'
+            f'<rect x="9" y="12" width="1" height="2" fill="{acc}"/>'
+        )
+    elif chest_style == 3:  # pulsing heart spark
+        chest = (
+            f'<rect x="7" y="13" width="2" height="2" fill="{acc}">'
+            f'<animate attributeName="opacity" values="0.95;0.35;0.95" dur="{glow_dur}" repeatCount="indefinite"/></rect>'
+        )
+    else:  # core badge
+        chest = (
+            f'<rect x="6" y="13" width="4" height="2" fill="{visor}"/>'
+            f'<rect x="7" y="13" width="2" height="1" fill="{acc}">'
+            f'<animate attributeName="opacity" values="0.9;0.35;0.9" dur="{glow_dur}" repeatCount="indefinite"/></rect>'
+        )
+
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">'
+        f'<defs><linearGradient id="g{gid}" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="{bg2}"/><stop offset="100%" stop-color="{bg1}"/>'
+        f'</linearGradient></defs>'
+        f'<rect width="16" height="16" fill="url(#g{gid})"/>'
+        f'<rect x="{star_x1}" y="{star_y1}" width="1" height="1" fill="{acc}" opacity="0.22"/>'
+        f'<rect x="{star_x2}" y="{star_y2}" width="1" height="1" fill="{eye}" opacity="0.22"/>'
+        f'<g><animateTransform attributeName="transform" type="translate" values="0,0;0,-0.4;0,0" dur="{bob_dur}" repeatCount="indefinite"/>'
+        f'{hat}{head}'
+        f'<rect x="4" y="6" width="8" height="4" fill="{visor}"/>'
+        f'{eyes}'
+        f'<rect x="6" y="11" width="4" height="1" fill="{sh}"/>'
+        f'<rect x="3" y="12" width="10" height="4" fill="{body}"/>'
+        f'<rect x="3" y="12" width="10" height="1" fill="{hi}"/>'
+        f'{chest}'
+        f'</g></svg>'
+    )
 
 
 def default_avatar(bot_id, name="", role=""):
     hay = f"{bot_id} {name} {role}".casefold()
-    if bot_id == SYSTEM_BOT_ID or "system" in hay or "cron" in hay:
-        return "bot-ops.svg"
-    if "meshchief" in hay or "browser" in hay or "relay" in hay:
+    if "meshchief" in hay:
         return "bot-meshchief.svg"
-    if "research" in hay or "audit" in hay or "analyst" in hay:
-        return "bot-researcher.svg"
-    if "ops" in hay or "deploy" in hay or "server" in hay or "infra" in hay:
-        return "bot-ops.svg"
-    if "design" in hay or "creative" in hay or "ui" in hay or "brand" in hay:
-        return "bot-spark.svg"
-    # Deterministic varied 16-bit animated character per bot
-    seed = f"{bot_id}:{name}".encode("utf-8", "ignore")
-    idx = int.from_bytes(hashlib.sha256(seed).digest()[:4], "big") % len(CHARACTER_POOL)
-    return CHARACTER_POOL[idx]
+    # Every single bot gets its own unique, subtly randomized 16-bit animated character!
+    seed = f"{bot_id}:{name}:{role}".encode("utf-8", "ignore")
+    tag = hashlib.sha256(seed).hexdigest()[:10]
+    return f"gen-{tag}.svg"
 
 
 def save_custom_avatar(state_dir, bot_id, data):

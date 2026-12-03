@@ -911,6 +911,9 @@ class Desk:
         fname = req.match_info["file"]
         if not mesh18.SAFE_ASSET_RE.match(fname):
             raise web.HTTPNotFound()
+        if kind == "avatars" and fname.startswith("gen-") and fname.endswith(".svg"):
+            svg = mesh18.render_procedural_bot_svg(fname[:-4])
+            return web.Response(text=svg, content_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
         path = WEB / "assets" / kind / fname
         if not path.is_file() and kind == "avatars":
             path = self.state / "custom-avatars" / fname

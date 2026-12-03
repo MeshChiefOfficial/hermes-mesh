@@ -827,10 +827,12 @@
         `).join('')}
       </div>
       <div class="m18-upload-row">
-        <label class="small m18-upload-btn">Upload custom image
+        <img id="m18-av-preview" src="${esc(avatarUrl(p.avatar))}" alt="" style="width:40px;height:40px;border-radius:10px;border:1px solid var(--line);object-fit:cover;flex-shrink:0;">
+        <button type="button" class="small" id="m18-av-reroll">🎲 Randomize 16-bit</button>
+        <label class="small m18-upload-btn">Upload image
           <input id="m18-av-file" type="file" accept="image/png,image/jpeg,image/webp" class="m18-hidden">
         </label>
-        <span id="m18-av-status" class="m18-cron-meta">PNG, JPG, or WebP (max 2 MB)</span>
+        <span id="m18-av-status" class="m18-cron-meta">Unique animated 16-bit or custom PNG/JPG/WebP</span>
       </div>
       <div class="m18-label">Thread Background</div>
       <div class="m18-bg-grid">
@@ -878,6 +880,16 @@
     `;
     let chosenAv = p.avatar, chosenBg = p.background;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const avPreview = dlg.querySelector('#m18-av-preview');
+    const avReroll = dlg.querySelector('#m18-av-reroll');
+    if (avReroll) {
+      avReroll.onclick = () => {
+        const rnd = Math.random().toString(16).slice(2, 12);
+        chosenAv = `gen-${rnd}.svg`;
+        if (avPreview) avPreview.src = avatarUrl(chosenAv);
+        dlg.querySelectorAll('[data-av]').forEach(x => x.classList.remove('selected'));
+      };
+    }
     const avInput = dlg.querySelector('#m18-av-file');
     const avStatus = dlg.querySelector('#m18-av-status');
     if (avInput) {
@@ -905,6 +917,7 @@
       const av = e.target.closest('[data-av]');
       if (av) {
         chosenAv = av.dataset.av;
+        if (avPreview) avPreview.src = avatarUrl(chosenAv);
         dlg.querySelectorAll('[data-av]').forEach(x => x.classList.toggle('selected', x === av));
       }
       const bg = e.target.closest('[data-bg]');
