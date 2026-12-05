@@ -1601,22 +1601,9 @@ class Desk:
         def permission(pid, data):
             title = data["toolCall"].get("title", "Tool request")
             options = data.get("options") or []
-            mode_row = self.db.execute("SELECT COALESCE(edit_mode,'default') FROM bots WHERE id=?", (bot["id"],)).fetchone()
-            mode = mode_row[0] if mode_row else "default"
-            allow_opt = next((o for o in options if any(w in (o.get("name") or "").lower() for w in ("allow", "approve", "yes"))), None)
-            is_edit = any(w in title.lower() for w in ("edit", "write", "patch", "file", "create"))
-            if allow_opt and run.get("worker") and (mode == "dont_ask" or (mode == "accept_edits" and is_edit)):
-                self.db.execute(
-                    "INSERT OR REPLACE INTO permission_receipts VALUES(?,?,?,?)",
-                    (key, str(pid), f"{allow_opt['name']} ({mode})", title),
-                )
-                asyncio.create_task(
-                    run["worker"].send(
-                        id=pid,
-                        result={"outcome": {"outcome": "selected", "optionId": allow_opt["optionId"]}},
-                    )
-                )
-                return
+            # Never auto-approve Hermes permission prompts in the host.
+            # Approval mode is communicated via ACP session/set_mode; any prompt
+            # Hermes still emits must be answered directly by the paired user.
             phase("Waiting for your permission")
             run["permissions"][str(pid)] = {
                 "id": pid,
@@ -1847,22 +1834,9 @@ class Desk:
         def permission(pid, data):
             title = data["toolCall"].get("title", "Tool request")
             options = data.get("options") or []
-            mode_row = self.db.execute("SELECT COALESCE(edit_mode,'default') FROM bots WHERE id=?", (bot["id"],)).fetchone()
-            mode = mode_row[0] if mode_row else "default"
-            allow_opt = next((o for o in options if any(w in (o.get("name") or "").lower() for w in ("allow", "approve", "yes"))), None)
-            is_edit = any(w in title.lower() for w in ("edit", "write", "patch", "file", "create"))
-            if allow_opt and run.get("worker") and (mode == "dont_ask" or (mode == "accept_edits" and is_edit)):
-                self.db.execute(
-                    "INSERT OR REPLACE INTO permission_receipts VALUES(?,?,?,?)",
-                    (key, str(pid), f"{allow_opt['name']} ({mode})", title),
-                )
-                asyncio.create_task(
-                    run["worker"].send(
-                        id=pid,
-                        result={"outcome": {"outcome": "selected", "optionId": allow_opt["optionId"]}},
-                    )
-                )
-                return
+            # Never auto-approve Hermes permission prompts in the host.
+            # Approval mode is communicated via ACP session/set_mode; any prompt
+            # Hermes still emits must be answered directly by the paired user.
             phase("Waiting for your permission")
             run["permissions"][str(pid)] = {
                 "id": pid,

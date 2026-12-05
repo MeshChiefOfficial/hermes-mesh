@@ -205,10 +205,10 @@ def doctor_extension(ext_dir, *, run_tests=True):
         except ValueError as exc:
             errors.append(str(exc))
 
-    # Static Python scan (skip tests/ for test-only helpers, scan all runtime .py files)
+    # Static Python scan (includes runtime .py files and tests/)
     py_errors = []
     for py_file in sorted(ext_dir.rglob("*.py")):
-        if ".versions" in py_file.parts or "__pycache__" in py_file.parts or "tests" in py_file.parts:
+        if ".versions" in py_file.parts or "__pycache__" in py_file.parts:
             continue
         py_errors.extend(_scan_python_ast(py_file, perms))
     errors.extend(py_errors)
@@ -223,14 +223,19 @@ def doctor_extension(ext_dir, *, run_tests=True):
     errors.extend(js_errors)
     checks.append({"name": "js_safety", "ok": not js_errors, "detail": "safe" if not js_errors else "; ".join(js_errors[:3])})
 
-    # Optional isolated test run
+    # Optional isolated test run (only executed after explicit user approval, with a minimal scrubbed env)
     tests_dir = ext_dir / "tests"
     if run_tests and tests_dir.is_dir() and not errors:
         test_files = sorted(tests_dir.glob("test_*.py"))
         if test_files:
             with tempfile.TemporaryDirectory(prefix="mesh-ext-test-") as tmp:
                 env = {
-                    **os.environ,
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": tmp,
+                    "TMPDIR": tmp,
+                    "LANG": os.environ.get("LANG", "C.UTF-8"),
+                    "LC_ALL": "C.UTF-8",
+                    "PYTHONNOUSERSITE": "1",
                     "PYTHONPATH": str(Path(__file__).resolve().parent) + os.pathsep + str(ext_dir),
                     "MESH_EXT_TEST_DIR": tmp,
                 }
@@ -533,7 +538,8 @@ class ExtensionManager:
                 dest.write_bytes(content)
             else:
                 dest.write_text(str(content), encoding="utf-8")
-        return doctor_extension(target, run_tests=True)
+        # Static verification only during staging; never execute staged code before user approval.
+        return doctor_extension(target, run_tests=False)
 
     def _snapshot_installed(self, ext_id):
         current = self.ext_dir / ext_id
@@ -756,7 +762,7 @@ class ExtensionManager:
             if staged.exists():
                 shutil.rmtree(staged)
             shutil.copytree(ext_root, staged, ignore=shutil.ignore_patterns(".versions", "__pycache__", "*.pyc"))
-            return doctor_extension(staged, run_tests=True)
+            return doctor_extension(staged, run_tests=False)
 
     def import_git(self, repo_url, subdir=""):
         """Clone a public HTTPS Git repository into .staging/ and run doctor checks (never auto-enables)."""
@@ -786,7 +792,7 @@ class ExtensionManager:
             if staged.exists():
                 shutil.rmtree(staged)
             shutil.copytree(source, staged, ignore=shutil.ignore_patterns(".git", ".versions", "__pycache__", "*.pyc"))
-            return doctor_extension(staged, run_tests=True)
+            return doctor_extension(staged, run_tests=False)
 
     def export_hermes_plugin(self, ext_id, dest_dir):
         """Export any Hermes Mesh extension as a standalone Hermes Plugin Store repository."""

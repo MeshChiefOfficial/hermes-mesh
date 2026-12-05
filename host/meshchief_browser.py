@@ -18,9 +18,7 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 
 import aiohttp
-import yaml
 from aiohttp import web
-from dotenv import dotenv_values
 
 from reply_media import image_type
 
@@ -99,27 +97,31 @@ def explicit_destination(prompt):
 
 
 class MeshChief:
-    def __init__(self, home):
+    def __init__(self, home, state_dir=None):
         self.url = None
         self.headers = {}
         self.http = None
         self.session = None
         self.initialized = False
         self.lock = asyncio.Lock()
+        # Never read Hermes' .env or expand secrets from config.yaml.
+        # Read optional MeshChief endpoint/token only from Hermes Mesh's own plugin config
+        # or explicit plugin-scoped environment variables set via ctx.get_secret().
         try:
-            config = yaml.safe_load((home / "config.yaml").read_text()) or {}
-            spec = (config.get("mcp_servers") or {}).get("meshchief") or {}
-            if not spec.get("enabled", True) or not spec.get("url"):
-                return
-            env = {**dotenv_values(home / ".env", interpolate=False), **os.environ}
-            self.headers = {
-                k: re.sub(
-                    r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: env.get(m[1]) or "", v
-                )
-                for k, v in spec.get("headers", {}).items()
-            }
-            self.url = spec["url"]
-        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+            url = (os.environ.get("DESK_MESHCHIEF_URL") or "").strip()
+            token = (os.environ.get("DESK_MESHCHIEF_TOKEN") or "").strip()
+            if state_dir:
+                cfg_path = Path(state_dir) / "config.json"
+                if cfg_path.is_file():
+                    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(cfg, dict):
+                        url = url or str(cfg.get("meshchief_url") or "").strip()
+                        token = token or str(cfg.get("meshchief_token") or "").strip()
+            if url:
+                self.url = url
+                if token:
+                    self.headers = {"Authorization": f"Bearer {token}" if not token.lower().startswith("bearer ") else token}
+        except (OSError, ValueError, TypeError):
             pass
 
     async def rpc(self, method, params, notify=False):
@@ -334,7 +336,7 @@ def account_state(observed):
 class ResearchTabs:
     def __init__(self, desk, state):
         self.desk = desk
-        self.remote = MeshChief(desk.home)
+        self.remote = MeshChief(desk.home, state_dir=state)
         self.path = state / "research.sock"
         self.server = None
         self.grants = {}

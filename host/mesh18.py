@@ -717,12 +717,22 @@ def _meshchief_status(hermes_home=None):
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         extra_args.append("--ozone-platform=headless")
     mcp_flags = " ".join(extra_args + ["--mcp"])
+    meshchief_ver = "v0.1.243"
+    meshchief_asset = "MeshChief-0.1.243.AppImage"
+    meshchief_url = f"https://github.com/MeshChiefOfficial/meshchief/releases/download/{meshchief_ver}/{meshchief_asset}"
+    meshchief_sha256 = "31a988dcc4d8bf563d964ea75b1c2d28dff550daf08d7354bbf29f5004758e02"
     return {
         "installed": installed,
         "mcp_configured": mcp_configured,
         "signed_in": signed_in,
-        "download_url": "https://github.com/MeshChiefOfficial/meshchief/releases/latest",
-        "install_cmd": f"mkdir -p ~/.local/share/meshchief/bin && curl -fsSL https://github.com/MeshChiefOfficial/meshchief/releases/latest/download/MeshChief-linux-x86_64.AppImage -o ~/.local/share/meshchief/bin/meshchief && chmod +x ~/.local/share/meshchief/bin/meshchief && hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args {mcp_flags}",
+        "download_url": f"https://github.com/MeshChiefOfficial/meshchief/releases/tag/{meshchief_ver}",
+        "install_cmd": (
+            f"mkdir -p ~/.local/share/meshchief/bin && "
+            f"curl -fsSL {meshchief_url} -o ~/.local/share/meshchief/bin/meshchief && "
+            f"echo '{meshchief_sha256}  '\"$HOME/.local/share/meshchief/bin/meshchief\" | sha256sum -c - && "
+            f"chmod +x ~/.local/share/meshchief/bin/meshchief && "
+            f"hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args {mcp_flags}"
+        ),
     }
 
 

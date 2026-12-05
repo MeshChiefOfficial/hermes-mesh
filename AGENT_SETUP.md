@@ -4,7 +4,7 @@ This runbook is written for AI agents (Hermes Agent, Claude Code, Codex, OpenCla
 
 ## Prerequisites
 - Linux or macOS host with Python 3.11+ and `hermes` CLI installed.
-- Optional (recommended): [MeshChief Desktop](https://meshchief.com/download/) installed for live browser tabs, 1-tap phone takeover, and MCP browser control.
+- Optional (recommended): [MeshChief Desktop](https://meshchief.com/download/) (**closed-source** optional companion binary) installed for live browser tabs, 1-tap phone takeover, and MCP browser control.
 
 ## Step-by-Step Autonomous Procedure
 
@@ -15,9 +15,12 @@ if hermes mcp list 2>/dev/null | grep -qi meshchief; then
   echo "MeshChief MCP is already configured."
 else
   MESHCHIEF_BIN=$(command -v meshchief || echo "$HOME/.local/share/meshchief/bin/meshchief")
+  MESHCHIEF_URL="https://github.com/MeshChiefOfficial/meshchief/releases/download/v0.1.243/MeshChief-0.1.243.AppImage"
+  MESHCHIEF_SHA256="31a988dcc4d8bf563d964ea75b1c2d28dff550daf08d7354bbf29f5004758e02"
   if [ ! -x "$MESHCHIEF_BIN" ]; then
     mkdir -p "$HOME/.local/share/meshchief/bin"
-    curl -fsSL https://github.com/MeshChiefOfficial/meshchief/releases/latest/download/MeshChief-linux-x86_64.AppImage -o "$MESHCHIEF_BIN"
+    curl -fsSL "$MESHCHIEF_URL" -o "$MESHCHIEF_BIN"
+    echo "$MESHCHIEF_SHA256  $MESHCHIEF_BIN" | sha256sum -c -
     chmod +x "$MESHCHIEF_BIN"
   fi
   ARGS="--mcp"
@@ -26,7 +29,7 @@ else
   hermes mcp add meshchief --command "$MESHCHIEF_BIN" --args $ARGS
 fi
 ```
-- **Downloads (GitHub Releases, zero source code):** https://github.com/MeshChiefOfficial/meshchief/releases/latest
+- **Pinned release (closed-source binary):** https://github.com/MeshChiefOfficial/meshchief/releases/tag/v0.1.243 (SHA-256 verified above before `chmod +x`)
 - **No account required for local browsing.** Sign in with email (6-digit code) in MeshChief **Settings → MeshChief account** only when connecting your phone or other computers.
 > **Browser routing & escalation ladder for agents:**
 > 1. **Tier 1 — Lightweight / Headless (default for lookups):** For quick info lookup or reading public pages, use headless/fetch on the bot's **Primary Browser Device** (`host` by default, where Hermes runs).
