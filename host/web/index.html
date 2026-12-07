@@ -1,8 +1,8 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#292731"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><title>Hermes Mesh</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="stylesheet" href="/style.css"></head><body>
-<main class="shell"><section id="gate" hidden><div class="gate-card"><img src="/icon-192.png" alt="" width="48" height="48"><h1>Connect your device</h1><p>Send <code>/mesh open</code> in your Hermes chat (Telegram, Discord, or CLI) for a 1-tap sign-in link, or enter a one-time code from <code>hermes mesh pair</code> below.</p>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#292731"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><title>Hermes Mesh</title><link rel="manifest" href="/manifest.webmanifest?v=2.0.33"><link rel="icon" type="image/svg+xml" href="/icon.svg?v=2.0.33"><link rel="icon" href="/icon-192.png?v=2.0.33"><link rel="apple-touch-icon" href="/icon-192.png?v=2.0.33"><link rel="stylesheet" href="/style.css"></head><body>
+<main class="shell"><section id="gate" hidden><div class="gate-card"><svg class="hm-brand-logo" width="48" height="48" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="var(--accent-soft, rgba(139,92,246,0.16))" stroke="var(--accent, #8b5cf6)" stroke-width="2.5"/><g stroke="var(--accent, #8b5cf6)" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"><polygon points="32,12 50,22 50,42 32,52 14,42 14,22"/><line x1="32" y1="12" x2="32" y2="52"/><line x1="14" y1="22" x2="50" y2="42"/><line x1="50" y1="22" x2="14" y2="42"/></g><g fill="var(--accent, #8b5cf6)"><circle cx="32" cy="12" r="3.2"/><circle cx="50" cy="22" r="3.2"/><circle cx="50" cy="42" r="3.2"/><circle cx="32" cy="52" r="3.2"/><circle cx="14" cy="42" r="3.2"/><circle cx="14" cy="22" r="3.2"/><circle cx="32" cy="32" r="4"/></g></svg><h1>Connect your device</h1><p>Send <code>/mesh open</code> in your Hermes chat (Telegram, Discord, or CLI) for a 1-tap sign-in link, or enter a one-time code from <code>hermes mesh pair</code> below.</p>
 <form id="pair"><label>Pairing code<input id="code" maxlength="32" autocomplete="one-time-code" required></label><label>Device name<input id="device" maxlength="80" placeholder="My phone"></label><button class="primary">Pair this device</button> <a id="open-app" class="ghost-btn" hidden>Open in Android app</a></form></div></section>
 <div class="workspace"><section id="home" hidden>
-<header class="brand"><img src="/icon-192.png" alt="" width="30" height="30"><strong>Hermes Mesh</strong><button id="new" class="glyph" hidden aria-label="New bot" title="New bot"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button id="settings" class="glyph" hidden aria-label="Settings" title="Settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></header>
+<header class="brand"><svg class="hm-brand-logo" width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="var(--accent-soft, rgba(139,92,246,0.16))" stroke="var(--accent, #8b5cf6)" stroke-width="2.5"/><g stroke="var(--accent, #8b5cf6)" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"><polygon points="32,12 50,22 50,42 32,52 14,42 14,22"/><line x1="32" y1="12" x2="32" y2="52"/><line x1="14" y1="22" x2="50" y2="42"/><line x1="50" y1="22" x2="14" y2="42"/></g><g fill="var(--accent, #8b5cf6)"><circle cx="32" cy="12" r="3.2"/><circle cx="50" cy="22" r="3.2"/><circle cx="50" cy="42" r="3.2"/><circle cx="32" cy="52" r="3.2"/><circle cx="14" cy="42" r="3.2"/><circle cx="14" cy="22" r="3.2"/><circle cx="32" cy="32" r="4"/></g></svg><strong>Hermes Mesh</strong><button id="new" class="glyph" hidden aria-label="New bot" title="New bot"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button id="settings" class="glyph" hidden aria-label="Settings" title="Settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></header>
 <aside id="pwa-strip" class="install-strip" hidden><div class="install-copy"><strong>Install Hermes Mesh</strong><small id="pwa-tip"></small></div><button id="pwa-install-btn" type="button" class="primary small" hidden>Install app</button><button id="pwa-dismiss" type="button" class="glyph" aria-label="Dismiss install banner"><svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></aside>
 <nav id="rail-tabs" class="seg-tabs" role="tablist" aria-label="Workspace sections"><button type="button" role="tab" data-tab="bots" aria-selected="true">Bots</button><button type="button" role="tab" data-tab="decisions" aria-selected="false">Decisions <span id="decisions-badge" class="tab-badge" hidden>0</span></button><button type="button" role="tab" data-tab="studio" aria-selected="false">Studio</button></nav>
 <div id="tab-bots" role="tabpanel">
@@ -22,8 +22,9 @@
 <div id="tab-studio" role="tabpanel" hidden><section id="app-studio"><header class="studio-head"><h2>App Studio</h2><button type="button" id="open-extensions" class="small">Extensions</button></header><p class="note studio-intro">Special bots that manage your Hermes host, snapshots, Safe Mode, and custom app extensions.</p><div id="studio-bots" class="roster"></div></section></div>
 <footer class="rail-foot"><span id="connection" class="conn-pill" role="status"></span><span id="host-strip" class="host-strip"></span></footer>
 </section>
-<section id="desktop-welcome" class="desktop-stage" hidden aria-label="Workspace overview"><div id="desk-decisions" class="desk-decisions" hidden><div class="section-bar"><h2>Decisions</h2><button id="desk-new-decision" type="button" class="small">+ New</button></div></div><div class="welcome-card"><img src="/icon-192.png" alt="" width="48" height="48"><h2>Hermes Mesh</h2><p id="welcome-summary" class="note">Select a bot from the left rail to start chatting, review pending decisions, or customize your workspace with System &amp; Plugin bots.</p><div id="welcome-stats" class="welcome-stats"></div><div class="welcome-actions"><button id="welcome-resume" type="button" class="primary" hidden>Resume last bot</button><button id="welcome-new" type="button">+ New bot</button><button id="welcome-decisions" type="button">Decisions</button><button id="welcome-studio" type="button">App Studio</button></div></div><div id="desk-digest" class="desk-digest"></div></section>
-<section id="chat" hidden><header class="chat-bar"><button id="back" class="glyph" aria-label="All bots"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div class="identity"><span id="chat-avatar" class="avatar slate" aria-hidden="true">H</span><div class="identity-copy"><h1 id="title"></h1><small id="project-ready" role="status"></small></div></div><button id="voice-call" type="button" class="glyph call-btn" aria-label="Start voice call" title="Talk-by-talk voice call"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button><button id="board" class="small board-btn"><svg class="ico xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="14" rx="1.5"/></svg><span>Board</span></button><button id="chat-more" type="button" class="glyph" aria-label="Chat tools" title="Chat tools"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg></button></header>
+<section id="desktop-welcome" class="desktop-stage" hidden aria-label="Workspace overview"><div id="desk-decisions" class="desk-decisions" hidden><div class="section-bar"><h2>Decisions</h2><button id="desk-new-decision" type="button" class="small">+ New</button></div></div><div class="welcome-card"><svg class="hm-brand-logo" width="48" height="48" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="var(--accent-soft, rgba(139,92,246,0.16))" stroke="var(--accent, #8b5cf6)" stroke-width="2.5"/><g stroke="var(--accent, #8b5cf6)" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"><polygon points="32,12 50,22 50,42 32,52 14,42 14,22"/><line x1="32" y1="12" x2="32" y2="52"/><line x1="14" y1="22" x2="50" y2="42"/><line x1="50" y1="22" x2="14" y2="42"/></g><g fill="var(--accent, #8b5cf6)"><circle cx="32" cy="12" r="3.2"/><circle cx="50" cy="22" r="3.2"/><circle cx="50" cy="42" r="3.2"/><circle cx="32" cy="52" r="3.2"/><circle cx="14" cy="42" r="3.2"/><circle cx="14" cy="22" r="3.2"/><circle cx="32" cy="32" r="4"/></g></svg><h2>Hermes Mesh</h2><p id="welcome-summary" class="note">Select a bot from the left rail to start chatting, review pending decisions, or customize your workspace with System &amp; Plugin bots.</p><div id="welcome-stats" class="welcome-stats"></div><div class="welcome-actions"><button id="welcome-resume" type="button" class="primary" hidden>Resume last bot</button><button id="welcome-new" type="button">+ New bot</button><button id="welcome-decisions" type="button">Decisions</button><button id="welcome-studio" type="button">App Studio</button></div></div><div id="desk-digest" class="desk-digest"></div></section>
+<section id="m18-desktop-stage" class="m18-desktop-stage" hidden aria-label="Remote Desktop Viewer"><header class="m18-dstage-bar"><button type="button" id="m18-dstage-back" class="glyph m18-dstage-back" aria-label="Back to sidebar">←</button><div class="m18-dstage-id"><span id="m18-dstage-dot" class="m18-desk-dot is-on"></span><div><strong id="m18-dstage-title">Remote Desktop</strong><small id="m18-dstage-sub"></small></div></div><div class="m18-dstage-actions"><button type="button" id="m18-dstage-reload" class="small">Reload</button><button type="button" id="m18-dstage-fs" class="small">Fullscreen</button><a id="m18-dstage-popout" class="small m18-dstage-link" target="_blank" rel="noopener noreferrer">Pop out ↗</a><button type="button" id="m18-dstage-close" class="small">✕</button></div></header><iframe id="m18-desktop-frame" class="m18-desktop-frame" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe></section>
+<section id="chat" hidden><header class="chat-bar"><button id="back" class="glyph" aria-label="All bots"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div class="identity"><span id="chat-avatar" class="avatar slate" aria-hidden="true">H</span><div class="identity-copy"><h1 id="title"></h1><small id="project-ready" role="status"></small></div></div><button id="chat-profile-pill" type="button" class="chat-profile-pill" hidden title="Open this bot's dedicated MeshChief browser profile"></button><button id="voice-call" type="button" class="glyph call-btn" aria-label="Start voice call" title="Talk-by-talk voice call"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button><button id="board" class="small board-btn"><svg class="ico xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="14" rx="1.5"/></svg><span>Board</span></button><button id="chat-more" type="button" class="glyph" aria-label="Chat tools" title="Chat tools"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg></button></header>
 <section id="call-bar" class="call-bar" hidden aria-live="polite"><div class="voice-wave call-wave" id="call-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div><div class="call-copy"><strong id="call-state">Voice call</strong><small id="call-hint">Speak naturally — full Hermes tools enabled</small></div><button id="call-action" type="button" class="small">Send now</button><button id="call-end" type="button" class="small danger">End</button></section>
 <details id="task-status" class="pinned-status" hidden><summary><span class="ps-icon" aria-hidden="true">!</span><span class="ps-copy"><strong class="ps-head"></strong><small class="ps-sub"></small></span></summary><div class="ps-body"></div></details>
 <section id="agent-preview" hidden aria-label="MeshChief research tab">
@@ -58,11 +59,23 @@
       <header class="agent-head">
         <div class="agent-head-id">
           <span class="agent-head-ico" aria-hidden="true"><svg class="ico sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
-          <div><small>MeshChief</small><h2 id="agent-tab-heading">Agent tab</h2></div>
+          <div><small>MeshChief</small><h2 id="agent-tab-heading">Browser</h2></div>
         </div>
         <span id="agent-control-state" class="agent-pill"></span>
         <button type="button" class="glyph dismiss" aria-label="Return to chat"><svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </header>
+      <div class="agent-mode-tabs" role="tablist">
+        <button type="button" id="agent-view-tabs" class="agent-mode-btn active" role="tab" aria-selected="true">Tabs <span id="agent-tabs-count" class="agent-tabs-count">0</span></button>
+        <button type="button" id="agent-view-settings" class="agent-mode-btn" role="tab" aria-selected="false">Settings</button>
+      </div>
+      <div id="agent-tabs-panel">
+      <div class="agent-tabs-strip-wrap">
+        <div id="agent-tabs-bar" class="agent-tabs-bar" role="list"></div>
+        <div id="agent-tabs-scope-pill" class="agent-scope-pill" role="group" aria-label="Tab filter">
+          <button type="button" id="agent-scope-mine" class="agent-scope-opt active" aria-pressed="true">This bot</button>
+          <button type="button" id="agent-scope-all" class="agent-scope-opt" aria-pressed="false">All</button>
+        </div>
+      </div>
       <section class="agent-viewport">
         <div class="agent-chrome">
           <div class="agent-chrome-copy">
@@ -78,13 +91,14 @@
       <div class="agent-actions">
         <button type="button" id="agent-take" class="primary small" hidden>Take control</button>
         <button id="focus-agent-tab" class="small" type="button" hidden>Show on host</button>
-        <a id="phone-browser" class="small" target="_blank" rel="noopener noreferrer" hidden>Open in browser</a>
+        <a id="phone-browser" class="small" rel="noopener noreferrer" hidden>Open in MeshChief</a>
         <button type="button" id="agent-copy-url" class="ghost-btn small" hidden>Copy link</button>
       </div>
       <div id="agent-owner-tools" class="agent-owner-card" hidden>
         <p id="agent-owner-hint"></p>
         <div class="owner-buttons">
-          <button type="button" id="agent-release" class="primary small">Give back to Hermes</button>
+          <button type="button" id="agent-done-continue" class="primary small agent-done-btn">✓ Done — Hand Back &amp; Continue</button>
+          <button type="button" id="agent-release" class="small">Give back only</button>
           <button type="button" id="agent-scroll-up" class="small">Scroll up</button>
           <button type="button" id="agent-scroll-down" class="small">Scroll down</button>
           <button type="button" id="agent-fields" class="small">Type in a field</button>
@@ -105,6 +119,73 @@
           <button class="primary small" type="submit">Open</button>
         </div>
       </form>
+      </div>
+      <form id="agent-settings-panel" class="agent-settings-panel" hidden>
+        <div class="agent-presets" role="group" aria-label="Quick presets">
+          <span class="agent-presets-lbl">Quick preset:</span>
+          <button type="button" class="small agent-preset-btn" data-preset="read">Read only</button>
+          <button type="button" class="small agent-preset-btn" data-preset="supervised">Supervised</button>
+          <button type="button" class="small agent-preset-btn is-posting" data-preset="posting">Full Bot Posting</button>
+        </div>
+        <div class="agent-set-grid">
+          <label class="agent-set-field">
+            <span>Primary computer</span>
+            <select id="agent-set-primary"></select>
+          </label>
+          <label class="agent-set-field">
+            <span>Backup computer (if offline)</span>
+            <select id="agent-set-backup"></select>
+          </label>
+        </div>
+        <div class="agent-pair-card">
+          <div>
+            <strong>Pairing &amp; access</strong>
+            <small id="agent-pair-status">Accept once on both ends to grant this bot its agreed access level.</small>
+          </div>
+          <button type="button" id="agent-pair-btn" class="small">Pair &amp; check access</button>
+        </div>
+        <div class="agent-set-grid">
+          <label class="agent-set-field">
+            <span>Browser access level</span>
+            <select id="agent-set-mode">
+              <option value="act">Autonomous — Act (recommended for bots)</option>
+              <option value="approval">Ask me before clicking</option>
+              <option value="read">Read only</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+          <label class="agent-set-field">
+            <span>Upload policy</span>
+            <select id="agent-set-upload">
+              <option value="off">Off (uploads disabled)</option>
+              <option value="ask">On — Ask every time</option>
+              <option value="staging_auto">On — Auto-allow bot staging folder</option>
+            </select>
+          </label>
+          <label class="agent-set-field">
+            <span>Max upload size</span>
+            <select id="agent-set-maxmb">
+              <option value="10">10 MB</option>
+              <option value="25">25 MB (default)</option>
+              <option value="50">50 MB</option>
+              <option value="100">100 MB</option>
+              <option value="200">200 MB</option>
+            </select>
+          </label>
+          <label class="agent-set-check">
+            <input type="checkbox" id="agent-set-auto">
+            <span>Auto-approve routine tasks in this profile</span>
+          </label>
+        </div>
+        <div class="agent-set-meta">
+          <div><small>Bot staging folder</small><code id="agent-set-folder"></code></div>
+          <div class="agent-set-soon"><small>Payment &amp; card resources</small><span class="agent-soon-pill">Coming soon</span></div>
+        </div>
+        <p id="agent-set-feedback" class="agent-feedback" role="status" hidden></p>
+        <div class="agent-set-actions">
+          <button type="submit" id="agent-set-save" class="primary small">Save browser settings</button>
+        </div>
+      </form>
     </dialog><dialog id="share-page-dialog" aria-labelledby="share-page-title">
       <h2 id="share-page-title">Bring a page into chat</h2>
       <p id="shared-page-url"></p><blockquote id="shared-page-excerpt" hidden></blockquote>
@@ -112,4 +193,4 @@
       <button type="button" id="add-shared-page" class="small-button">Add to draft</button>
       <button type="button" class="small-button dismiss">Cancel</button>
     </dialog>
-<link rel="stylesheet" href="/mesh18.css?v=1.9.10"><script src="/markdown-it.min.js"></script><script src="/ui.js?v=1.9.10"></script><script src="/replies.js"></script><script src="/browser.js"></script><script src="/mesh18.js?v=1.9.10"></script></body></html>
+<link rel="stylesheet" href="/mesh18.css?v=2.0.51"><script src="/markdown-it.min.js"></script><script src="/ui.js?v=2.0.51"></script><script src="/replies.js"></script><script src="/browser.js?v=2.0.51"></script><script src="/mesh18.js?v=2.0.51"></script><script src="/v2-features.js?v=2.0.51"></script></body></html>

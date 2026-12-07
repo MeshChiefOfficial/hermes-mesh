@@ -1,6 +1,6 @@
 manifest_version: 2
 name: hermes-mesh
-version: "1.10.0"
+version: "2.0.0"
 kind: standalone
 description: >-
   Mobile and web companion for Hermes Agent with project chats, bot avatars and

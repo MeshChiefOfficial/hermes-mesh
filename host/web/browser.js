@@ -8,13 +8,9 @@ function publicPage(value) {
   }catch{return "";}
 }
 function meshChiefUrl(href) {
-  if (!href || hasMiniBrowser() || !/Android/i.test(navigator.userAgent)) return href;
-  try {
-    const u = new URL(href);
-    const scheme = u.protocol.replace(":", "");
-    const rest = u.host + u.pathname + u.search + u.hash;
-    return `intent://${rest}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=dev.orbit.companion;S.browser_fallback_url=${encodeURIComponent(href)};end`;
-  } catch { return href; }
+  // Never emit raw intent:// URIs — Android WebView rejects them with ERR_UNKNOWN_URL_SCHEME.
+  // Plain https:// links are routed cleanly to MeshChief Android by MainActivity.shouldOverrideUrlLoading.
+  return href || "";
 }
 const browserButton=$("#open-browser");
 function hasMiniBrowser(){return miniVersion && (+miniVersion[1]>1 || (+miniVersion[1]===1 && +miniVersion[2]>=6));}
@@ -23,6 +19,120 @@ const agentTab = (() => {
   let bot = null, generation = 0, pending = null, hasTab = false, dismissed = false;
   const address = $("#agent-address"), frame = $("#agent-frame"), phoneLink = $("#phone-browser");
   let current = null, control = null, host = "", lastContact = 0, stale = true;
+  let allTabs = [], allHosts = [], botSettings = null, showAllTabs = false, modalMode = "tabs", settingsDirty = false;
+
+  function setModalMode(mode) {
+    modalMode = mode === "settings" ? "settings" : "tabs";
+    const tabsPanel = $("#agent-tabs-panel"), setPanel = $("#agent-settings-panel");
+    const btnTabs = $("#agent-view-tabs"), btnSet = $("#agent-view-settings");
+    if (tabsPanel) tabsPanel.hidden = modalMode !== "tabs";
+    if (setPanel) setPanel.hidden = modalMode !== "settings";
+    if (btnTabs) { btnTabs.classList.toggle("active", modalMode === "tabs"); btnTabs.setAttribute("aria-selected", String(modalMode === "tabs")); }
+    if (btnSet) { btnSet.classList.toggle("active", modalMode === "settings"); btnSet.setAttribute("aria-selected", String(modalMode === "settings")); }
+    if (modalMode === "settings") { settingsDirty = false; renderSettings(); load(null, true); }
+  }
+
+  function renderTabsBar() {
+    const bar = $("#agent-tabs-bar"), countEl = $("#agent-tabs-count");
+    const mineBtn = $("#agent-scope-mine"), allBtn = $("#agent-scope-all"), pill = $("#agent-tabs-scope-pill");
+    if (!bar) return;
+    const mineTabs = allTabs.filter(t => t.mine);
+    const list = showAllTabs ? allTabs : mineTabs;
+    if (countEl) countEl.textContent = String(showAllTabs ? allTabs.length : mineTabs.length);
+    if (mineBtn) {
+      mineBtn.textContent = `This bot (${mineTabs.length})`;
+      mineBtn.classList.toggle("active", !showAllTabs);
+      mineBtn.setAttribute("aria-pressed", String(!showAllTabs));
+    }
+    if (allBtn) {
+      allBtn.textContent = `All (${allTabs.length})`;
+      allBtn.classList.toggle("active", showAllTabs);
+      allBtn.setAttribute("aria-pressed", String(showAllTabs));
+    }
+    if (pill) pill.classList.toggle("is-all", showAllTabs);
+    bar.replaceChildren();
+    if (!list.length) {
+      const empty = document.createElement("span");
+      empty.className = "agent-tabs-empty";
+      empty.textContent = allTabs.length ? "No open tabs in this bot’s profile yet" : "No open tabs on MeshChief";
+      bar.append(empty);
+      return;
+    }
+    for (const t of list) {
+      const item = document.createElement("div");
+      item.className = "agent-tab-chip" + (current?.tab === t.id ? " active" : "") + (t.asleep ? " asleep" : "") + (!t.mine ? " other-profile" : "");
+      item.setAttribute("role", "listitem");
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "agent-tab-chip-btn";
+      pick.title = (t.url || t.title) + (!t.mine ? " (other profile — approval required)" : "");
+      if (t.profileName) {
+        const badge = document.createElement("span");
+        badge.className = "agent-tab-prof";
+        badge.textContent = (!t.mine ? "🔒 " : "") + t.profileName;
+        if (t.profileColor) badge.style.setProperty("--prof-color", t.profileColor);
+        pick.append(badge);
+      }
+      const title = document.createElement("span");
+      title.className = "agent-tab-chip-title";
+      title.textContent = t.title || t.url || "Tab";
+      pick.append(title);
+      pick.onclick = () => {
+        if (!t.mine) {
+          const ok = window.confirm(`Allow ${bot?.name || "this bot"} to access "${t.title || t.url}" from the ${t.profileName || "other"} profile?\n\nBots normally only access their own isolated profile unless you approve.`);
+          if (!ok) return;
+          load({action: "select_tab", tabId: t.id, allowCrossProfile: true});
+          return;
+        }
+        load({action: "select_tab", tabId: t.id});
+      };
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "agent-tab-chip-close";
+      close.textContent = "×";
+      close.title = "Close tab";
+      close.onclick = e => { e.stopPropagation(); load({action: "close_tab", tabId: t.id}); };
+      item.append(pick, close);
+      bar.append(item);
+    }
+  }
+
+  function renderSettings() {
+    const primarySel = $("#agent-set-primary"), backupSel = $("#agent-set-backup");
+    if (!primarySel || !backupSel) return;
+    const cfg = botSettings || {primary_host: "", backup_host: "", access_mode: "act", upload_policy: "ask", upload_max_mb: 25, auto_approve_tasks: true, upload_folder: ""};
+    const hosts = allHosts.length ? allHosts : [{id: "", name: host || "This server", isLocal: true, online: true}];
+    const makeOpts = (includeNone) => {
+      const opts = [];
+      if (includeNone) opts.push(new Option("None (no failover)", ""));
+      for (const h of hosts) {
+        const label = h.isLocal
+          ? `${h.name} (This server · Default) · ${h.online ? "Online" : "Offline"}`
+          : `${h.name} · ${h.online ? "Online" : "Offline"}`;
+        opts.push(new Option(label, h.isLocal ? "" : h.id));
+      }
+      return opts;
+    };
+    const prevPrimary = cfg.primary_host || "";
+    const prevBackup = cfg.backup_host || "";
+    primarySel.replaceChildren(...makeOpts(false));
+    backupSel.replaceChildren(...makeOpts(true));
+    primarySel.value = [...primarySel.options].some(o => o.value === prevPrimary) ? prevPrimary : "";
+    backupSel.value = [...backupSel.options].some(o => o.value === prevBackup) ? prevBackup : "";
+    $("#agent-set-mode").value = cfg.access_mode || "act";
+    $("#agent-set-upload").value = cfg.upload_policy || "ask";
+    $("#agent-set-maxmb").value = String(cfg.upload_max_mb || 25);
+    $("#agent-set-auto").checked = cfg.auto_approve_tasks !== false;
+    $("#agent-set-folder").textContent = cfg.upload_folder || "";
+    const chosen = hosts.find(h => (h.isLocal ? "" : h.id) === primarySel.value) || hosts[0];
+    if ($("#agent-pair-status") && chosen) {
+      $("#agent-pair-status").textContent = chosen.isLocal
+        ? `${chosen.name} is paired locally (default host).`
+        : chosen.online
+          ? `${chosen.name} is paired and online — ready for ${cfg.access_mode || "act"} access.`
+          : `${chosen.name} is currently offline — backup host will be used automatically if configured.`;
+    }
+  }
 
   function clearFields() {
     $("#agent-type-form").hidden = true;
@@ -30,8 +140,9 @@ const agentTab = (() => {
     $("#agent-field").replaceChildren();
   }
   function feedback(message = "") {
-    $("#agent-control-message").textContent = message;
-    $("#agent-control-message").hidden = !message;
+    const clean = cleanNote(message);
+    $("#agent-control-message").textContent = clean;
+    $("#agent-control-message").hidden = !clean;
   }
 
   function image(selector, src) {
@@ -43,10 +154,12 @@ const agentTab = (() => {
 
   function cleanNote(raw) {
     if (!raw) return "";
+    if (/code:protected_control/i.test(raw))
+      return "This sign-in or password button is protected by MeshChief. Sign in directly inside MeshChief Live (or on your desktop), then hand the tab back to Hermes.";
     if (/code:control_refused|no painted frame/i.test(raw))
       return "Live image paused on the host browser. Tap Show on host or open the page below.";
     if (/^MeshChief:\s*code:/i.test(raw))
-      return raw.replace(/^MeshChief:\s*code:[a-z0-9_]+\s*/i, "").replace(/\s*See browser_guide.*$/i, "").trim() || "MeshChief could not capture a live image yet.";
+      return raw.replace(/^MeshChief:\s*code:[a-z0-9_]+\s*/i, "").replace(/\s*See browser_guide.*$/i, "").trim() || "MeshChief could not complete that action.";
     return raw;
   }
 
@@ -80,13 +193,24 @@ const agentTab = (() => {
     $("#agent-tab-status").textContent = status;
     const mine = !!control?.mine;
     const href = publicPage(tab?.url);
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    const deskHost = (location.hostname || host || "").split(".")[0];
     phoneLink.hidden = !href;
     if (href) {
-      const targetHref = meshChiefUrl(href);
-      phoneLink.href = targetHref;
-      if (hasMiniBrowser() || targetHref.startsWith("intent://")) phoneLink.removeAttribute("target");
-      else phoneLink.setAttribute("target", "_blank");
-      phoneLink.textContent = targetHref.startsWith("intent://") ? "Open in MeshChief" : "Open in browser";
+      if (isAndroid || window.HermesNative) {
+        phoneLink.href = href;
+        if (hasMiniBrowser()) phoneLink.removeAttribute("target");
+        else phoneLink.setAttribute("target", "_blank");
+      } else {
+        const qp = new URLSearchParams();
+        if (deskHost) qp.set("host", deskHost);
+        if (tab?.tab) qp.set("tab", tab.tab);
+        qp.set("url", href);
+        qp.set("takeover", "1");
+        phoneLink.href = "meshchief://open?" + qp.toString();
+        phoneLink.removeAttribute("target");
+      }
+      phoneLink.textContent = "Open in MeshChief";
     } else {
       phoneLink.removeAttribute("href");
     }
@@ -139,8 +263,9 @@ const agentTab = (() => {
     return bot && !document.hidden && !$("#chat").hidden && !document.body.classList.contains("roster") && state.authenticated;
   }
 
-  async function load(command) {
-    if (!visible() || (!command && pending)) return;
+  async function load(command, withMeta = false) {
+    if (!visible()) return;
+    if (!command && pending && !withMeta) return;
     if (command && pending?.write) return;
     const token = {gen:generation, write:!!command};
     pending = token;
@@ -150,13 +275,32 @@ const agentTab = (() => {
       $("#agent-tab-status").textContent = "Contacting MeshChief…";
     }
     try {
-      const result = await api(url("research-tab" + (command ? "" : "?refresh=1"), bot), command);
+      const qs = command ? "" : ("?refresh=1" + (withMeta || modalMode === "settings" ? "&meta=1" : ""));
+      const result = await api(url("research-tab" + qs, bot), command);
       if (pending !== token || generation !== token.gen) return;
       if (result.tab?.url !== current?.url || result.control?.id !== control?.id) clearFields();
       lastContact = Date.now();
       host = result.host || "";
       current = result.tab;
       control = result.control;
+      if (Array.isArray(result.tabs)) allTabs = result.tabs;
+      if (Array.isArray(result.hosts)) allHosts = result.hosts;
+      if (result.settings) botSettings = result.settings;
+      if (result.settings_saved) {
+        botSettings = result.settings_saved;
+        settingsDirty = false;
+        const fb = $("#agent-set-feedback");
+        if (fb) {
+          fb.textContent = result.settings_saved.synced
+            ? "Saved & synced to MeshChief profile."
+            : "Saved browser settings for this bot.";
+          fb.hidden = false;
+        }
+      }
+      if (result.pair_result) {
+        const ps = $("#agent-pair-status");
+        if (ps) ps.textContent = result.pair_result.message || "";
+      }
       if (result.fields) {
         const choices = result.fields.map(f => new Option(f.label, f.id));
         $("#agent-field").replaceChildren(...choices);
@@ -165,6 +309,8 @@ const agentTab = (() => {
       }
       if (command?.action === "type") clearFields();
       hasTab = !!result.tab;
+      renderTabsBar();
+      if (!settingsDirty && (modalMode === "settings" || withMeta || result.settings_saved)) renderSettings();
       draw(result.tab, result.tab ? "" : result.configured
         ? "Ask this bot to research a question, or open a page below."
         : "Connect MeshChief in this host’s Hermes MCP settings to see its tab here.");
@@ -200,9 +346,62 @@ const agentTab = (() => {
   function expand() {
     if (!bot) return;
     dismissed = false;
+    showAllTabs = false;
+    setModalMode("tabs");
     if (!dialog.open) dialog.showModal();
-    load();
+    load(null, true);
   }
+
+  if ($("#agent-view-tabs")) $("#agent-view-tabs").onclick = () => setModalMode("tabs");
+  if ($("#agent-view-settings")) $("#agent-view-settings").onclick = () => setModalMode("settings");
+  if ($("#agent-scope-mine")) $("#agent-scope-mine").onclick = () => { showAllTabs = false; renderTabsBar(); };
+  if ($("#agent-scope-all")) $("#agent-scope-all").onclick = () => { showAllTabs = true; renderTabsBar(); };
+  if ($("#agent-settings-panel")) {
+    $("#agent-settings-panel").addEventListener("change", () => { settingsDirty = true; });
+    $("#agent-settings-panel").querySelectorAll(".agent-preset-btn").forEach(btn => {
+      btn.onclick = () => {
+        const p = btn.dataset.preset;
+        if (p === "read") {
+          $("#agent-set-mode").value = "read";
+          $("#agent-set-upload").value = "off";
+          $("#agent-set-auto").checked = false;
+        } else if (p === "supervised") {
+          $("#agent-set-mode").value = "approval";
+          $("#agent-set-upload").value = "ask";
+          $("#agent-set-auto").checked = false;
+        } else if (p === "posting") {
+          $("#agent-set-primary").value = "";
+          $("#agent-set-mode").value = "act";
+          $("#agent-set-upload").value = "staging_auto";
+          $("#agent-set-maxmb").value = "200";
+          $("#agent-set-auto").checked = true;
+        }
+        settingsDirty = false;
+        $("#agent-settings-panel").requestSubmit();
+      };
+    });
+    $("#agent-settings-panel").onsubmit = event => {
+      event.preventDefault();
+      const fb = $("#agent-set-feedback");
+      if (fb) fb.hidden = true;
+      load({
+        action: "save_settings",
+        primary_host: $("#agent-set-primary").value,
+        backup_host: $("#agent-set-backup").value,
+        access_mode: $("#agent-set-mode").value,
+        upload_policy: $("#agent-set-upload").value,
+        upload_max_mb: Number($("#agent-set-maxmb").value || 25),
+        auto_approve_tasks: $("#agent-set-auto").checked,
+      });
+    };
+  }
+  if ($("#agent-pair-btn")) $("#agent-pair-btn").onclick = () => {
+    load({
+      action: "pair_request",
+      host: $("#agent-set-primary").value,
+      access_mode: $("#agent-set-mode").value,
+    });
+  };
 
   browserButton.onclick = $("#expand-agent-tab").onclick = expand;
   $("#hide-agent-tab").onclick = () => { dismissed = true; preview.hidden = true; };
@@ -222,6 +421,15 @@ const agentTab = (() => {
   };
   $("#agent-take").onclick = () => owner("take");
   $("#agent-release").onclick = () => owner("release");
+  if ($("#agent-done-continue")) $("#agent-done-continue").onclick = async () => {
+    try { await owner("release"); } catch {}
+    if (dialog.open) dialog.close();
+    const msg = $("#message");
+    if (msg && !msg.value.trim()) {
+      msg.value = "I'm done in the browser — please continue.";
+      $("#compose")?.requestSubmit?.();
+    }
+  };
   $("#focus-agent-tab").onclick = () => control?.mine ? owner("take") : load({action:"focus"});
   $("#agent-scroll-up").onclick = () => owner("scroll", {x:0.5,y:0.5,delta:-580});
   $("#agent-scroll-down").onclick = () => owner("scroll", {x:0.5,y:0.5,delta:580});
@@ -278,7 +486,7 @@ const agentTab = (() => {
   };
   const tick = () => {
     if (current && !stale && Date.now()-lastContact>12000) draw(current,"Reconnecting to MeshChief…");
-    if (dialog.open || (hasTab && !dismissed)) load();
+    if ((dialog.open && modalMode !== "settings") || (!dialog.open && hasTab && !dismissed)) load();
   };
   window.addEventListener("offline",()=>{lastContact=0; if(current) draw(current,"Reconnecting to MeshChief…");});
   window.addEventListener("online",tick);

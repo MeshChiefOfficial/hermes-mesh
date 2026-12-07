@@ -15,7 +15,7 @@ import uuid
 
 import routines
 
-VERSION = "1.9.9"
+VERSION = "2.0.0"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -717,10 +717,10 @@ def _meshchief_status(hermes_home=None):
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         extra_args.append("--ozone-platform=headless")
     mcp_flags = " ".join(extra_args + ["--mcp"])
-    meshchief_ver = "v0.1.243"
-    meshchief_asset = "MeshChief-0.1.243.AppImage"
+    meshchief_ver = "v0.1.261"
+    meshchief_asset = "MeshChief-0.1.261.AppImage"
     meshchief_url = f"https://github.com/MeshChiefOfficial/meshchief/releases/download/{meshchief_ver}/{meshchief_asset}"
-    meshchief_sha256 = "31a988dcc4d8bf563d964ea75b1c2d28dff550daf08d7354bbf29f5004758e02"
+    meshchief_sha256 = "9f7748dae15431af5922168e1a8e91e796bf2b0f87c0c8c15dde6d4dd3d5fef9"
     return {
         "installed": installed,
         "mcp_configured": mcp_configured,

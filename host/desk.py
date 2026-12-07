@@ -1675,10 +1675,8 @@ class Desk:
                     + (f"\nOwner project notes:\n{note}\n" if note else "")
                 )
                 if self.research.server:
-                    exec_prompt = (
-                        "For web browsing or web research use the desk_research MCP tools so the owner can follow your MeshChief tab.\n\n"
-                        + exec_prompt
-                    )
+                    await self.research.ensure_bot_profile(bot["id"])
+                    exec_prompt = self.research.bot_prompt_context(bot["id"]) + exec_prompt
                 try:
                     reason, exec_raw = await self._run_stage(
                         bot, run, folder, saved, exec_prompt,
@@ -1895,10 +1893,8 @@ class Desk:
             if self.research.server:
                 grant, spec = self.research.grant(bot["id"], key)
                 worker.mcp_servers = [spec]
-                prompt = (
-                    "For web research use the desk_research tools so the owner can follow your MeshChief tab.\n"
-                    + prompt
-                )
+                await self.research.ensure_bot_profile(bot["id"])
+                prompt = self.research.bot_prompt_context(bot["id"]) + prompt
             if run.get("voice_mode"):
                 prompt = (
                     "[Voice call turn · speech-to-text input] Use any tools you need to actually check or complete "
@@ -2300,7 +2296,7 @@ def make_app(desk, origin):
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; img-src 'self' https: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "Content-Security-Policy": "default-src 'self'; frame-src 'self' https: http:; img-src 'self' https: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             }
         )
         return res

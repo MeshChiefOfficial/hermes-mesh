@@ -33,6 +33,10 @@
   function avatarUrl(file) {
     return file ? `/assets/avatars/${encodeURIComponent(file)}` : '/assets/avatars/builder.jpg';
   }
+  window.m18AvatarForBot = (botId) => {
+    const file = state.overview?.prefs?.[botId]?.avatar || (botId ? `gen-${botId}.svg` : '');
+    return file ? avatarUrl(file) : '';
+  };
 
   function bgUrl(file) {
     return file ? `/assets/backgrounds/${encodeURIComponent(file)}` : '';
@@ -96,18 +100,37 @@
         : 'MeshChief';
     const mcOk = ov.meshchief_installed !== false && ov.meshchief_signed_in !== false;
     bar.innerHTML = `
-      <div class="m18-bar-left">
-        <button type="button" class="m18-bar-btn ${workingCount ? 'is-active' : ''}" data-act="working">
-          <span class="m18-dot ${workingCount ? 'pulse' : ''}"></span>
-          <span>${workingCount ? `${workingCount} working` : 'Idle'}</span>
+      <div class="m18-status-top">
+        <div class="m18-bar-left">
+          <button type="button" class="m18-bar-btn ${workingCount ? 'is-active' : ''}" data-act="working">
+            <span class="m18-dot ${workingCount ? 'pulse' : ''}"></span>
+            <span>${workingCount ? `${workingCount} working` : 'Idle'}</span>
+          </button>
+          ${approvals ? `<button type="button" class="m18-bar-btn is-danger" data-act="approvals">${approvals} pending</button>` : ''}
+          ${failed ? `<button type="button" class="m18-bar-btn is-danger" data-act="failed">${failed} failed</button>` : ''}
+        </div>
+        <button type="button" class="m18-bar-btn m18-mc-pill ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc" title="MeshChief browser fleet">
+          <span>${mcLabel}${mcOk ? ' ✓' : ''}</span>
         </button>
-        ${approvals ? `<button type="button" class="m18-bar-btn is-danger" data-act="approvals">${approvals} pending</button>` : ''}
-        ${failed ? `<button type="button" class="m18-bar-btn is-danger" data-act="failed">${failed} failed</button>` : ''}
       </div>
-      <div class="m18-bar-right">
-        <button type="button" class="m18-bar-btn" data-act="timeline">Crons · ${crons}</button>
-        <button type="button" class="m18-bar-btn ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc">${mcLabel}${mcOk ? ' ✓' : ''}</button>
-        <button type="button" class="m18-bar-btn" data-act="menu" title="Tools &amp; settings">⚙</button>
+      <div class="m18-quick-grid" role="toolbar" aria-label="Workspace shortcuts">
+        <button type="button" class="m18-quick-btn" data-act="mcp" title="MCP Connectors Hub">
+          <span class="m18-q-ico" aria-hidden="true">🔌</span>
+          <span class="m18-q-lbl">MCP</span>
+        </button>
+        <button type="button" class="m18-quick-btn" data-act="inbox" title="Cron Inbox">
+          <span class="m18-q-ico" aria-hidden="true">📥</span>
+          <span class="m18-q-lbl">Inbox</span>
+        </button>
+        <button type="button" class="m18-quick-btn ${failed ? 'has-alert' : ''}" data-act="timeline" title="Scheduled Crons (${crons})">
+          <span class="m18-q-ico" aria-hidden="true">⏱</span>
+          <span class="m18-q-lbl">Crons</span>
+          <span class="m18-q-cnt">${crons}</span>
+        </button>
+        <button type="button" class="m18-quick-btn" data-act="menu" title="Workspace &amp; Extensions">
+          <span class="m18-q-ico" aria-hidden="true">⚙</span>
+          <span class="m18-q-lbl">Tools</span>
+        </button>
       </div>
     `;
     bar.onclick = e => {
@@ -115,12 +138,43 @@
       if (!btn) return;
       const act = btn.dataset.act;
       if (act === 'approvals') document.querySelector('#rail-tabs [data-tab="decisions"]')?.click();
+      else if (act === 'mcp') window.HermesV2?.openMcpHub?.();
+      else if (act === 'inbox') window.HermesV2?.openCronInbox?.();
       else if (act === 'timeline') openCronModal('');
       else if (act === 'failed') openCronModal('', { failedOnly: true });
       else if (act === 'get-mc') openMeshChiefSetupModal();
       else if (act === 'menu') openWorkspaceMenu();
       else if (act === 'working' && ov.working?.[0]) jumpToBot(ov.working[0].bot_id);
     };
+
+    // Prominent Home banner when MeshChief is not installed or not signed in yet
+    const showMcBanner = !ov.meshchief_installed || !ov.meshchief_signed_in;
+    let mcBanner = document.getElementById('m18-mc-cta');
+    if (showMcBanner) {
+      if (!mcBanner) {
+        mcBanner = document.createElement('div');
+        mcBanner.id = 'm18-mc-cta';
+        mcBanner.className = 'm18-apk-cta m18-mc-cta';
+        bar.insertAdjacentElement('afterend', mcBanner);
+      }
+      mcBanner.innerHTML = `
+        <div class="m18-apk-cta-copy">
+          <strong>${!ov.meshchief_installed ? 'Connect MeshChief Browser' : 'Sign in to MeshChief'}</strong>
+          <span>${!ov.meshchief_installed
+            ? 'Give your bots a real browser with isolated profiles and human takeover'
+            : 'Sign in once with your email to sync browsers, phone control, and bot logins'}</span>
+        </div>
+        <div class="m18-apk-cta-actions">
+          <button type="button" class="small primary" data-mc-act="open">${!ov.meshchief_installed ? 'Set up' : 'Sign in'}</button>
+        </div>
+      `;
+      mcBanner.onclick = e => {
+        const b = e.target.closest('[data-mc-act]');
+        if (b) openMeshChiefSetupModal();
+      };
+    } else if (mcBanner) {
+      mcBanner.remove();
+    }
 
     // Prominent Home banner for web users on hosts that can compile a Personal Phone App
     const showApkBanner = !window.HermesNative && ov.app_builder_ready && !localStorage.getItem('m18_hide_apk_cta');
@@ -130,7 +184,7 @@
         apkBanner = document.createElement('div');
         apkBanner.id = 'm18-apk-cta';
         apkBanner.className = 'm18-apk-cta';
-        bar.insertAdjacentElement('afterend', apkBanner);
+        (mcBanner || bar).insertAdjacentElement('afterend', apkBanner);
       }
       apkBanner.innerHTML = `
         <div class="m18-apk-cta-copy">
@@ -154,6 +208,231 @@
     } else if (apkBanner) {
       apkBanner.remove();
     }
+
+    // Separate "DESKTOPS & VNCS" section below SPECIAL BOTS
+    const oldConn = document.getElementById('m18-connect-accounts-row');
+    if (oldConn) oldConn.remove();
+    const studioSec = document.getElementById('home-studio');
+    if (studioSec) {
+      let deskSec = document.getElementById('m18-desktops-section');
+      if (!deskSec) {
+        deskSec = document.createElement('section');
+        deskSec.id = 'm18-desktops-section';
+        deskSec.className = 'm18-desktops-sec';
+        studioSec.insertAdjacentElement('afterend', deskSec);
+      }
+      const mcReady = !!(ov.meshchief_installed && ov.meshchief_signed_in);
+      deskSec.innerHTML = `
+        <div class="section-bar">
+          <h2 class="special-heading">🖥 Desktops &amp; VNCs</h2>
+          <button type="button" class="small" id="m18-desk-connect-btn">Connect</button>
+        </div>
+        <div id="m18-desktops-list" class="m18-desk-list">
+          <small class="m18-desk-loading">Loading desktops…</small>
+        </div>
+        <button type="button" class="small m18-sys-acct-btn" id="m18-sys-acct-btn">
+          ${mcReady ? 'Have System Bot connect accounts' : 'Have System Bot connect MeshChief &amp; VNC'}
+        </button>
+      `;
+      deskSec.querySelector('#m18-desk-connect-btn').onclick = () => openConnectAccountsModal();
+      deskSec.querySelector('#m18-sys-acct-btn').onclick = () => askSystemBotConnectAccounts();
+      loadSidebarDesktops(deskSec.querySelector('#m18-desktops-list'), ov);
+    }
+  }
+
+  let _deskSidebarLoadedAt = 0;
+  let _deskSidebarCache = null;
+  let _activeDesktopUrl = '';
+
+  function closeEmbeddedDesktop(restoreView = true) {
+    const stage = document.getElementById('m18-desktop-stage');
+    const iframe = document.getElementById('m18-desktop-frame');
+    if (!stage || stage.hidden) return;
+    stage.hidden = true;
+    _activeDesktopUrl = '';
+    if (iframe) iframe.src = 'about:blank';
+    document.querySelectorAll('.m18-desk-item.is-active').forEach(el => el.classList.remove('is-active'));
+    if (restoreView) {
+      const chat = document.getElementById('chat');
+      const welcome = document.getElementById('desktop-welcome');
+      if (window.innerWidth <= 820) {
+        document.body.classList.add('roster');
+      } else if (chat && chat.dataset.wasVisible === '1') {
+        chat.hidden = false;
+      } else if (welcome) {
+        welcome.hidden = false;
+      }
+    }
+  }
+
+  function openEmbeddedDesktop(d) {
+    if (!d || !d.url) return;
+    const stage = document.getElementById('m18-desktop-stage');
+    const iframe = document.getElementById('m18-desktop-frame');
+    const chat = document.getElementById('chat');
+    const welcome = document.getElementById('desktop-welcome');
+    if (!stage || !iframe) { window.open(d.url, '_blank', 'noopener'); return; }
+    if (chat) {
+      chat.dataset.wasVisible = chat.hidden ? '0' : '1';
+      chat.hidden = true;
+    }
+    if (welcome) welcome.hidden = true;
+    if (window.innerWidth <= 820) document.body.classList.remove('roster');
+    stage.hidden = false;
+    _activeDesktopUrl = d.url;
+    document.getElementById('m18-dstage-title').textContent = d.name || 'Remote Desktop';
+    document.getElementById('m18-dstage-sub').textContent = d.sub || '';
+    const dot = document.getElementById('m18-dstage-dot');
+    if (dot) dot.classList.toggle('is-on', !!d.online);
+    const pop = document.getElementById('m18-dstage-popout');
+    if (pop) pop.href = d.url;
+    iframe.src = d.url;
+    document.querySelectorAll('.m18-desk-item').forEach(el => {
+      el.classList.toggle('is-active', el.dataset.deskUrl === d.url);
+    });
+    // Wire stage controls once
+    if (!stage.dataset.wired) {
+      stage.dataset.wired = '1';
+      document.getElementById('m18-dstage-close').onclick = () => closeEmbeddedDesktop(true);
+      document.getElementById('m18-dstage-back').onclick = () => closeEmbeddedDesktop(true);
+      document.getElementById('m18-dstage-reload').onclick = () => {
+        if (_activeDesktopUrl) iframe.src = _activeDesktopUrl;
+      };
+      document.getElementById('m18-dstage-fs').onclick = () => {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else stage.requestFullscreen?.().catch(() => {});
+      };
+      // Automatically hide desktop stage whenever user selects any bot or rail tab
+      document.addEventListener('click', ev => {
+        if (stage.hidden) return;
+        if (ev.target.closest('#projects .bot-row, #home-studio-bots .bot-row, #rail-tabs button')) {
+          closeEmbeddedDesktop(false);
+        }
+      }, true);
+    }
+  }
+
+  async function loadSidebarDesktops(box, ov) {
+    if (!box) return;
+    const now = Date.now();
+    if (!_deskSidebarCache || now - _deskSidebarLoadedAt > 15000) {
+      const items = [];
+      try {
+        const res = await fetch('/api/ext/remote-desktops/desktops', { credentials: 'same-origin' });
+        if (res.ok) {
+          const data = await res.json();
+          for (const d of (data.desktops || [])) {
+            items.push({
+              name: d.name || 'Desktop',
+              sub: d.subtitle || d.note || d.kind || 'VNC',
+              online: !!d.online,
+              url: d.primary_url || d.url || d.direct_url || '',
+            });
+          }
+        }
+      } catch {}
+      _deskSidebarCache = items;
+      _deskSidebarLoadedAt = now;
+    }
+    const list = _deskSidebarCache || [];
+    if (!list.length) {
+      box.innerHTML = `<div class="m18-desk-empty">No VNCs or remote desktops listed yet — tap <b>Connect</b> above.</div>`;
+      return;
+    }
+    box.replaceChildren();
+    for (const d of list.slice(0, 6)) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'm18-desk-item' + (_activeDesktopUrl && _activeDesktopUrl === d.url ? ' is-active' : '');
+      row.dataset.deskUrl = d.url || '';
+      row.innerHTML = `
+        <span class="m18-desk-dot ${d.online ? 'is-on' : ''}"></span>
+        <span class="m18-desk-info">
+          <strong>${esc(d.name)}</strong>
+          <small>${esc(d.sub)}</small>
+        </span>
+        <span class="m18-desk-st">${d.online ? 'View' : 'Offline'}</span>
+      `;
+      row.onclick = () => openEmbeddedDesktop(d);
+      box.append(row);
+    }
+  }
+
+  function askSystemBotConnectAccounts() {
+    jumpToBot('system', 'Help me connect my PCs, VNC containers, and MeshChief browser accounts so my bots have remote access and can sign in smoothly. Please check what is already connected and guide me step-by-step for anything missing.');
+  }
+
+  function openConnectAccountsModal() {
+    const ov = state.overview || {};
+    const mcReady = !!(ov.meshchief_installed && ov.meshchief_signed_in);
+    const dlg = getOrMakeDialog('m18-connect-accounts-dialog');
+    dlg.innerHTML = `
+      <header class="m18-dlg-head">
+        <h2>Connect PCs, VNCs &amp; Accounts</h2>
+        <button type="button" class="small dismiss">Close</button>
+      </header>
+      <div class="m18-conn-block">
+        <strong>1. Let System Bot set it up</strong>
+        <p class="m18-cron-meta">Easiest option — System Bot checks your server, pairs MeshChief PCs, and configures VNC containers for you.</p>
+        <button type="button" class="primary small" id="m18-sys-connect-accts">Ask System Bot to connect PCs &amp; VNCs</button>
+      </div>
+      <div class="m18-conn-block">
+        <strong>2. MeshChief Browser (${mcReady ? 'Connected ✓' : 'Not signed in'})</strong>
+        <div class="m18-connect-actions">
+          <button type="button" class="small" id="m18-open-mc-hub">${mcReady ? 'MeshChief Account' : 'Sign in to MeshChief'}</button>
+          <button type="button" class="small" id="m18-open-active-br">Open Browser &amp; Tabs</button>
+          <button type="button" class="small" id="m18-open-mcp-hub">MCP Connectors</button>
+        </div>
+      </div>
+      <form class="m18-conn-block" id="m18-quick-vnc-form">
+        <strong>3. Quick-add a VNC / Remote Desktop URL</strong>
+        <div class="m18-quick-vnc-row">
+          <input type="text" id="m18-qvnc-name" placeholder="Name (e.g. My PC)" required maxlength="60">
+          <input type="url" id="m18-qvnc-url" placeholder="https://host:6080/vnc.html" required maxlength="1000">
+          <button type="submit" class="small primary">Add</button>
+        </div>
+        <small id="m18-qvnc-msg" class="m18-cron-meta" hidden></small>
+      </form>
+    `;
+    dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    dlg.querySelector('#m18-sys-connect-accts').onclick = () => { dlg.close(); askSystemBotConnectAccounts(); };
+    dlg.querySelector('#m18-open-mc-hub').onclick = () => { dlg.close(); openMeshChiefSetupModal(); };
+    dlg.querySelector('#m18-open-mcp-hub').onclick = () => { dlg.close(); window.HermesV2?.openMcpHub?.(); };
+    dlg.querySelector('#m18-open-active-br').onclick = () => {
+      dlg.close();
+      const ob = document.querySelector('#open-browser');
+      if (ob && !ob.hidden) ob.click();
+    };
+    const qForm = dlg.querySelector('#m18-quick-vnc-form');
+    if (qForm) qForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = dlg.querySelector('#m18-qvnc-msg');
+      const name = dlg.querySelector('#m18-qvnc-name').value.trim();
+      const url = dlg.querySelector('#m18-qvnc-url').value.trim();
+      try {
+        const res = await fetch('/api/ext/remote-desktops/desktops', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, url, kind: 'vnc_container' }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          msg.textContent = data.error || 'Could not add here — click "Ask System Bot" above to configure custom VNC hosts.';
+          msg.hidden = false;
+          return;
+        }
+        _deskSidebarLoadedAt = 0;
+        _deskSidebarCache = null;
+        const box = document.getElementById('m18-desktops-list');
+        if (box) loadSidebarDesktops(box, state.overview || {});
+        dlg.close();
+      } catch {
+        msg.textContent = 'Could not reach Remote Desktops extension — try Ask System Bot above.';
+        msg.hidden = false;
+      }
+    };
+    if (!dlg.open) dlg.showModal();
   }
 
   function openWorkspaceMenu() {
@@ -219,7 +498,7 @@
         <div class="m18-cron-actions">
           <button type="submit" class="small primary" id="m18-build-btn" ${st.ready ? '' : 'disabled'}>${apk ? 'Rebuild Signed APK' : 'Build &amp; Sign APK (~5s)'}</button>
           <button type="button" class="small" id="m18-audit-tpl-btn">Audit template with System Bot</button>
-          ${apk ? `<a class="m18-upload-btn" href="/api/mesh18/app-builder/download" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>` : ''}
+          ${apk ? `<a class="m18-upload-btn" href="/api/mesh18/app-builder/download" target="_blank" rel="noopener" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>` : ''}
         </div>
       </form>
       <p id="m18-build-status" class="m18-cron-meta">${!st.ready
@@ -325,14 +604,21 @@
           <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Setup guide</a>
         </div>
       ` : `
-        <p class="m18-cron-meta"><b>MeshChief is installed and signed in on this host.</b> Each project bot automatically uses an isolated browser profile (<code>Bot: &lt;name&gt;</code>), and you can enable cross-device control in <b>Settings → Agents &amp; MCP → Allow my signed-in devices &amp; servers</b>.</p>
+        <p class="m18-cron-meta"><b>MeshChief is installed and signed in on this host.</b> Each project bot automatically uses an isolated persistent profile (<code>Bot: &lt;name&gt;</code>) with per-bot staging uploads and failover settings.</p>
         <div class="m18-cron-actions">
+          <button type="button" class="small primary" id="m18-open-active-browser">Open Browser &amp; Tabs</button>
           <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Hermes + MeshChief guide</a>
           <a class="m18-pill" href="${esc(url)}" target="_blank" rel="noopener">Downloads</a>
         </div>
       `}
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const openBr = dlg.querySelector('#m18-open-active-browser');
+    if (openBr) openBr.onclick = () => {
+      dlg.close();
+      const ob = document.querySelector('#open-browser');
+      if (ob && !ob.hidden) ob.click();
+    };
     const sysInst = dlg.querySelector('#m18-sys-install-mc');
     if (sysInst) {
       sysInst.onclick = () => {
@@ -358,16 +644,39 @@
     dlg.showModal();
   }
 
-  function jumpToBot(botId) {
+  function jumpToBot(botId, prefillPrompt = '') {
     const sel = '#home-studio-bots .bot-row, #home-studio-bots button, #studio-bots .bot-row, #studio-bots button, #projects .bot-row, #projects button';
     const b = state.bots.find(x => x.id === botId);
-    for (const el of document.querySelectorAll(sel)) {
-      const txt = el.textContent || '';
-      if (el.dataset?.bot === botId) { el.click(); return; }
-      if (botId === 'system' && /System Bot/i.test(txt)) { el.click(); return; }
-      if (botId === 'plugin' && /Plugin Bot/i.test(txt)) { el.click(); return; }
-      if (b && txt.includes(b.name)) { el.click(); return; }
+    const applyPrompt = () => {
+      if (!prefillPrompt) return;
+      setTimeout(() => {
+        const msg = document.getElementById('message');
+        if (msg) {
+          msg.value = prefillPrompt;
+          msg.dispatchEvent(new Event('input', { bubbles: true }));
+          msg.focus();
+        }
+      }, 220);
+    };
+    const tryClick = (id, botObj) => {
+      for (const el of document.querySelectorAll(sel)) {
+        const txt = el.textContent || '';
+        if (el.dataset?.bot === id) { el.click(); applyPrompt(); return true; }
+        if (id === 'system' && /System Bot/i.test(txt)) { el.click(); applyPrompt(); return true; }
+        if (id === 'plugin' && /Plugin Bot/i.test(txt)) { el.click(); applyPrompt(); return true; }
+        if (botObj && txt.includes(botObj.name)) { el.click(); applyPrompt(); return true; }
+      }
+      return false;
+    };
+    if (tryClick(botId, b)) return true;
+    // Bot may be hidden behind the "All bots" filter — expand it and retry, else fall back to System Bot.
+    const allBtn = Array.from(document.querySelectorAll('#tab-bots button')).find(btn => /All bots/i.test(btn.textContent || ''));
+    if (allBtn) {
+      allBtn.click();
+      if (tryClick(botId, b)) return true;
     }
+    if (botId !== 'system') return tryClick('system', null);
+    return false;
   }
 
   // ---- 2. Decorate Bot Cards & Chat Header with Avatars + Cron Badges ----
@@ -381,11 +690,12 @@
       if (!bot) continue;
       const prefs = ov.prefs[bot.id];
       const av = row.querySelector('.avatar');
-      if (av && prefs?.avatar) {
+      const avFile = prefs?.avatar || (bot.id ? `gen-${bot.id}.svg` : '');
+      if (av && avFile) {
         av.classList.add('m18-has-img');
-        if (!av.querySelector('img.m18-avatar-img') || av.dataset.m18Av !== prefs.avatar) {
-          av.dataset.m18Av = prefs.avatar;
-          av.innerHTML = `<img class="m18-avatar-img" src="${avatarUrl(prefs.avatar)}" alt="">`;
+        if (!av.querySelector('img.m18-avatar-img') || av.dataset.m18Av !== avFile) {
+          av.dataset.m18Av = avFile;
+          av.innerHTML = `<img class="m18-avatar-img" src="${avatarUrl(avFile)}" alt="">`;
         }
       }
       const cCount = ov.counts_by_bot?.[bot.id] || 0;
@@ -583,22 +893,29 @@
             <span>⚠ Cron <strong>${esc(first.name)}</strong> failed${botFailed.length > 1 ? ` (+${botFailed.length - 1} more)` : ''}</span>
             <span>
               <button type="button" class="small" data-retry="${esc(first.id)}">Retry</button>
-              <button type="button" class="small" data-ask="${esc(first.name)}">Ask bot to fix</button>
+              <button type="button" class="small" data-ask="${esc(first.name)}" data-ask-id="${esc(first.id)}">Ask bot to fix</button>
+              <button type="button" class="small" data-clear-err="${esc(first.id)}">Clear error</button>
               <button type="button" class="small" data-close-fail="1" aria-label="Dismiss">×</button>
             </span>
           `;
           failBanner.onclick = async e => {
             const r = e.target.closest('[data-retry]');
             const a = e.target.closest('[data-ask]');
+            const cl = e.target.closest('[data-clear-err]');
             const x = e.target.closest('[data-close-fail]');
             if (x) {
               sessionStorage.setItem(dismissedKey, '1');
               failBanner.classList.add('m18-hidden');
+            } else if (cl) {
+              await api('/api/mesh18/crons', 'POST', { action: 'clear_error', job_id: cl.dataset.clearErr });
+              failBanner.classList.add('m18-hidden');
+              await refreshOverview();
             } else if (r) {
               await api('/api/mesh18/crons', 'POST', { action: 'run_now', job_id: r.dataset.retry });
               r.textContent = 'Triggered ✓';
             } else if (a) {
-              sendQuickPrompt(`The scheduled cron "${a.dataset.ask}" failed. Please inspect its latest output, diagnose why, and fix it.`);
+              const cid = a.dataset.askId ? ` [ref:cron:${a.dataset.askId}]` : '';
+              sendQuickPrompt(`The scheduled cron "${a.dataset.ask}" failed. Please inspect its latest output, diagnose why, and fix it.${cid}`);
             }
           };
         } else {
@@ -685,6 +1002,7 @@
           <div class="m18-cron-actions">
             <button type="button" class="small primary" data-cact="run">Run now</button>
             ${isFail ? `<button type="button" class="small" data-cact="fix">Ask bot to fix</button>` : ''}
+            ${isFail ? `<button type="button" class="small" data-cact="clear_error">Clear error</button>` : ''}
             <button type="button" class="small" data-cact="toggle" data-en="${j.enabled ? '0' : '1'}">${j.enabled ? 'Pause' : 'Resume'}</button>
             <select class="small" data-cact="move" aria-label="Assign to bot">
               ${state.bots.map(b => `<option value="${esc(b.id)}" ${b.id === j.bot_id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
@@ -752,7 +1070,11 @@
         const jbot = card.dataset.jbot || 'system';
         dlg.close();
         jumpToBot(jbot);
-        setTimeout(() => sendQuickPrompt(`The scheduled cron "${jname}" failed. Please inspect its latest output, diagnose why, and fix it.`), 450);
+        setTimeout(() => sendQuickPrompt(`The scheduled cron "${jname}" failed. Please inspect its latest output, diagnose why, and fix it. [ref:cron:${jid}]`), 450);
+      } else if (act === 'clear_error') {
+        await api('/api/mesh18/crons', 'POST', { action: 'clear_error', job_id: jid });
+        await refreshOverview();
+        openCronModal(filter, { failedOnly });
       } else if (act === 'toggle') {
         await api('/api/mesh18/crons', 'POST', { action: 'toggle', job_id: jid, enabled: actBtn.dataset.en === '1' });
         await refreshOverview();
@@ -1024,7 +1346,8 @@
   let refreshing = false;
   async function refreshOverview() {
     if (refreshing) return;
-    if (document.getElementById('home')?.hidden) return;
+    const gate = document.getElementById('gate');
+    if (gate && !gate.hidden) return;
     refreshing = true;
     try {
       const [ov, botsRes] = await Promise.all([
@@ -1059,7 +1382,8 @@
       obsTimer = null;
       obsMuted = true;
       try {
-        if (!state.overview && !document.getElementById('home')?.hidden) {
+        const gate = document.getElementById('gate');
+        if (!state.overview && (!gate || gate.hidden)) {
           refreshOverview();
         } else {
           decorateRoster();
@@ -1074,7 +1398,9 @@
 
   function boot() {
     refreshOverview();
-    setTimeout(() => { if (!state.overview) refreshOverview(); }, 1200);
+    setTimeout(() => { if (!state.overview) refreshOverview(); }, 300);
+    setTimeout(() => { if (!state.overview) refreshOverview(); }, 1000);
+    setTimeout(() => { if (!state.overview) refreshOverview(); }, 2500);
     const target = document.querySelector('.workspace') || document.body;
     observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
     setInterval(refreshOverview, 20000);

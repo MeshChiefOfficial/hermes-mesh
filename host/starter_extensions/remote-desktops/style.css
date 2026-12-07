@@ -1,0 +1,83 @@
+.rdv-card { display: flex; flex-direction: column; gap: 8px; }
+.rdv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rdv-title-wrap { display: flex; flex-direction: column; gap: 1px; }
+.rdv-count { font-size: 11px; color: rgba(255, 255, 255, 0.58); }
+.rdv-actions { display: flex; gap: 6px; }
+.rdv-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.rdv-btn-accent {
+  background: rgba(139, 92, 246, 0.32);
+  border-color: rgba(167, 139, 250, 0.5);
+}
+.rdv-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); }
+.rdv-input {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.rdv-input option { background: #1a162b; color: #fff; }
+.rdv-err { color: #fca5a5; font-size: 11px; }
+.rdv-empty p { margin: 0; font-size: 12px; color: rgba(255, 255, 255, 0.62); line-height: 1.4; }
+.rdv-list { display: flex; flex-direction: column; gap: 6px; }
+.rdv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.rdv-row-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rdv-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
+.rdv-dot.is-on { background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.6); }
+.rdv-dot.is-off { background: rgba(255, 255, 255, 0.28); }
+.rdv-row-info { display: flex; flex-direction: column; min-width: 0; }
+.rdv-row-info strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdv-row-info small { font-size: 11px; color: rgba(255, 255, 255, 0.56); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdv-row-cta { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.rdv-link {
+  font-size: 11px;
+  font-weight: 600;
+  color: #c4b5fd;
+  text-decoration: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(139, 92, 246, 0.18);
+}
+.rdv-ico {
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.58);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 4px;
+}
+.rdv-ico:hover { color: #fff; }
+.rdv-foot { display: flex; justify-content: flex-start; }
+.rdv-guide-btn { border: 0; background: transparent; color: #a78bfa; font-size: 11px; cursor: pointer; padding: 0; }
+.rdv-guide { display: flex; flex-direction: column; gap: 5px; padding: 8px; border-radius: 8px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.08); }
+.rdv-guide small { font-size: 11px; color: rgba(255, 255, 255, 0.72); }
+.rdv-guide code { font-size: 11px; color: #72ddbf; word-break: break-all; background: rgba(255, 255, 255, 0.05); padding: 4px 6px; border-radius: 5px; }
+.rdv-chat-bar { display: inline-flex; gap: 6px; }
+.rdv-chip {
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  background: rgba(139, 92, 246, 0.14);
+  color: #e9e7f5;
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}

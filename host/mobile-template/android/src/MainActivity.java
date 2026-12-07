@@ -28,6 +28,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -162,6 +163,35 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 return openInMeshChiefOrBrowser(uri);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request == null || !request.isForMainFrame()) return;
+                String failedUrl = request.getUrl() != null ? request.getUrl().toString() : startUrl;
+                String desc = (error != null && error.getDescription() != null) ? error.getDescription().toString() : "Network unavailable";
+                String hint = desc.contains("NAME_NOT_RESOLVED")
+                    ? "Tailscale MagicDNS is waking up or paused. Toggle Tailscale or open via MeshChief Relay below."
+                    : "Your server isn't reachable directly right now (" + desc + "). Retrying automatically…";
+                String safeTarget = JSONObject.quote(failedUrl);
+                String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    + "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;"
+                    + "background:#111118;color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}"
+                    + ".card{width:100%;max-width:360px;background:#1d1c28;border:1px solid rgba(148,163,184,.22);border-radius:18px;padding:22px;box-sizing:border-box}"
+                    + "h2{margin:0 0 8px;font-size:18px}p{margin:0 0 16px;font-size:13.5px;line-height:1.5;color:#94a3b8}"
+                    + ".btns{display:flex;flex-direction:column;gap:10px}button{border:0;border-radius:12px;padding:12px 14px;font-size:14px;font-weight:600;cursor:pointer}"
+                    + ".pri{background:#8b5cf6;color:#fff}.sec{background:#29273a;color:#e2e8f0;border:1px solid rgba(148,163,184,.24)}"
+                    + ".cd{margin-top:14px;font-size:12px;color:#94a3b8;text-align:center}</style></head><body><div class='card'>"
+                    + "<h2>Reconnecting to Hermes Mesh</h2><p>" + hint.replace("<", "&lt;") + "</p>"
+                    + "<div class='btns'><button class='pri' onclick='retryNow()'>Retry now</button>"
+                    + "<button class='sec' onclick='openRelay()'>Open in MeshChief (via Relay)</button></div>"
+                    + "<div class='cd' id='cd'>Auto-retrying in 5s…</div></div><script>"
+                    + "const TARGET=" + safeTarget + ";let n=5;"
+                    + "function retryNow(){location.replace(TARGET);}"
+                    + "function openRelay(){if(window.HermesNative&&HermesNative.openInMeshChief){HermesNative.openInMeshChief(TARGET);}else{location.replace(TARGET);}}"
+                    + "setInterval(()=>{n--;const el=document.getElementById('cd');if(n<=0){retryNow();}else if(el){el.textContent='Auto-retrying in '+n+'s…';}},1000);"
+                    + "</script></body></html>";
+                view.loadDataWithBaseURL("https://offline.hermes-mesh.local/", html, "text/html", "UTF-8", null);
             }
 
             @Override
@@ -398,6 +428,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openSettings() {
             runOnUiThread(MainActivity.this::showNativeSettings);
+        }
+
+        @JavascriptInterface
+        public void openInMeshChief(String url) {
+            if (url == null || url.trim().isEmpty()) return;
+            runOnUiThread(() -> openInMeshChiefOrBrowser(Uri.parse(url.trim())));
         }
 
         @JavascriptInterface

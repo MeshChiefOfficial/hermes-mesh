@@ -1,0 +1,30 @@
+id: remote-desktops
+name: Remote Desktops & VNC
+version: "1.0.0"
+description: >-
+  Connect your own PCs, Linux desktops, and Docker VNC / noVNC containers
+  directly inside Hermes Mesh with live online/offline status, pinned favorites,
+  and one-tap launch.
+author: Hermes Mesh
+slots:
+  - home_card
+  - chat_tool
+  - api_route
+  - settings_panel
+permissions:
+  - outbound_http
+  - write_storage
+settings_schema:
+  show_home_card:
+    type: bool
+    label: Show Remote Desktops & VNC card on Home
+    default: true
+    description: "Display the Remote Desktops & VNC launcher card on the Home screen."
+  prefer_meshchief_android:
+    type: bool
+    label: Open desktop links in MeshChief on Android
+    default: false
+    description: "When using the Hermes Mesh Android app, hand off desktop links to MeshChief."
+backend: backend.py
+ui: ui.js
+css: style.css

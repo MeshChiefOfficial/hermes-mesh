@@ -36,7 +36,7 @@ Hermes automatically starts your local companion host and gives you a **1-tap Ma
 
 ## Optional MeshChief browser takeover
 
-[MeshChief Desktop](https://github.com/MeshChiefOfficial/meshchief/releases/tag/v0.1.243) is an **optional, closed-source** companion browser binary (not required to use Hermes Mesh). To enable live browser tab takeover in Hermes Mesh, configure the optional `meshchief_url` in plugin settings (and optional `meshchief_token` secret via Hermes' secret store), then restart the host. Any project chat can open pages in MeshChief's Agent tab and let you take or release live control from your phone or browser.
+[MeshChief Desktop](https://github.com/MeshChiefOfficial/meshchief/releases/tag/v0.1.261) is an **optional, closed-source** companion browser binary (not required to use Hermes Mesh). To enable live browser tab takeover in Hermes Mesh, configure the optional `meshchief_url` in plugin settings (and optional `meshchief_token` secret via Hermes' secret store), then restart the host. Any project chat can open pages in MeshChief's Agent tab and let you take or release live control from your phone or browser.
 
 ## Publishing to the Hermes Plugin Store
 
