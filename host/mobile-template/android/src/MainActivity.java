@@ -145,6 +145,11 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
         web.addJavascriptInterface(new NativeBridge(), "HermesNative");
+        web.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            if (url != null && !url.trim().isEmpty()) {
+                openInBrowser(Uri.parse(url.trim()));
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -160,6 +165,9 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (!hostOrigin.isEmpty() && href.startsWith(hostOrigin)) {
+                    if (href.contains("/api/mesh18/app-builder/download")) {
+                        return openInBrowser(uri);
+                    }
                     return false;
                 }
                 return openInMeshChiefOrBrowser(uri);
@@ -363,6 +371,19 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
     }
 
+    private boolean openInBrowser(Uri uri) {
+        if (uri == null) return false;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean openInMeshChiefOrBrowser(Uri uri) {
         if (uri == null) return false;
         String[] meshChiefPkgs = new String[]{
@@ -434,6 +455,12 @@ public class MainActivity extends Activity {
         public void openInMeshChief(String url) {
             if (url == null || url.trim().isEmpty()) return;
             runOnUiThread(() -> openInMeshChiefOrBrowser(Uri.parse(url.trim())));
+        }
+
+        @JavascriptInterface
+        public void openExternal(String url) {
+            if (url == null || url.trim().isEmpty()) return;
+            runOnUiThread(() -> openInBrowser(Uri.parse(url.trim())));
         }
 
         @JavascriptInterface

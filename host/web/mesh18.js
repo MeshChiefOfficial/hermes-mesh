@@ -475,6 +475,10 @@
     const dlg = getOrMakeDialog('m18-app-builder-dialog');
     const st = await api('/api/mesh18/app-builder').catch(() => ({ ready: false, missing: ['unavailable'], template_files: [] }));
     const apk = st.apk;
+    const rawDl = st.download_url || '/api/mesh18/app-builder/download';
+    const absDl = new URL(rawDl, location.origin);
+    const inNativeApk = !!window.HermesNative;
+    const intentDl = `intent://${absDl.host}${absDl.pathname}${absDl.search}#Intent;scheme=${absDl.protocol.replace(/:$/, '')};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end`;
     dlg.innerHTML = `
       <header class="m18-dlg-head">
         <h2>Compile Your Personal Phone App</h2>
@@ -499,7 +503,9 @@
         <div class="m18-cron-actions">
           <button type="submit" class="small primary" id="m18-build-btn" ${st.ready ? '' : 'disabled'}>${apk ? 'Rebuild Signed APK' : 'Build &amp; Sign APK (~5s)'}</button>
           <button type="button" class="small" id="m18-audit-tpl-btn">Audit template with System Bot</button>
-          ${apk ? `<a class="m18-upload-btn" href="${esc(st.download_url || '/api/mesh18/app-builder/download')}" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>` : ''}
+          ${apk ? (inNativeApk
+            ? `<a id="m18-apk-download" class="m18-upload-btn" href="${esc(intentDl)}">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>`
+            : `<a id="m18-apk-download" class="m18-upload-btn" href="${esc(rawDl)}" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>`) : ''}
         </div>
       </form>
       <p id="m18-build-status" class="m18-cron-meta">${!st.ready
@@ -510,6 +516,13 @@
       <p class="m18-cron-meta"><b>iPhone:</b> Use Safari → Share → <b>Add to Home Screen</b> for instant PWA access (or open <code>mobile-template/ios/HermesMeshApp.swift</code> in Xcode on a Mac).</p>
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const dlBtn = dlg.querySelector('#m18-apk-download');
+    if (dlBtn && inNativeApk && typeof window.HermesNative.openExternal === 'function') {
+      dlBtn.onclick = e => {
+        e.preventDefault();
+        window.HermesNative.openExternal(absDl.toString());
+      };
+    }
     const iconFile = dlg.querySelector('#m18-app-icon-file');
     const iconStatus = dlg.querySelector('#m18-app-icon-status');
     if (iconFile) {
@@ -565,7 +578,7 @@
         }
       };
     }
-    dlg.showModal();
+    if (!dlg.open) dlg.showModal();
   }
 
   function openMeshChiefSetupModal() {
