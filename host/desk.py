@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -1031,6 +1032,42 @@ class Desk:
         md = mesh18.export_thread_markdown(self.db, bot_id)
         return web.Response(text=md, content_type="text/markdown", headers={"Content-Disposition": f'attachment; filename="{bot_id}-thread.md"'})
 
+    def _apk_dl_token(self, ttl=600):
+        key = getattr(self, "_apk_dl_key", None)
+        if not key:
+            key = secrets.token_bytes(32)
+            self._apk_dl_key = key
+        exp = str(int(time.time()) + int(ttl))
+        sig = hmac.new(key, exp.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        return f"{exp}.{sig}"
+
+    def _apk_dl_valid(self, tok):
+        key = getattr(self, "_apk_dl_key", None)
+        if not key or not tok or "." not in tok:
+            return False
+        exp_s, sig = tok.split(".", 1)
+        try:
+            if int(exp_s) < int(time.time()):
+                return False
+        except ValueError:
+            return False
+        expected = hmac.new(key, exp_s.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        return hmac.compare_digest(sig, expected)
+
+    async def mesh18_browser_approvals(self, req):
+        items = await self.research.list_approvals()
+        return web.json_response({"approvals": items})
+
+    async def mesh18_browser_approval_decide(self, req):
+        aid = req.match_info["id"].strip()
+        body = await request_data(req)
+        decision = str(body.get("decision") or "once").strip()
+        try:
+            res = await self.research.decide_approval(aid, decision)
+        except Exception as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response({"ok": True, "result": res})
+
     async def mesh18_app_builder(self, req):
         if req.method == "POST":
             body = await request_data(req)
@@ -1069,8 +1106,11 @@ class Desk:
                 )
             except Exception as e:
                 raise web.HTTPBadRequest(text=str(e))
-            return web.json_response({"ok": True, "apk": meta, "download_url": "/api/mesh18/app-builder/download"})
-        return web.json_response(app_builder.status(self.state))
+            return web.json_response({"ok": True, "apk": meta, "download_url": f"/api/mesh18/app-builder/download?dl={self._apk_dl_token()}"})
+        st = app_builder.status(self.state)
+        if st.get("apk"):
+            st["download_url"] = f"/api/mesh18/app-builder/download?dl={self._apk_dl_token()}"
+        return web.json_response(st)
 
     async def mesh18_app_builder_download(self, req):
         apk = self.state / "app-builder" / "hermes-mesh-personal.apk"
@@ -2279,14 +2319,17 @@ def make_app(desk, origin):
         if req.method not in ("GET", "HEAD") and req.headers.get("Origin") != origin:
             raise web.HTTPForbidden(text="Open Hermes Mesh to perform this action.")
         if req.path.startswith("/api/") and req.path != "/api/pair":
-            token = req.cookies.get("desk_session", "")
-            row = desk.db.execute(
-                "SELECT id FROM devices WHERE hash=? AND origin=? AND expires>?",
-                (digest(token), origin, time.time()),
-            ).fetchone()
-            if not row:
-                raise web.HTTPUnauthorized(text="Pair this device.")
-            req["device"] = row[0]
+            if req.method in ("GET", "HEAD") and req.path == "/api/mesh18/app-builder/download" and desk._apk_dl_valid(req.query.get("dl", "")):
+                req["device"] = 0
+            else:
+                token = req.cookies.get("desk_session", "")
+                row = desk.db.execute(
+                    "SELECT id FROM devices WHERE hash=? AND origin=? AND expires>?",
+                    (digest(token), origin, time.time()),
+                ).fetchone()
+                if not row:
+                    raise web.HTTPUnauthorized(text="Pair this device.")
+                req["device"] = row[0]
         try:
             res = await handler(req)
         except (ValueError, UnicodeError):
@@ -2355,6 +2398,8 @@ def make_app(desk, origin):
             web.post("/api/mesh18/bots/{bot}/pin", desk.mesh18_bot_pin),
             web.get("/api/mesh18/bots/{bot}/git", desk.mesh18_bot_git),
             web.get("/api/mesh18/bots/{bot}/export", desk.mesh18_bot_export),
+            web.get("/api/mesh18/browser/approvals", desk.mesh18_browser_approvals),
+            web.post("/api/mesh18/browser/approvals/{id}/decide", desk.mesh18_browser_approval_decide),
             web.get("/api/mesh18/app-builder", desk.mesh18_app_builder),
             web.post("/api/mesh18/app-builder/build", desk.mesh18_app_builder),
             web.get("/api/mesh18/app-builder/download", desk.mesh18_app_builder_download),

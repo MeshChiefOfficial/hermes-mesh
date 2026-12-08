@@ -126,6 +126,7 @@
           <button type="button" class="small agent-preset-btn" data-preset="read">Read only</button>
           <button type="button" class="small agent-preset-btn" data-preset="supervised">Supervised</button>
           <button type="button" class="small agent-preset-btn is-posting" data-preset="posting">Full Bot Posting</button>
+          <button type="button" class="small agent-preset-btn" data-preset="autonomous">Autonomous</button>
         </div>
         <div class="agent-set-grid">
           <label class="agent-set-field">
@@ -170,6 +171,14 @@
               <option value="50">50 MB</option>
               <option value="100">100 MB</option>
               <option value="200">200 MB</option>
+            </select>
+          </label>
+          <label class="agent-set-field">
+            <span>Action approvals (risk level)</span>
+            <select id="agent-set-approval">
+              <option value="ask">Ask before posting / sensitive clicks (safest)</option>
+              <option value="auto_publish">Auto-approve posting &amp; submits (still ask on pay/passwords)</option>
+              <option value="autonomous">Do not ask — autonomous free reign on this profile</option>
             </select>
           </label>
           <label class="agent-set-check">

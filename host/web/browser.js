@@ -120,6 +120,7 @@ const agentTab = (() => {
     primarySel.value = [...primarySel.options].some(o => o.value === prevPrimary) ? prevPrimary : "";
     backupSel.value = [...backupSel.options].some(o => o.value === prevBackup) ? prevBackup : "";
     $("#agent-set-mode").value = cfg.access_mode || "act";
+    if ($("#agent-set-approval")) $("#agent-set-approval").value = cfg.approval_mode || "ask";
     $("#agent-set-upload").value = cfg.upload_policy || "ask";
     $("#agent-set-maxmb").value = String(cfg.upload_max_mb || 25);
     $("#agent-set-auto").checked = cfg.auto_approve_tasks !== false;
@@ -155,7 +156,7 @@ const agentTab = (() => {
   function cleanNote(raw) {
     if (!raw) return "";
     if (/code:protected_control/i.test(raw))
-      return "This sign-in or password button is protected by MeshChief. Sign in directly inside MeshChief Live (or on your desktop), then hand the tab back to Hermes.";
+      return "This sign-in or password button is protected by MeshChief. Sign in directly inside MeshChief Live (or on your paired computer), then hand the tab back to Hermes.";
     if (/code:control_refused|no painted frame/i.test(raw))
       return "Live image paused on the host browser. Tap Show on host or open the page below.";
     if (/^MeshChief:\s*code:/i.test(raw))
@@ -363,15 +364,25 @@ const agentTab = (() => {
         const p = btn.dataset.preset;
         if (p === "read") {
           $("#agent-set-mode").value = "read";
+          if ($("#agent-set-approval")) $("#agent-set-approval").value = "ask";
           $("#agent-set-upload").value = "off";
           $("#agent-set-auto").checked = false;
         } else if (p === "supervised") {
           $("#agent-set-mode").value = "approval";
+          if ($("#agent-set-approval")) $("#agent-set-approval").value = "ask";
           $("#agent-set-upload").value = "ask";
           $("#agent-set-auto").checked = false;
         } else if (p === "posting") {
           $("#agent-set-primary").value = "";
           $("#agent-set-mode").value = "act";
+          if ($("#agent-set-approval")) $("#agent-set-approval").value = "auto_publish";
+          $("#agent-set-upload").value = "staging_auto";
+          $("#agent-set-maxmb").value = "200";
+          $("#agent-set-auto").checked = true;
+        } else if (p === "autonomous") {
+          $("#agent-set-primary").value = "";
+          $("#agent-set-mode").value = "act";
+          if ($("#agent-set-approval")) $("#agent-set-approval").value = "autonomous";
           $("#agent-set-upload").value = "staging_auto";
           $("#agent-set-maxmb").value = "200";
           $("#agent-set-auto").checked = true;
@@ -389,6 +400,7 @@ const agentTab = (() => {
         primary_host: $("#agent-set-primary").value,
         backup_host: $("#agent-set-backup").value,
         access_mode: $("#agent-set-mode").value,
+        approval_mode: $("#agent-set-approval") ? $("#agent-set-approval").value : "ask",
         upload_policy: $("#agent-set-upload").value,
         upload_max_mb: Number($("#agent-set-maxmb").value || 25),
         auto_approve_tasks: $("#agent-set-auto").checked,

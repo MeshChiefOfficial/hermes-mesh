@@ -498,8 +498,12 @@ class ResearchTabs:
         return str(folder)
 
     def get_settings(self, bot):
+        try:
+            self.db.execute("ALTER TABLE bot_browser_settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'")
+        except Exception:
+            pass
         row = self.db.execute(
-            "SELECT primary_host,backup_host,access_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated FROM bot_browser_settings WHERE bot=?",
+            "SELECT primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated FROM bot_browser_settings WHERE bot=?",
             (bot,),
         ).fetchone()
         folder = (row["upload_folder"] if row and row["upload_folder"] else self.ensure_staging_folder(bot))
@@ -508,22 +512,74 @@ class ResearchTabs:
                 "primary_host": "",
                 "backup_host": "",
                 "access_mode": "act",
+                "approval_mode": "ask",
                 "auto_approve_tasks": True,
                 "upload_policy": "off",
                 "upload_max_mb": 25,
                 "upload_folder": folder,
                 "updated": 0,
             }
+        am = row["approval_mode"] if "approval_mode" in row.keys() else "ask"
         return {
             "primary_host": row["primary_host"] or "",
             "backup_host": row["backup_host"] or "",
             "access_mode": row["access_mode"] if row["access_mode"] in ("off", "read", "approval", "act") else "act",
+            "approval_mode": am if am in ("ask", "auto_publish", "autonomous") else "ask",
             "auto_approve_tasks": bool(row["auto_approve_tasks"]),
             "upload_policy": row["upload_policy"] if row["upload_policy"] in ("off", "ask", "staging_auto") else "off",
             "upload_max_mb": max(1, min(200, int(row["upload_max_mb"] or 25))),
             "upload_folder": folder,
             "updated": row["updated"] or 0,
         }
+
+    def _owner_sock_call_sync(self, method, args):
+        import socket as _sock
+        owner_dir = self._meshchief_config_dir() / "owner-command"
+        sock_path = owner_dir / "owner.sock"
+        cap_path = owner_dir / "capability"
+        if not sock_path.exists() or not cap_path.is_file():
+            return None
+        cap = cap_path.read_text(encoding="utf-8").strip()
+        s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        s.settimeout(8.0)
+        try:
+            s.connect(str(sock_path))
+            s.sendall((json.dumps({"capability": cap, "method": method, "args": args}) + "\n").encode("utf-8"))
+            chunks = []
+            while True:
+                buf = s.recv(65536)
+                if not buf:
+                    break
+                chunks.append(buf)
+                if b"\n" in buf:
+                    break
+            raw = b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", "replace")
+            if not raw:
+                return None
+            res = json.loads(raw)
+            if isinstance(res, dict) and res.get("ok"):
+                return res.get("value")
+        finally:
+            s.close()
+        return None
+
+    async def _owner_call(self, method, args):
+        try:
+            return await asyncio.to_thread(self._owner_sock_call_sync, method, args)
+        except Exception:
+            return None
+
+    async def list_approvals(self):
+        res = await self._owner_call("approvals_list", {})
+        return res if isinstance(res, list) else []
+
+    async def decide_approval(self, approval_id, decision):
+        if decision not in ("once", "task", "deny", "allow", "always", "stop"):
+            raise BrowserError("Choose once, task, or deny.")
+        res = await self._owner_call("approval_decide", {"approvalId": str(approval_id), "decision": decision})
+        if res is None:
+            raise BrowserError("Could not reach local MeshChief owner approval bridge.")
+        return res
 
     def bot_profile_info(self, bot):
         row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
@@ -579,6 +635,9 @@ class ResearchTabs:
         access_mode = str(data.get("access_mode", cur["access_mode"]) or "act").strip()
         if access_mode not in ("off", "read", "approval", "act"):
             access_mode = "act"
+        approval_mode = str(data.get("approval_mode", cur.get("approval_mode", "ask")) or "ask").strip()
+        if approval_mode not in ("ask", "auto_publish", "autonomous"):
+            approval_mode = "ask"
         auto_approve_tasks = 1 if data.get("auto_approve_tasks", cur["auto_approve_tasks"]) else 0
         upload_policy = str(data.get("upload_policy", cur["upload_policy"]) or "off").strip()
         if upload_policy not in ("off", "ask", "staging_auto"):
@@ -591,28 +650,30 @@ class ResearchTabs:
         now = time.time()
         self.db.execute(
             """INSERT OR REPLACE INTO bot_browser_settings
-               (bot,primary_host,backup_host,access_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
-            (bot, primary_host, backup_host, access_mode, auto_approve_tasks, upload_policy, upload_max_mb, folder, now),
+               (bot,primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (bot, primary_host, backup_host, access_mode, approval_mode, auto_approve_tasks, upload_policy, upload_max_mb, folder, now),
         )
         pid = await self.ensure_bot_profile(bot)
         synced = False
         if pid:
-            try:
-                await self.remote.tool(
-                    "browser_profile_update",
-                    {
-                        "profileId": pid,
-                        "agentsAllowed": access_mode != "off",
-                        "agentMode": access_mode,
-                        "agentUploadFolder": folder or None,
-                        "uploadAutoApprove": upload_policy == "staging_auto",
-                        "uploadMaxMb": upload_max_mb,
-                    },
-                )
-                synced = True
-            except Exception:
-                synced = False
+            payload = {
+                "profileId": pid,
+                "agentsAllowed": access_mode != "off",
+                "agentMode": access_mode,
+                "approvalMode": approval_mode,
+                "agentUploadFolder": folder or None,
+                "uploadAutoApprove": upload_policy == "staging_auto",
+                "uploadMaxMb": upload_max_mb,
+            }
+            res = await self._owner_call("profile_policy", payload)
+            synced = res is not None
+            if not synced:
+                try:
+                    await self.remote.tool("browser_profile_update", payload)
+                    synced = True
+                except Exception:
+                    synced = False
         return {**self.get_settings(bot), "synced": synced, "profileId": pid or ""}
 
     async def live_hosts(self):

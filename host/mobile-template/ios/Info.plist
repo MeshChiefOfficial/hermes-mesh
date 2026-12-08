@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Hermes Mesh</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Hermes Mesh uses your microphone for voice messages and live Talk Calls with your bots.</string>
+  <key>NSFaceIDUsageDescription</key>
+  <string>Unlock Hermes Mesh with Face ID.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Hermes Mesh connects to your self-hosted server on your local network or Tailscale.</string>
+</dict>
+</plist>

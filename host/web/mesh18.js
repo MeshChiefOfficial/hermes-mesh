@@ -470,6 +470,7 @@
     dlg.showModal();
   }
 
+  window.HermesAppBuilder = { open: openAppBuilderModal };
   async function openAppBuilderModal() {
     const dlg = getOrMakeDialog('m18-app-builder-dialog');
     const st = await api('/api/mesh18/app-builder').catch(() => ({ ready: false, missing: ['unavailable'], template_files: [] }));
@@ -498,7 +499,7 @@
         <div class="m18-cron-actions">
           <button type="submit" class="small primary" id="m18-build-btn" ${st.ready ? '' : 'disabled'}>${apk ? 'Rebuild Signed APK' : 'Build &amp; Sign APK (~5s)'}</button>
           <button type="button" class="small" id="m18-audit-tpl-btn">Audit template with System Bot</button>
-          ${apk ? `<a class="m18-upload-btn" href="/api/mesh18/app-builder/download" target="_blank" rel="noopener" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>` : ''}
+          ${apk ? `<a class="m18-upload-btn" href="${esc(st.download_url || '/api/mesh18/app-builder/download')}" download="HermesMesh-Personal.apk">Download APK (${Math.round((apk.size || 0) / 1024)} KB)</a>` : ''}
         </div>
       </form>
       <p id="m18-build-status" class="m18-cron-meta">${!st.ready

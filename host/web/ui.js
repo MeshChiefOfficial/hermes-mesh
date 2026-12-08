@@ -1491,15 +1491,46 @@ function draw(data){
 
           // 2. Universal Plain-English Recovery Cards
           const low=bodyText.toLowerCase();
+          const apprMatch=bodyText.match(/approvalId\s*[=:]\s*([a-f0-9-]{8,64})/i)||bodyText.match(/\b([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\b/i);
+          const isApprovalReq=/code:approval_required|publish guardrail|approval card/i.test(bodyText);
           const isHumanOnly=/code:control_refused|code:protected_control|human-only|requires manual interaction|refused browser control/.test(low);
           const isConnectPending=/code:connect_pending|waiting for allow for/.test(low);
-          const isAuthNeeded=!isHumanOnly&&/auth_required|not signed in|signed out|session expired|401 unauthorized|please sign in|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|need(?:s)? your (?:login|password|credentials|2fa|verification)|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)/.test(low);
+          const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|session expired|401 unauthorized|please sign in|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|need(?:s)? your (?:login|password|credentials|2fa|verification)|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)/.test(low);
           const isOffline=/meshchief_unreachable|econnrefused|pc helper offline|connect_timeout|device.*offline/.test(low);
           const isCronErr=/scheduled cron.*failed|failed rc=|exited with code [1-9]/.test(low);
-          if(isHumanOnly||isConnectPending||isAuthNeeded||isOffline||isCronErr){
+          if(isApprovalReq||isHumanOnly||isConnectPending||isAuthNeeded||isOffline||isCronErr){
             const hCard=el("div","mc-assist-card");
             let title="",copy="",acts=[];
-            if(isHumanOnly){
+            if(isApprovalReq){
+              const aid=apprMatch?apprMatch[1]:"";
+              title="⚡ Approval needed in MeshChief";
+              copy="Approve this browser action right here in Hermes Mesh (or change this bot’s risk level in Browser → Settings to run autonomously).";
+              const decideHere=async(decision,label)=>{
+                try{
+                  let targetId=aid;
+                  if(!targetId){
+                    const list=await api("/api/mesh18/browser/approvals").catch(()=>({approvals:[]}));
+                    if(list.approvals&&list.approvals.length)targetId=list.approvals[0].id;
+                  }
+                  if(!targetId){notice("No active approval card found (it may have expired). Sending retry…");sendChoice("Please retry that action now.");return;}
+                  await api("/api/mesh18/browser/approvals/"+encodeURIComponent(targetId)+"/decide",{decision});
+                  notice(label+" — continuing…");
+                  if(decision!=="deny")sendChoice("Allowed — please retry now.");
+                }catch(e){
+                  if(decision!=="deny"){
+                    notice("Earlier approval expired — retrying now…");
+                    sendChoice("Allowed — please retry now.");
+                  }else{
+                    notice(e?.message||"Approval already expired.");
+                  }
+                }
+              };
+              acts=[
+                button("Allow once",()=>decideHere("once","Allowed once"),"primary small"),
+                button("Allow for task",()=>decideHere("task","Allowed for task"),"small"),
+                button("Deny",()=>decideHere("deny","Denied"),"small"),
+              ];
+            }else if(isHumanOnly){
               title="🔐 Your turn in the browser";
               copy="MeshChief paused agent control on a sign-in or security page. Take control to finish signing in (or leave the security page), then tap Done — Hand Back & Continue.";
               acts=[
@@ -2577,9 +2608,16 @@ function updateAppInstallControls(){
   const ua=navigator.userAgent||"";
   const apkBtn=$("#android-apk-btn");
   if(apkBtn){
-    const isAndroid=/Android/i.test(ua);
-    apkBtn.hidden=!isAndroid;
-    if(isAndroid)apkBtn.textContent=embedded?"Update Android app (1.7-beta9)":"Install Android app (1.7-beta9)";
+    apkBtn.hidden=false;
+    apkBtn.removeAttribute("download");
+    apkBtn.href="#";
+    apkBtn.textContent="Phone App & Customize";
+    apkBtn.onclick=e=>{
+      e.preventDefault();
+      $("#prefs")?.close?.();
+      if(window.HermesAppBuilder?.open)window.HermesAppBuilder.open();
+      else notice("Open menu (⋯) → Build Phone App.");
+    };
   }
   const iosTip=$("#ios-install-tip");
   if(iosTip){
