@@ -1474,7 +1474,7 @@ function draw(data){
             });
             cCard.append(row);
             group.append(cCard);
-          }else if(/\b(choose|which option|prefer|pick|reply with|select one|would you like|asking you to choose)\b/i.test(bodyText)){
+          }else if(/\b(choose (?:an option|one|between|from|which)|which option|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from)|reply with\b|select one|would you like|asking you to choose)\b/i.test(bodyText)){
             const optMatches=[...bodyText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-4])[.):]\s+\*{0,2}([^\n*]{4,80})\*{0,2}/gi)];
             if(optMatches.length>=2&&optMatches.length<=4){
               const cCard=el("div","ag-choices-card");
