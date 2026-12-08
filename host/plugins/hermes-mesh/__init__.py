@@ -110,8 +110,58 @@ def _pick_free_port(start=8748, assigned=None, limit=30):
     return base
 
 
+def _hermes_home() -> Path:
+    """Resolve the active Hermes profile home per call (safe in multi-profile processes)."""
+    try:
+        import hermes_constants
+        return Path(hermes_constants.get_hermes_home()).expanduser().resolve()
+    except Exception:
+        return (Path.home() / ".hermes").resolve()
+
+
+def _is_local_surface(ctx=None) -> bool:
+    """True only when session platform explicitly identifies a local CLI/TUI surface.
+
+    Defaults to False ("not local") when platform is unknown so one-time pairing
+    links are never leaked into messaging channels or ambiguous contexts.
+    """
+    platform = ""
+    if ctx is not None:
+        sources = [ctx]
+        session = getattr(ctx, "session", None)
+        if session is not None:
+            sources.append(session)
+        for src in sources:
+            for attr in ("session_platform", "platform", "surface", "channel"):
+                val = getattr(src, attr, None)
+                if isinstance(val, str) and val.strip():
+                    platform = val.strip().lower()
+                    break
+            if platform:
+                break
+        if not platform and hasattr(ctx, "get_turn_origin"):
+            try:
+                origin = ctx.get_turn_origin() or {}
+                if isinstance(origin, dict):
+                    platform = str(
+                        origin.get("session_platform")
+                        or origin.get("platform")
+                        or origin.get("surface")
+                        or ""
+                    ).strip().lower()
+            except Exception:
+                pass
+    if not platform:
+        platform = str(
+            os.environ.get("HERMES_SESSION_PLATFORM")
+            or os.environ.get("HERMES_PLATFORM")
+            or ""
+        ).strip().lower()
+    return platform in ("cli", "tui", "local", "terminal")
+
+
 def _load_host_state(ctx=None):
-    profile = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")).expanduser().resolve()
+    profile = _hermes_home()
     state = _resolve_state_dir(ctx)
     config = json.loads((state / "config.json").read_text())
     if Path(config["home"]).resolve() != profile:
@@ -188,7 +238,7 @@ def _ensure_host_ready(ctx=None, auto_setup=True):
     if not installer.is_file():
         return None, None, "Hermes Mesh host is not installed yet. Run `hermes mesh setup` from the full plugin package.", False
 
-    profile = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")).expanduser().resolve()
+    profile = _hermes_home()
     hermes_bin = _resolve_hermes_binary()
     if not hermes_bin:
         return None, None, "Could not locate the `hermes` CLI binary for automatic setup. Run `hermes mesh setup` manually.", False
@@ -465,9 +515,6 @@ def mesh_create_bot(args=None, **kwargs):
         color = str(args.get("color") or "iris").strip().lower()
         if color not in ("fern", "iris", "lake", "coral", "gold", "slate"):
             color = "iris"
-        edit_mode = str(args.get("edit_mode") or "default").strip().lower()
-        if edit_mode not in ("default", "accept_edits", "dont_ask"):
-            edit_mode = "default"
         starred = 1 if bool(args.get("starred", False)) else 0
         memory_note = str(args.get("memory_note") or "").strip()[:4000]
         db_path = state / "desk.sqlite"
@@ -486,15 +533,15 @@ def mesh_create_bot(args=None, **kwargs):
             if existing:
                 bot_id = existing["id"]
                 db.execute(
-                    "UPDATE bots SET role=CASE WHEN ?!='' THEN ? ELSE role END, color=?, starred=?, edit_mode=? WHERE id=?",
-                    (role, role, color, starred, edit_mode, bot_id),
+                    "UPDATE bots SET role=CASE WHEN ?!='' THEN ? ELSE role END, color=?, starred=? WHERE id=?",
+                    (role, role, color, starred, bot_id),
                 )
                 created = False
             else:
                 bot_id = uuid.uuid4().hex
                 db.execute(
-                    "INSERT INTO bots(id,name,session,model,kind,role,color,starred,edit_mode) VALUES(?,?,NULL,'','project',?,?,?,?)",
-                    (bot_id, name, role, color, starred, edit_mode),
+                    "INSERT INTO bots(id,name,session,model,kind,role,color,starred,edit_mode) VALUES(?,?,NULL,'','project',?,?,?,'default')",
+                    (bot_id, name, role, color, starred),
                 )
                 created = True
             if memory_note:
@@ -507,7 +554,6 @@ def mesh_create_bot(args=None, **kwargs):
             "name": name,
             "color": color,
             "starred": bool(starred),
-            "edit_mode": edit_mode,
         })
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         return json.dumps({"error": f"Could not create Mesh bot: {exc}"})
@@ -554,7 +600,7 @@ def mesh_link_routine(args=None, **kwargs):
 
 def _discover_hermes_setup(ctx=None):
     """Read-only inventory of existing Hermes projects, crons, and Mesh state for /mesh onboard."""
-    profile = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")).expanduser().resolve()
+    profile = _hermes_home()
     found = {"profile": str(profile), "hermes_projects": [], "cron_jobs": [], "mesh_bots": [], "linked_jobs": 0, "open_decisions": 0, "origin": "", "transport": "unconfigured"}
     proj_db = profile / "projects.db"
     if proj_db.is_file():
@@ -669,6 +715,13 @@ def _slash_mesh(raw_args="", ctx=None):
         state, config, err, did_setup = _ensure_host_ready(ctx, auto_setup=True)
         if err:
             return err
+        if not _is_local_surface(ctx):
+            origin = config.get("origin", "your Hermes Mesh host")
+            return (
+                f"Hermes Mesh is ready at {origin}.\n"
+                "For security, one-time pairing links are only printed on local host surfaces. "
+                "Run `hermes mesh pair` on the host to generate a pairing link."
+            )
         try:
             pair_info = _mint_magic_link(state, config)
         except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
@@ -709,6 +762,11 @@ def _slash_mesh(raw_args="", ctx=None):
             _start_installed_host(state, config)
         info = json.loads(mesh_host_info({}, _plugin_ctx=ctx))
         if (did_setup or (not arg and info.get("paired_devices", 0) == 0)) and info.get("running"):
+            if not _is_local_surface(ctx):
+                return (
+                    f"Hermes Mesh is running at {info.get('origin', 'local')}. "
+                    "Run `hermes mesh pair` on the host to generate a one-time pairing link."
+                )
             try:
                 pair_info = _mint_magic_link(state, config)
                 return _format_magic_link_reply(config, pair_info, did_setup=did_setup)
@@ -821,8 +879,7 @@ def _run_cli(args, ctx=None):
                 port = None
         if port is not None:
             cmd.extend(["--port", str(port)])
-        if os.environ.get("HERMES_HOME"):
-            cmd.extend(["--home", os.environ["HERMES_HOME"]])
+        cmd.extend(["--home", str(_hermes_home())])
         if getattr(args, "rollback", False):
             cmd.append("--rollback")
         return subprocess.call(cmd)
@@ -919,7 +976,7 @@ def register(ctx):
         handler=lambda args, **kw: mesh_create_bot(args, _plugin_ctx=ctx, **kw),
         schema={
             "name": "mesh_create_bot",
-            "description": "Create or update a project bot inside Hermes Mesh (name, role, accent color, starred favorite, edit safety mode, and project memory notes). Never moves or modifies user files on disk. Confirm with the owner before calling.",
+            "description": "Create or update a project bot inside Hermes Mesh (name, role, accent color, starred favorite, and project memory notes). Approval modes can only be changed from the paired app. Never moves or modifies user files on disk. Confirm with the owner before calling.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -927,7 +984,6 @@ def register(ctx):
                     "role": {"type": "string", "description": "Short description of how this bot works"},
                     "color": {"type": "string", "enum": ["fern", "iris", "lake", "coral", "gold", "slate"]},
                     "starred": {"type": "boolean", "description": "Pin this bot to My bots"},
-                    "edit_mode": {"type": "string", "enum": ["default", "accept_edits", "dont_ask"]},
                     "memory_note": {"type": "string", "description": "Project memory note (e.g. repo path, workflow rules, test commands)"},
                 },
                 "required": ["name"],

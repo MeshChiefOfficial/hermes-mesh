@@ -1,12 +1,13 @@
 manifest_version: 2
 name: hermes-mesh
-version: "1.7.0"
+version: "2.0.0"
 kind: standalone
 description: >-
-  Mobile and web companion for Hermes Agent with project chats, an automatic
-  Plan -> Execute -> Review -> Auto-Replan Kanban board, optional MeshChief
-  live browser tab takeover, and local project recall tools.
-author: "Hermes Mesh"
+  Mobile and web companion for Hermes Agent with project chats, bot avatars and
+  thread backgrounds, per-project cron scheduling with an automatic System bucket,
+  an automatic Plan -> Execute -> Review -> Auto-Replan Kanban board, optional
+  MeshChief live browser tab takeover, and local project recall tools.
+author: "MeshChief"
 license: MIT
 platforms:
   - linux
@@ -43,3 +44,7 @@ config_schema:
     type: str
     default: "auto"
     description: "Remote access transport: auto (uses Tailscale if connected, else localhost), tailscale, or local. MeshChief Relay support coming soon."
+  meshchief_url:
+    type: str
+    default: ""
+    description: "Optional MeshChief MCP HTTP endpoint URL for live browser tab takeover (configured in plugin settings; never reads Hermes .env)."

@@ -120,28 +120,44 @@ def _hermes_home() -> Path:
 
 
 def _is_local_surface(ctx=None) -> bool:
-    """True only when invoked from a local CLI/TUI surface (never messaging chats)."""
+    """True only when session platform explicitly identifies a local CLI/TUI surface.
+
+    Defaults to False ("not local") when platform is unknown so one-time pairing
+    links are never leaked into messaging channels or ambiguous contexts.
+    """
     platform = ""
     if ctx is not None:
-        for attr in ("platform", "surface", "channel"):
-            val = getattr(ctx, attr, None)
-            if isinstance(val, str) and val.strip():
-                platform = val.strip().lower()
+        sources = [ctx]
+        session = getattr(ctx, "session", None)
+        if session is not None:
+            sources.append(session)
+        for src in sources:
+            for attr in ("session_platform", "platform", "surface", "channel"):
+                val = getattr(src, attr, None)
+                if isinstance(val, str) and val.strip():
+                    platform = val.strip().lower()
+                    break
+            if platform:
                 break
         if not platform and hasattr(ctx, "get_turn_origin"):
             try:
                 origin = ctx.get_turn_origin() or {}
                 if isinstance(origin, dict):
-                    platform = str(origin.get("platform") or origin.get("surface") or "").strip().lower()
+                    platform = str(
+                        origin.get("session_platform")
+                        or origin.get("platform")
+                        or origin.get("surface")
+                        or ""
+                    ).strip().lower()
             except Exception:
                 pass
     if not platform:
-        platform = str(os.environ.get("HERMES_PLATFORM") or "").strip().lower()
-    if platform in ("cli", "tui", "local", "terminal"):
-        return True
-    if platform in ("telegram", "discord", "slack", "whatsapp", "matrix", "signal", "feishu", "lark", "dingtalk", "qq", "weixin", "email", "sms", "webhook"):
-        return False
-    return bool(getattr(sys.stdin, "isatty", lambda: False)())
+        platform = str(
+            os.environ.get("HERMES_SESSION_PLATFORM")
+            or os.environ.get("HERMES_PLATFORM")
+            or ""
+        ).strip().lower()
+    return platform in ("cli", "tui", "local", "terminal")
 
 
 def _load_host_state(ctx=None):
