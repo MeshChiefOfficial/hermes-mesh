@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Message;
+import android.provider.Settings;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -49,9 +50,11 @@ public class MainActivity extends Activity {
     public static final String KEY_QUEUE = "offline_queue";
     public static final String KEY_HOST = "host_origin";
     private static final int FILE_CHOOSER_REQ = 1001;
+    private static final int MIC_PERM_REQ = 1002;
 
     private WebView web;
     private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingWebPermissionRequest;
     private String hostOrigin = "";
     private String startUrl = "";
     private boolean unlocked = false;
@@ -238,7 +241,27 @@ public class MainActivity extends Activity {
             }
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                runOnUiThread(() -> request.grant(request.getResources()));
+                runOnUiThread(() -> {
+                    String[] resources = request.getResources();
+                    boolean needsMic = false;
+                    if (resources != null) {
+                        for (String r : resources) {
+                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) {
+                                needsMic = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (needsMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        if (pendingWebPermissionRequest != null) {
+                            try { pendingWebPermissionRequest.deny(); } catch (Exception ignored) {}
+                        }
+                        pendingWebPermissionRequest = request;
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERM_REQ);
+                        return;
+                    }
+                    request.grant(resources);
+                });
             }
 
             @Override
@@ -340,7 +363,8 @@ public class MainActivity extends Activity {
             ("instant".equals(curMode) ? "● " : "○ ") + "Instant (Always-On foreground service)",
             ("battery".equals(curMode) ? "● " : "○ ") + "Battery Saver (Periodic background check)",
             ("manual".equals(curMode) ? "● " : "○ ") + "Manual / Quiet (No background alerts)",
-            (bio ? "☑ " : "☐ ") + "Biometric / PIN App Lock"
+            (bio ? "☑ " : "☐ ") + "Biometric / PIN App Lock",
+            "🎤 Microphone & App Permissions (Android Settings)"
         };
         new AlertDialog.Builder(this)
             .setTitle("Phone App Settings")
@@ -349,10 +373,41 @@ public class MainActivity extends Activity {
                 else if (which == 1) applyNotificationMode("battery");
                 else if (which == 2) applyNotificationMode("manual");
                 else if (which == 3) prefs().edit().putBoolean(KEY_BIOMETRIC, !bio).apply();
+                else if (which == 4) {
+                    openAndroidAppSettings();
+                    return;
+                }
                 Toast.makeText(this, "Saved phone app settings", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("Close", null)
             .show();
+    }
+
+    private void openAndroidAppSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == MIC_PERM_REQ && pendingWebPermissionRequest != null) {
+            PermissionRequest req = pendingWebPermissionRequest;
+            pendingWebPermissionRequest = null;
+            boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                req.grant(req.getResources());
+            } else {
+                req.deny();
+                Toast.makeText(this, "Microphone permission is off — enable it in App Settings", Toast.LENGTH_LONG).show();
+                if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                    openAndroidAppSettings();
+                }
+            }
+        }
     }
 
     private void flushOfflineQueueToJs() {

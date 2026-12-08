@@ -1318,7 +1318,7 @@ function draw(data){
       profPill.hidden=false;
       profPill.textContent="🌐 "+(bp.name||state.bot.name);
       profPill.classList.toggle("has-tab",!!bp.active_tab);
-      profPill.onclick=()=>{const ob=$("#open-browser");if(ob&&!ob.hidden)ob.click();else notice("MeshChief browser is ready — ask this bot to open a page.");};
+      profPill.onclick=()=>{if(typeof agentTab!=="undefined"&&agentTab.expand)agentTab.expand();else{const ob=$("#open-browser");if(ob)ob.click();}};
     }else{
       profPill.hidden=true;
     }
@@ -1489,22 +1489,46 @@ function draw(data){
             }
           }
 
-          // 2. Universal Plain-English Recovery Cards
+          // 2. Universal Plain-English Recovery Cards & 1-Tap Blocked Pills
           const low=bodyText.toLowerCase();
           const apprMatch=bodyText.match(/approvalId\s*[=:]\s*([a-f0-9-]{8,64})/i)||bodyText.match(/\b([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\b/i);
           const isApprovalReq=/code:approval_required|publish guardrail|approval card/i.test(bodyText);
           const isHumanOnly=/code:control_refused|code:protected_control|human-only|requires manual interaction|refused browser control/.test(low);
           const isConnectPending=/code:connect_pending|waiting for allow for/.test(low);
-          const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|session expired|401 unauthorized|please sign in|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|need(?:s)? your (?:login|password|credentials|2fa|verification)|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)/.test(low);
+          const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|logged out|session expired|401 unauthorized|please sign in|sign-?in|sign into|log into|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|need(?:s)? your (?:login|password|credentials|2fa|verification)|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)|captcha|verify your account/.test(low);
+          const wantsUploadsOrAuto=/enable uploads|agentuploads|uploads.*false|auto_publish|let it run|approval=ask|approval_mode/.test(low);
           const isOffline=/meshchief_unreachable|econnrefused|pc helper offline|connect_timeout|device.*offline/.test(low);
           const isCronErr=/scheduled cron.*failed|failed rc=|exited with code [1-9]/.test(low);
-          if(isApprovalReq||isHumanOnly||isConnectPending||isAuthNeeded||isOffline||isCronErr){
+          const isBlockedTurn=t.state==="blocked";
+          const openBrowser=(mode="tabs")=>{if(typeof agentTab!=="undefined"&&agentTab.expand)agentTab.expand(mode);else{const ob=$("#open-browser");if(ob)ob.click();}};
+          const makeFullPostingPill=()=>button("⚡ Enable Uploads & Full Posting",async()=>{
+            try{
+              if(typeof agentTab!=="undefined"&&agentTab.enableFullPosting){
+                await agentTab.enableFullPosting();
+                notice("Enabled Uploads (200 MB) + Full Bot Posting for this bot.");
+              }else{
+                openBrowser("settings");
+              }
+            }catch(e){notice(e?.message||"Could not update browser settings.");}
+          },"small");
+
+          // Auto-open embedded browser once for fresh sign-in / human-only browser blocks
+          if((isHumanOnly||isAuthNeeded)&&isBlockedTurn&&state.meshchief){
+            window.__hermesAutoOpenedTurns=window.__hermesAutoOpenedTurns||new Set();
+            const ageSec=(Date.now()/1000)-(t.ended||t.started||0);
+            if(!window.__hermesAutoOpenedTurns.has(t.id)&&ageSec>=0&&ageSec<180){
+              window.__hermesAutoOpenedTurns.add(t.id);
+              setTimeout(()=>openBrowser("tabs"),250);
+            }
+          }
+
+          if(isApprovalReq||isHumanOnly||isConnectPending||isAuthNeeded||wantsUploadsOrAuto||isOffline||isCronErr||isBlockedTurn){
             const hCard=el("div","mc-assist-card");
             let title="",copy="",acts=[];
             if(isApprovalReq){
               const aid=apprMatch?apprMatch[1]:"";
               title="⚡ Approval needed in MeshChief";
-              copy="Approve this browser action right here in Hermes Mesh (or change this bot’s risk level in Browser → Settings to run autonomously).";
+              copy="Approve this browser action right here in Hermes Mesh (or switch this bot to Full Bot Posting to run unattended).";
               const decideHere=async(decision,label)=>{
                 try{
                   let targetId=aid;
@@ -1528,42 +1552,62 @@ function draw(data){
               acts=[
                 button("Allow once",()=>decideHere("once","Allowed once"),"primary small"),
                 button("Allow for task",()=>decideHere("task","Allowed for task"),"small"),
+                makeFullPostingPill(),
                 button("Deny",()=>decideHere("deny","Denied"),"small"),
               ];
             }else if(isHumanOnly){
               title="🔐 Your turn in the browser";
-              copy="MeshChief paused agent control on a sign-in or security page. Take control to finish signing in (or leave the security page), then tap Done — Hand Back & Continue.";
+              copy="MeshChief paused agent control on a sign-in or security page. Finish the step in the browser, then tap Continue.";
               acts=[
-                button("Open & Take Control",()=>{const ob=$("#open-browser");if(ob&&!ob.hidden)ob.click();else notice("Open MeshChief via ⋯ → MeshChief Agent tab.");},"primary small"),
-                button("I’m done — continue",()=>sendChoice("I finished the sign-in / security step in the browser — please continue."),"small"),
+                button("🌐 Open & Take Control",()=>openBrowser("tabs"),"primary small"),
+                button("✓ I’m done — continue",()=>sendChoice("I finished the sign-in / security step in the browser — please continue."),"small"),
+                button("⚙ Browser Settings",()=>openBrowser("settings"),"small"),
               ];
             }else if(isConnectPending){
               title="🔌 Approve Hermes in MeshChief";
               copy="Open MeshChief → Agents & MCP on that computer and click Allow for Hermes, then tap Retry.";
               acts=[
                 button("Open Connectors",()=>window.HermesV2?.openMcpHub?.(),"primary small"),
-                button("Retry now",()=>sendChoice("I approved Hermes in MeshChief — please retry now."),"small"),
+                button("↻ Retry now",()=>sendChoice("I approved Hermes in MeshChief — please retry now."),"small"),
               ];
             }else if(isAuthNeeded){
               title="🔑 Sign-in needed";
-              copy="This site or service requires a fresh sign-in in this bot’s MeshChief browser profile.";
+              copy="Sign into this bot’s browser profile right here, then tap Continue.";
               acts=[
-                button("Open & Sign In",()=>{const ob=$("#open-browser");if(ob&&!ob.hidden)ob.click();else notice("Open MeshChief via ⋯ → MeshChief Agent tab.");},"primary small"),
-                button("I’m signed in — retry",()=>sendChoice("I'm signed in now — please retry."),"small"),
+                button("🌐 Open Browser & Sign In",()=>openBrowser("tabs"),"primary small"),
+                ...(wantsUploadsOrAuto?[makeFullPostingPill()]:[]),
+                button("✓ Signed in — continue",()=>sendChoice("I'm signed in now — please continue."),"small"),
+                button("⚙ Browser Settings",()=>openBrowser("settings"),"small"),
+              ];
+            }else if(wantsUploadsOrAuto){
+              title="⚙ Browser permissions needed";
+              copy="Enable uploads or Full Bot Posting for this bot’s MeshChief profile in one tap.";
+              acts=[
+                makeFullPostingPill(),
+                button("⚙ Browser Settings",()=>openBrowser("settings"),"small"),
+                button("↻ Retry now",()=>sendChoice("Updated browser permissions — please retry now."),"small"),
               ];
             }else if(isOffline){
               title="💻 Computer unreachable";
               copy="The target MeshChief computer looks offline or asleep. Check Connectors to see which devices are online, or retry once it wakes up.";
               acts=[
                 button("Open Connectors",()=>window.HermesV2?.openMcpHub?.(),"primary small"),
-                button("Retry",()=>sendChoice("Please retry now."),"small"),
+                button("↻ Retry",()=>sendChoice("Please retry now."),"small"),
               ];
-            }else{
+            }else if(isCronErr){
               title="⏱ Scheduled task error";
               copy="Open Crons to inspect, re-run, or clear this schedule’s error state.";
               acts=[
                 button("Open Crons",()=>document.querySelector('[data-act="timeline"]')?.click(),"primary small"),
-                button("Retry fix",()=>sendChoice("Please verify and re-check the scheduled task."),"small"),
+                button("↻ Retry fix",()=>sendChoice("Please verify and re-check the scheduled task."),"small"),
+              ];
+            }else{
+              title="⏸ Agent needs your help";
+              copy="Take a quick action below to unblock this task.";
+              acts=[
+                ...(state.meshchief?[button("🌐 Open Browser",()=>openBrowser("tabs"),"primary small"),button("⚙ Browser Settings",()=>openBrowser("settings"),"small")]:[]),
+                button("✓ Fixed — continue",()=>sendChoice("I took care of that — please continue."),state.meshchief?"small":"primary small"),
+                button("↻ Retry",()=>sendChoice("Please retry that step now."),"small"),
               ];
             }
             hCard.append(el("div","mc-assist-title",title),el("p","mc-assist-copy",copy));
@@ -2618,6 +2662,18 @@ function updateAppInstallControls(){
       if(window.HermesAppBuilder?.open)window.HermesAppBuilder.open();
       else notice("Open menu (⋯) → Build Phone App.");
     };
+    if(window.HermesNative&&typeof window.HermesNative.openSettings==="function"&&!$("#phone-native-settings-btn")){
+      const nativeBtn=document.createElement("button");
+      nativeBtn.id="phone-native-settings-btn";
+      nativeBtn.type="button";
+      nativeBtn.className="small primary";
+      nativeBtn.textContent="Phone Notifications & Permissions";
+      nativeBtn.onclick=()=>{
+        $("#prefs")?.close?.();
+        window.HermesNative.openSettings();
+      };
+      apkBtn.insertAdjacentElement("beforebegin",nativeBtn);
+    }
   }
   const iosTip=$("#ios-install-tip");
   if(iosTip){

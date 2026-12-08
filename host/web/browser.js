@@ -198,20 +198,14 @@ const agentTab = (() => {
     const deskHost = (location.hostname || host || "").split(".")[0];
     phoneLink.hidden = !href;
     if (href) {
-      if (isAndroid || window.HermesNative) {
-        phoneLink.href = href;
-        if (hasMiniBrowser()) phoneLink.removeAttribute("target");
-        else phoneLink.setAttribute("target", "_blank");
-      } else {
-        const qp = new URLSearchParams();
-        if (deskHost) qp.set("host", deskHost);
-        if (tab?.tab) qp.set("tab", tab.tab);
-        qp.set("url", href);
-        qp.set("takeover", "1");
-        phoneLink.href = "meshchief://open?" + qp.toString();
-        phoneLink.removeAttribute("target");
-      }
-      phoneLink.textContent = "Open in MeshChief";
+      const qp = new URLSearchParams();
+      if (deskHost) qp.set("host", deskHost);
+      if (tab?.tab) qp.set("tab", tab.tab);
+      qp.set("url", href);
+      qp.set("takeover", "1");
+      phoneLink.href = "meshchief://open?" + qp.toString();
+      phoneLink.removeAttribute("target");
+      phoneLink.textContent = "Take Over in MeshChief";
     } else {
       phoneLink.removeAttribute("href");
     }
@@ -344,13 +338,27 @@ const agentTab = (() => {
       }
     }
   }
-  function expand() {
+  function expand(mode = "tabs") {
     if (!bot) return;
     dismissed = false;
     showAllTabs = false;
-    setModalMode("tabs");
+    setModalMode(mode === "settings" ? "settings" : "tabs");
     if (!dialog.open) dialog.showModal();
     load(null, true);
+  }
+  async function enableFullPosting() {
+    if (!bot) return false;
+    await load({
+      action: "save_settings",
+      primary_host: "",
+      backup_host: "",
+      access_mode: "act",
+      approval_mode: "auto_publish",
+      upload_policy: "staging_auto",
+      upload_max_mb: 200,
+      auto_approve_tasks: true,
+    });
+    return true;
   }
 
   if ($("#agent-view-tabs")) $("#agent-view-tabs").onclick = () => setModalMode("tabs");
@@ -504,7 +512,7 @@ const agentTab = (() => {
   window.addEventListener("online",tick);
   setInterval(tick, 3000);
   document.addEventListener("visibilitychange", tick);
-  return {reset, sync};
+  return {reset, sync, expand, enableFullPosting};
 })();
 function deskReceivePage(raw,title="",excerpt=""){
   const href=publicPage(raw);
