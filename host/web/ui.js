@@ -2650,6 +2650,32 @@ function defaultDeviceLabel(){
 }
 function updateAppInstallControls(){
   const ua=navigator.userAgent||"";
+  const qpBar=$("#quick-prompt-chips");
+  if(qpBar&&!qpBar.dataset.bound){
+    qpBar.dataset.bound="1";
+    const qpMap={
+      "root-cause":"Check the real logs, state files, and downstream watchers first, fix the root cause without breaking existing contracts, and verify with a real test or dry-run before replying.",
+      "check-only":"Read-only check: inspect the real logs and state files, explain the root cause in plain language, and give me options before changing anything.",
+      "options":"Explain what's happening in plain language first, then give me 2–3 numbered options with your recommendation first.",
+      "verify":"Run a real dry-run / end-to-end verification and report the exact output, any warnings or silent fallbacks, and what's left."
+    };
+    qpBar.onclick=e=>{
+      const btn=e.target.closest(".qp-chip");
+      if(!btn)return;
+      const snippet=qpMap[btn.dataset.qp];
+      const field=$("#message");
+      if(!snippet||!field)return;
+      const cur=field.value.trim();
+      if(!cur.includes(snippet)){
+        field.value=cur?(cur+"\n\n"+snippet):snippet;
+        field.dispatchEvent(new Event("input"));
+        if(typeof resize==="function")resize();
+      }
+      field.focus();
+      btn.classList.add("is-added");
+      setTimeout(()=>btn.classList.remove("is-added"),900);
+    };
+  }
   const apkBtn=$("#android-apk-btn");
   if(apkBtn){
     apkBtn.hidden=false;
