@@ -11,11 +11,12 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.request
 import uuid
 
 import routines
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 SYSTEM_BOT_ID = "system"
 SAFE_ASSET_RE = re.compile(r"^[a-z0-9._-]{1,64}\.(?:png|jpg|jpeg|svg|webp)$", re.I)
 
@@ -25,11 +26,11 @@ DEFAULT_CHIPS = {
 }
 
 BOT_TEMPLATES = [
-    {"id": "webapp", "label": "Web App", "avatar": "builder.jpg", "background": "bg-obsidian-mesh.jpg", "role": "Full-stack app builder & tester", "chips": ["Status check", "Run tests", "Build & verify", "Check git diff"]},
-    {"id": "ops", "label": "Server Ops", "avatar": "ops.svg", "background": "bg-carbon-topo.svg", "role": "Deployments, health & cron automation", "chips": ["Service health", "Check logs", "Verify live endpoints", "Check disk & memory"]},
-    {"id": "research", "label": "Research", "avatar": "researcher.svg", "background": "bg-midnight-aurora.jpg", "role": "Deep research, audits & briefs", "chips": ["Deep dive", "Summarize findings", "Compare options", "List sources"]},
-    {"id": "creative", "label": "Creative", "avatar": "creative.svg", "background": "bg-midnight-aurora.jpg", "role": "UI/UX design, copy & visual polish", "chips": ["Audit UI", "Draft copy", "Review contrast", "Propose layout"]},
-    {"id": "meshchief", "label": "Browser / MeshChief", "avatar": "meshchief.jpg", "background": "bg-obsidian-mesh.jpg", "role": "Browser automation & device control", "chips": ["Check open tabs", "Check connected devices", "Verify live site", "Ship update"]},
+    {"id": "webapp", "label": "Web App", "avatar": "builder.jpg", "background": "bg-obsidian-mesh.jpg", "role": "Full-stack app builder & tester. Whenever asking the user to decide or pick a next step, end with 'Choose an option:' and 2-4 crisp numbered options (1.-4.) so Hermes Mesh renders 1-tap decision bubbles.", "chips": ["Status check", "Run tests", "Build & verify", "Check git diff"]},
+    {"id": "ops", "label": "Server Ops", "avatar": "ops.svg", "background": "bg-carbon-topo.svg", "role": "Deployments, health & cron automation. Whenever asking the user to decide or pick a next step, end with 'Choose an option:' and 2-4 crisp numbered options (1.-4.) so Hermes Mesh renders 1-tap decision bubbles.", "chips": ["Service health", "Check logs", "Verify live endpoints", "Check disk & memory"]},
+    {"id": "research", "label": "Research", "avatar": "researcher.svg", "background": "bg-midnight-aurora.jpg", "role": "Deep research, audits & briefs. Whenever asking the user to decide or pick a next step, end with 'Choose an option:' and 2-4 crisp numbered options (1.-4.) so Hermes Mesh renders 1-tap decision bubbles.", "chips": ["Deep dive", "Summarize findings", "Compare options", "List sources"]},
+    {"id": "creative", "label": "Creative", "avatar": "creative.svg", "background": "bg-midnight-aurora.jpg", "role": "UI/UX design, copy & visual polish. Whenever asking the user to decide or pick a next step, end with 'Choose an option:' and 2-4 crisp numbered options (1.-4.) so Hermes Mesh renders 1-tap decision bubbles.", "chips": ["Audit UI", "Draft copy", "Review contrast", "Propose layout"]},
+    {"id": "meshchief", "label": "Browser / MeshChief", "avatar": "meshchief.jpg", "background": "bg-obsidian-mesh.jpg", "role": "Browser automation & device control. Whenever asking the user to decide or pick a next step, end with 'Choose an option:' and 2-4 crisp numbered options (1.-4.) so Hermes Mesh renders 1-tap decision bubbles.", "chips": ["Check open tabs", "Check connected devices", "Verify live site", "Ship update"]},
 ]
 
 
@@ -590,6 +591,9 @@ def update_cron(home, db, job_id, patch):
         en = bool(patch["enabled"])
         target["enabled"] = en
         target["state"] = "scheduled" if en else "paused"
+    if patch.get("clear_error"):
+        target["last_status"] = "ok"
+        target["last_error"] = None
     _save_jobs_doc(home, doc, wrapped)
     if "bot_id" in patch:
         routines.set_link(db, job_id, str(patch["bot_id"] or ""), bool(patch.get("deliver_chat", True)))
@@ -717,22 +721,12 @@ def _meshchief_status(hermes_home=None):
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         extra_args.append("--ozone-platform=headless")
     mcp_flags = " ".join(extra_args + ["--mcp"])
-    meshchief_ver = "v0.1.261"
-    meshchief_asset = "MeshChief-0.1.261.AppImage"
-    meshchief_url = f"https://github.com/MeshChiefOfficial/meshchief/releases/download/{meshchief_ver}/{meshchief_asset}"
-    meshchief_sha256 = "9f7748dae15431af5922168e1a8e91e796bf2b0f87c0c8c15dde6d4dd3d5fef9"
     return {
         "installed": installed,
         "mcp_configured": mcp_configured,
         "signed_in": signed_in,
-        "download_url": f"https://github.com/MeshChiefOfficial/meshchief/releases/tag/{meshchief_ver}",
-        "install_cmd": (
-            f"mkdir -p ~/.local/share/meshchief/bin && "
-            f"curl -fsSL {meshchief_url} -o ~/.local/share/meshchief/bin/meshchief && "
-            f"echo '{meshchief_sha256}  '\"$HOME/.local/share/meshchief/bin/meshchief\" | sha256sum -c - && "
-            f"chmod +x ~/.local/share/meshchief/bin/meshchief && "
-            f"hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args {mcp_flags}"
-        ),
+        "download_url": "https://github.com/MeshChiefOfficial/meshchief/releases/latest",
+        "install_cmd": f"mkdir -p ~/.local/share/meshchief/bin && curl -fsSL https://github.com/MeshChiefOfficial/meshchief/releases/latest/download/MeshChief-linux-x86_64.AppImage -o ~/.local/share/meshchief/bin/meshchief && chmod +x ~/.local/share/meshchief/bin/meshchief && hermes mcp add meshchief --command ~/.local/share/meshchief/bin/meshchief --args {mcp_flags}",
     }
 
 
@@ -878,4 +872,130 @@ def overview_payload(desk):
         "cron_failed_count": len(crons["failed"]),
         "counts_by_bot": crons["counts_by_bot"],
         "prefs": prefs_map,
+    }
+
+
+# ---- GitHub 1-Click Update Checker & Applier ----
+GITHUB_REPO = "MeshChiefOfficial/hermes-mesh"
+_UPDATE_CACHE = {"ts": 0.0, "data": None}
+
+
+def _local_git_sha():
+    here = Path(__file__).resolve().parent
+    sha_file = here / ".git-sha"
+    if sha_file.is_file():
+        s = sha_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if s:
+            return s[:40]
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(here), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=3,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()[:40]
+    except Exception:
+        pass
+    return ""
+
+
+def check_github_update(force=False):
+    now = time.time()
+    if not force and _UPDATE_CACHE["data"] and (now - _UPDATE_CACHE["ts"]) < 1800:
+        return _UPDATE_CACHE["data"]
+    cur_sha = _local_git_sha()
+    out = {
+        "ok": True,
+        "repo": GITHUB_REPO,
+        "repo_url": f"https://github.com/{GITHUB_REPO}",
+        "current_sha": cur_sha[:7] if cur_sha else "",
+        "latest_sha": "",
+        "latest_message": "",
+        "latest_date": "",
+        "update_available": False,
+        "checked_at": int(now),
+    }
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{GITHUB_REPO}/commits/main",
+            headers={
+                "User-Agent": "hermes-mesh-updater/2.0",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            body = json.loads(resp.read().decode("utf-8", "ignore"))
+        sha = str(body.get("sha") or "")
+        commit = body.get("commit") or {}
+        msg = str(commit.get("message") or "").splitlines()[0][:120]
+        date_str = str((commit.get("committer") or {}).get("date") or "")
+        out["latest_sha"] = sha[:7]
+        out["latest_full_sha"] = sha
+        out["latest_message"] = msg
+        out["latest_date"] = date_str
+        if sha and cur_sha and not sha.startswith(cur_sha[:7]):
+            out["update_available"] = True
+    except Exception as exc:
+        out["ok"] = False
+        out["error"] = str(exc)[:160]
+    _UPDATE_CACHE["ts"] = now
+    _UPDATE_CACHE["data"] = out
+    return out
+
+
+def apply_github_update():
+    """Apply the latest Hermes Mesh update from GitHub cleanly and schedule a service reload."""
+    here = Path(__file__).resolve().parent
+    info = check_github_update(force=True)
+    if not info.get("ok") or not info.get("latest_full_sha"):
+        return {"ok": False, "error": info.get("error") or "Could not reach GitHub"}
+
+    # 1. If running directly from a git checkout, fast-forward pull
+    if (here / ".git").exists():
+        r = subprocess.run(
+            ["git", "-C", str(here), "pull", "--ff-only", "origin", "main"],
+            capture_output=True, text=True, timeout=45,
+        )
+        if r.returncode != 0:
+            return {"ok": False, "error": (r.stderr or r.stdout or "git pull failed").strip()[:240]}
+        (here / ".git-sha").write_text(info["latest_full_sha"] + "\n", encoding="utf-8")
+    else:
+        # 2. Download clean tarball from GitHub main and sync host/ files
+        import tarfile, tempfile, shutil
+        tar_url = f"https://github.com/{GITHUB_REPO}/archive/{info['latest_full_sha']}.tar.gz"
+        with tempfile.TemporaryDirectory(prefix="hm-upd-") as td:
+            tgz = Path(td) / "src.tar.gz"
+            req = urllib.request.Request(tar_url, headers={"User-Agent": "hermes-mesh-updater/2.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                tgz.write_bytes(resp.read())
+            with tarfile.open(tgz, "r:gz") as tf:
+                tf.extractall(td)
+            roots = [p for p in Path(td).iterdir() if p.is_dir()]
+            if not roots:
+                return {"ok": False, "error": "Downloaded archive was empty"}
+            host_src = roots[0] / "host"
+            if not host_src.is_dir():
+                return {"ok": False, "error": "Archive missing host/ directory"}
+            for item in host_src.iterdir():
+                if item.name in ("state", "venv", ".git", "__pycache__"):
+                    continue
+                dst = here / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dst, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(item, dst)
+        (here / ".git-sha").write_text(info["latest_full_sha"] + "\n", encoding="utf-8")
+
+    _UPDATE_CACHE["ts"] = 0.0
+    _UPDATE_CACHE["data"] = None
+    # Schedule non-blocking service restart so HTTP response returns cleanly first
+    subprocess.Popen(
+        ["bash", "-c", "sleep 1.2 && (systemctl --user restart bot-desk.service 2>/dev/null || systemctl restart bot-desk.service 2>/dev/null || true)"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    return {
+        "ok": True,
+        "updated_to": info["latest_sha"],
+        "message": info["latest_message"],
+        "restarting": True,
     }

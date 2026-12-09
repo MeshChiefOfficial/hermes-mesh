@@ -28,12 +28,13 @@ from reply_media import image_type, store_agent_image
 from meshchief_browser import ResearchTabs
 
 if __package__:
-    from . import app_builder, companion, extensions, mesh18, receipts, routines, studio
+    from . import app_builder, companion, extensions, mcp_hub, mesh18, receipts, routines, studio
 else:
     import app_builder
     import companion
     import extensions
     import mesh18
+    import mcp_hub
     import receipts
     import routines
     import studio
@@ -46,6 +47,7 @@ STATIC = {
     "style.css",
     "mesh18.js",
     "mesh18.css",
+    "v2-features.js",
     "replies.js",
     "browser.js",
     "markdown-it.min.js",
@@ -556,6 +558,7 @@ class Desk:
         self.warm_background = set()
         self.closing = False
         self.live = LiveStream(self.db, self.authenticate)
+        self._pair_requests = {}
         self.extensions = extensions.ExtensionManager(state, self)
         self.voice = VoicePool(state)
         self.tts = TTSPool(state)
@@ -625,6 +628,109 @@ class Desk:
         )
         return res
 
+    def _prune_pair_requests(self):
+        now = time.time()
+        expired = [k for k, v in self._pair_requests.items() if v["expires_at"] <= now]
+        for k in expired:
+            self._pair_requests.pop(k, None)
+
+    async def pair_request_create(self, req):
+        self._prune_pair_requests()
+        if len(self._pair_requests) >= 5:
+            raise web.HTTPTooManyRequests(text="Too many active pairing requests. Wait a moment and retry.")
+        data = await request_data(req)
+        ua = req.headers.get("User-Agent") or ""
+        default_label = "Android device" if "Android" in ua else "iPhone / iPad" if ("iPhone" in ua or "iPad" in ua) else "Browser"
+        label = field(data, "label", 80, False) or default_label
+        rid = secrets.token_hex(12)
+        poll_secret = secrets.token_urlsafe(24)
+        code_raw = f"{secrets.randbelow(1000000):06d}"
+        now = time.time()
+        self._pair_requests[rid] = {
+            "id": rid,
+            "code": f"{code_raw[:3]} {code_raw[3:]}",
+            "label": label,
+            "secret": poll_secret,
+            "status": "pending",
+            "created_at": now,
+            "expires_at": now + 60.0,
+        }
+        self.live.notify()
+        return web.json_response({
+            "id": rid,
+            "code": f"{code_raw[:3]} {code_raw[3:]}",
+            "secret": poll_secret,
+            "expires_in": 60,
+        })
+
+    async def pair_request_poll(self, req):
+        self._prune_pair_requests()
+        data = await request_data(req)
+        rid = field(data, "id", 64)
+        secret = field(data, "secret", 128)
+        item = self._pair_requests.get(rid)
+        if not item or not secrets.compare_digest(item["secret"], secret):
+            return web.json_response({"status": "expired"})
+        if item["status"] == "denied":
+            self._pair_requests.pop(rid, None)
+            return web.json_response({"status": "denied"})
+        if item["status"] != "approved":
+            return web.json_response({
+                "status": "pending",
+                "expires_in": max(0, int(item["expires_at"] - time.time())),
+            })
+        # Approved! Consume once and issue the standard desk_session cookie.
+        self._pair_requests.pop(rid, None)
+        token = secrets.token_urlsafe(32)
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            self.db.execute("DELETE FROM devices WHERE expires<=?", (time.time(),))
+            device_id = uuid.uuid4().hex[:12]
+            self.db.execute("INSERT OR REPLACE INTO reads(device,bot,seen) SELECT ?,id,? FROM bots", (device_id, time.time()))
+            self.db.execute(
+                "INSERT INTO devices VALUES(?,?,?,?,?)",
+                (device_id, digest(token), req["origin"], time.time() + 180 * DAY, item["label"]),
+            )
+        res = web.json_response({"status": "approved", "paired": True})
+        res.set_cookie(
+            "desk_session",
+            token,
+            httponly=True,
+            secure=req["origin"].startswith("https:"),
+            samesite="Strict",
+            max_age=180 * DAY,
+        )
+        return res
+
+    async def pair_request_pending(self, req):
+        self._prune_pair_requests()
+        now = time.time()
+        pending = [
+            {
+                "id": v["id"],
+                "code": v["code"],
+                "label": v["label"],
+                "expires_in": max(0, int(v["expires_at"] - now)),
+            }
+            for v in self._pair_requests.values()
+            if v["status"] == "pending"
+        ]
+        return web.json_response({"requests": pending})
+
+    async def pair_request_decide(self, req):
+        self._prune_pair_requests()
+        data = await request_data(req)
+        rid = field(data, "id", 64)
+        action = field(data, "action", 16).lower()
+        item = self._pair_requests.get(rid)
+        if not item or item["status"] != "pending":
+            raise web.HTTPNotFound(text="Pairing request expired or already handled.")
+        if action not in ("approve", "deny"):
+            raise web.HTTPBadRequest(text="Action must be approve or deny.")
+        item["status"] = "approved" if action == "approve" else "denied"
+        self.live.notify()
+        return web.json_response({"ok": True, "id": rid, "status": item["status"]})
+
     async def pair_handoff(self, req):
         code = enrollment(self.db)
         origin = req["origin"]
@@ -667,6 +773,7 @@ class Desk:
                 "INSERT INTO bots(id,name,role,color) VALUES(?,?,?,?)",
                 (bot, field(data, "name", 80), role, color),
             )
+            asyncio.create_task(self.research.ensure_bot_profile(bot))
             return web.json_response({"id": bot}, status=201)
         bots = self.db.execute(
             """SELECT b.id,b.name,b.model,COALESCE(b.kind,'project') AS kind,
@@ -728,6 +835,59 @@ class Desk:
             "updated": row["updated"],
         }
 
+    def _auto_resolve_refs(self, bot, turn_id):
+        """Auto-close referenced open decisions, blocked turns, or failed crons when a fix turn finishes cleanly."""
+        try:
+            row = self.db.execute("SELECT prompt, started FROM turns WHERE id=? AND bot=?", (turn_id, bot["id"])).fetchone()
+            if not row:
+                return
+            prompt = row["prompt"] or ""
+            started = float(row["started"] or 0)
+            refs = re.findall(r"\[ref:(decision|turn|cron):([A-Za-z0-9_-]{4,80})\]", prompt)
+            if not refs:
+                return
+            # If the bot filed a brand-new open decision during this turn (e.g. asking for approval),
+            # do not prematurely auto-close decisions or crons yet.
+            new_open = self.db.execute(
+                "SELECT COUNT(*) FROM decisions WHERE bot=? AND status='open' AND created>=?",
+                (bot["id"], started - 1.0),
+            ).fetchone()[0]
+            now = time.time()
+            changed = False
+            bot_name = bot.get("name") or bot["id"]
+            for kind, ref_id in refs:
+                if kind == "turn":
+                    cur = self.db.execute(
+                        "UPDATE turns SET state='done', phase='Resolved' WHERE id=? AND state IN ('blocked','failed','interrupted','stopped')",
+                        (ref_id,),
+                    )
+                    if cur.rowcount:
+                        changed = True
+                elif kind == "decision" and not new_open:
+                    cur = self.db.execute(
+                        "UPDATE decisions SET status='answered', answer=?, updated=? WHERE id=? AND status='open'",
+                        (f"Auto-resolved by {bot_name} (turn {turn_id[:8]})", now, ref_id),
+                    )
+                    if cur.rowcount:
+                        changed = True
+                elif kind == "cron" and not new_open:
+                    try:
+                        entry = mesh18.update_cron(self.home, self.db, ref_id, {"clear_error": True})
+                        changed = True
+                        cname = (entry or {}).get("name") or ""
+                        if cname:
+                            self.db.execute(
+                                "UPDATE decisions SET status='answered', answer=?, updated=? WHERE status='open' AND title LIKE ?",
+                                (f"Auto-resolved by {bot_name} (turn {turn_id[:8]})", now, f"Scheduled task failed: {cname}%"),
+                            )
+                    except Exception:
+                        pass
+            if changed:
+                self.live.notify()
+                self.live.notify()
+        except Exception:
+            pass
+
     async def decisions(self, req):
         bot_map = {
             r["id"]: {"name": r["name"], "color": r["color"] or "", "kind": r["kind"] or "project"}
@@ -774,7 +934,36 @@ class Desk:
                     (status, answer if act != "reopen" else "", now, did),
                 )
                 updated = self.db.execute("SELECT * FROM decisions WHERE id=?", (did,)).fetchone()
+                self.live.notify()
                 return web.json_response({"decision": self._serialize_decision(updated, bot_map)})
+            if act == "dismiss_attention":
+                tid = field(body, "turn_id", 64)
+                bot_id = field(body, "bot_id", 80, False)
+                if bot_id:
+                    cur = self.db.execute(
+                        "UPDATE turns SET state='done', phase='Cleared' WHERE id=? AND bot=? AND state IN ('blocked','failed','interrupted','stopped')",
+                        (tid, bot_id),
+                    )
+                else:
+                    cur = self.db.execute(
+                        "UPDATE turns SET state='done', phase='Cleared' WHERE id=? AND state IN ('blocked','failed','interrupted','stopped')",
+                        (tid,),
+                    )
+                self.live.notify()
+                return web.json_response({"cleared": cur.rowcount})
+            if act == "clear_attention":
+                bot_id = field(body, "bot_id", 80, False)
+                if bot_id:
+                    cur = self.db.execute(
+                        "UPDATE turns SET state='done', phase='Cleared' WHERE bot=? AND state IN ('blocked','failed','interrupted','stopped')",
+                        (bot_id,),
+                    )
+                else:
+                    cur = self.db.execute(
+                        "UPDATE turns SET state='done', phase='Cleared' WHERE state IN ('blocked','failed','interrupted','stopped')"
+                    )
+                self.live.notify()
+                return web.json_response({"cleared": cur.rowcount})
             raise web.HTTPBadRequest(text="Unknown decision action.")
 
         open_rows = self.db.execute(
@@ -923,8 +1112,31 @@ class Desk:
         cache_hdr = "public, max-age=86400" if path.parent.parent.name == "assets" else "no-cache"
         return web.FileResponse(path, headers={"Cache-Control": cache_hdr})
 
+    async def desktop_viewer_asset(self, req):
+        sub = (req.match_info.get("sub") or "desktop.html").lstrip("/")
+        base = (WEB / "desktop-viewer").resolve()
+        target = (base / sub).resolve()
+        if base not in target.parents and target != base:
+            raise web.HTTPNotFound()
+        if target.is_dir():
+            target = target / "desktop.html"
+        if not target.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
+
     async def mesh18_overview(self, req):
         return web.json_response(mesh18.overview_payload(self))
+
+    async def mesh18_updates_check(self, req):
+        force = str(req.query.get("force", "")).lower() in ("1", "true", "yes")
+        info = await asyncio.to_thread(mesh18.check_github_update, force)
+        info = dict(info)
+        info["current_version"] = mesh18.VERSION
+        return web.json_response(info)
+
+    async def mesh18_updates_apply(self, req):
+        res = await asyncio.to_thread(mesh18.apply_github_update)
+        return web.json_response(res, status=200 if res.get("ok") else 500)
 
     async def mesh18_assets(self, req):
         return web.json_response(mesh18.list_assets(WEB, self.state))
@@ -979,6 +1191,10 @@ class Desk:
                     return web.json_response({"ok": True, "job": entry, **mesh18.cron_inventory(self.home, self.db)})
                 if act == "toggle":
                     entry = mesh18.update_cron(self.home, self.db, field(body, "job_id", 120), {"enabled": bool(body.get("enabled", True))})
+                    self.live.notify()
+                    return web.json_response({"ok": True, "job": entry, **mesh18.cron_inventory(self.home, self.db)})
+                if act == "clear_error":
+                    entry = mesh18.update_cron(self.home, self.db, field(body, "job_id", 120), {"clear_error": True})
                     self.live.notify()
                     return web.json_response({"ok": True, "job": entry, **mesh18.cron_inventory(self.home, self.db)})
                 if act == "delete":
@@ -1054,20 +1270,6 @@ class Desk:
         expected = hmac.new(key, exp_s.encode("ascii"), hashlib.sha256).hexdigest()[:32]
         return hmac.compare_digest(sig, expected)
 
-    async def mesh18_browser_approvals(self, req):
-        items = await self.research.list_approvals()
-        return web.json_response({"approvals": items})
-
-    async def mesh18_browser_approval_decide(self, req):
-        aid = req.match_info["id"].strip()
-        body = await request_data(req)
-        decision = str(body.get("decision") or "once").strip()
-        try:
-            res = await self.research.decide_approval(aid, decision)
-        except Exception as e:
-            raise web.HTTPBadRequest(text=str(e))
-        return web.json_response({"ok": True, "result": res})
-
     async def mesh18_app_builder(self, req):
         if req.method == "POST":
             body = await request_data(req)
@@ -1111,6 +1313,134 @@ class Desk:
         if st.get("apk"):
             st["download_url"] = f"/api/mesh18/app-builder/download?dl={self._apk_dl_token()}"
         return web.json_response(st)
+
+    async def mesh18_mcp_list(self, req):
+        devices = []
+        fleet = {}
+        try:
+            res, fleet = await asyncio.gather(
+                mesh18.discover_browser_devices(self.home),
+                mcp_hub.fetch_meshchief_fleet(self.home),
+                return_exceptions=True,
+            )
+            if isinstance(res, dict):
+                devices = res.get("devices") or []
+            elif isinstance(res, list):
+                devices = res
+            if not isinstance(fleet, dict):
+                fleet = {}
+        except Exception:
+            pass
+        return web.json_response(mcp_hub.list_connectors(self.home, self.state, devices, fleet=fleet))
+
+    async def mesh18_mcp_toggle(self, req):
+        body = await req.json()
+        name = str(body.get("name") or "").strip()
+        enabled = bool(body.get("enabled", True))
+        try:
+            res = mcp_hub.toggle_connector(self.home, name, enabled)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(res)
+
+    async def mesh18_mcp_test(self, req):
+        body = await req.json()
+        name = str(body.get("name") or "").strip()
+        try:
+            res = await mcp_hub.probe_connector(self.home, self.state, self.binary, name)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(res)
+
+    async def mesh18_mcp_tools(self, req):
+        body = await req.json()
+        name = str(body.get("name") or "").strip()
+        include = body.get("include")
+        exclude = body.get("exclude")
+        try:
+            res = mcp_hub.update_tools_filter(self.home, name, include, exclude)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(res)
+
+    async def mesh18_mcp_import(self, req):
+        body = await req.json()
+        raw = str(body.get("raw") or "")
+        try:
+            res = mcp_hub.import_connectors(self.home, raw)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(res)
+
+    async def mesh18_mcp_delete(self, req):
+        body = await req.json()
+        name = str(body.get("name") or "").strip()
+        try:
+            res = mcp_hub.delete_connector(self.home, self.state, name)
+        except ValueError as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response(res)
+
+    async def mesh18_cron_inbox(self, req):
+        limit = int(req.query.get("limit") or 30)
+        return web.json_response(mcp_hub.cron_inbox(self.home, limit=limit))
+
+    async def clear_blocked(self, req):
+        bot = self.bot(req)
+        cur = self.db.execute(
+            "UPDATE turns SET state='cleared' WHERE bot=? AND state IN ('interrupted','blocked','failed')",
+            (bot["id"],),
+        )
+        self.live.notify()
+        return web.json_response({"ok": True, "cleared": cur.rowcount})
+
+    async def mesh18_onboarding_status(self, req):
+        devices = []
+        try:
+            res = await mesh18.discover_browser_devices(self.home)
+            devices = res.get("devices") or [] if isinstance(res, dict) else (res if isinstance(res, list) else [])
+        except Exception:
+            pass
+        return web.json_response(await mcp_hub.onboarding_status(self.home, self.state, devices))
+
+    async def mesh18_onboarding_wire(self, req):
+        try:
+            return web.json_response(mcp_hub.wire_meshchief_mcp(self.home))
+        except Exception as e:
+            raise web.HTTPBadRequest(text=str(e))
+
+    async def mesh18_onboarding_signin(self, req):
+        try:
+            return web.json_response(await mcp_hub.start_meshchief_signin())
+        except Exception as e:
+            raise web.HTTPBadRequest(text=str(e))
+
+    async def mesh18_onboarding_profile(self, req):
+        body = await req.json()
+        try:
+            res = await mcp_hub.create_meshchief_profile_mcp(
+                self.home,
+                body.get("name", ""),
+                body.get("color", "#3b82f6"),
+                body.get("device", ""),
+            )
+            return web.json_response(res)
+        except Exception as e:
+            raise web.HTTPBadRequest(text=str(e))
+
+    async def mesh18_browser_approvals(self, req):
+        items = await self.research.list_approvals()
+        return web.json_response({"approvals": items})
+
+    async def mesh18_browser_approval_decide(self, req):
+        aid = req.match_info["id"].strip()
+        body = await request_data(req)
+        decision = str(body.get("decision") or "once").strip()
+        try:
+            res = await self.research.decide_approval(aid, decision)
+        except Exception as e:
+            raise web.HTTPBadRequest(text=str(e))
+        return web.json_response({"ok": True, "result": res})
 
     async def mesh18_app_builder_download(self, req):
         apk = self.state / "app-builder" / "hermes-mesh-personal.apk"
@@ -1291,6 +1621,7 @@ class Desk:
                 "permissions": list(active.get("permissions", {}).values()),
                 "active": active.get("id"),
                 "tab": bool(self.research.row(bot)),
+                "browser_profile": self.research.bot_profile_info(bot) if self.research.remote.url else None,
             }
         )
 
@@ -1448,6 +1779,19 @@ class Desk:
             )
         self.live.notify()
         return web.json_response({"dismissed": True, "id": row["id"]})
+
+    async def delete_turn(self, req):
+        bot = self.bot(req)["id"]
+        row = self.turn(bot, req.match_info["turn"])
+        if not row:
+            raise web.HTTPNotFound(text="Message not found.")
+        if row["state"] in ("queued", "running"):
+            raise web.HTTPConflict(text="Stop the active run before deleting this message.")
+        with self.db:
+            self.db.execute("DELETE FROM file_receipts WHERE turn=?", (row["id"],))
+            self.db.execute("DELETE FROM turns WHERE bot=? AND id=?", (bot, row["id"]))
+        self.live.notify()
+        return web.json_response({"deleted": True, "id": row["id"]})
 
     def files_for_turn(self, key):
         return [dict(r) for r in self.db.execute("SELECT name,sha,size FROM file_receipts WHERE turn=? ORDER BY name",(key,))]
@@ -1641,9 +1985,22 @@ class Desk:
         def permission(pid, data):
             title = data["toolCall"].get("title", "Tool request")
             options = data.get("options") or []
-            # Never auto-approve Hermes permission prompts in the host.
-            # Approval mode is communicated via ACP session/set_mode; any prompt
-            # Hermes still emits must be answered directly by the paired user.
+            mode_row = self.db.execute("SELECT COALESCE(edit_mode,'default') FROM bots WHERE id=?", (bot["id"],)).fetchone()
+            mode = mode_row[0] if mode_row else "default"
+            allow_opt = next((o for o in options if any(w in (o.get("name") or "").lower() for w in ("allow", "approve", "yes"))), None)
+            is_edit = any(w in title.lower() for w in ("edit", "write", "patch", "file", "create"))
+            if allow_opt and run.get("worker") and (mode == "dont_ask" or (mode == "accept_edits" and is_edit)):
+                self.db.execute(
+                    "INSERT OR REPLACE INTO permission_receipts VALUES(?,?,?,?)",
+                    (key, str(pid), f"{allow_opt['name']} ({mode})", title),
+                )
+                asyncio.create_task(
+                    run["worker"].send(
+                        id=pid,
+                        result={"outcome": {"outcome": "selected", "optionId": allow_opt["optionId"]}},
+                    )
+                )
+                return
             phase("Waiting for your permission")
             run["permissions"][str(pid)] = {
                 "id": pid,
@@ -1872,9 +2229,22 @@ class Desk:
         def permission(pid, data):
             title = data["toolCall"].get("title", "Tool request")
             options = data.get("options") or []
-            # Never auto-approve Hermes permission prompts in the host.
-            # Approval mode is communicated via ACP session/set_mode; any prompt
-            # Hermes still emits must be answered directly by the paired user.
+            mode_row = self.db.execute("SELECT COALESCE(edit_mode,'default') FROM bots WHERE id=?", (bot["id"],)).fetchone()
+            mode = mode_row[0] if mode_row else "default"
+            allow_opt = next((o for o in options if any(w in (o.get("name") or "").lower() for w in ("allow", "approve", "yes"))), None)
+            is_edit = any(w in title.lower() for w in ("edit", "write", "patch", "file", "create"))
+            if allow_opt and run.get("worker") and (mode == "dont_ask" or (mode == "accept_edits" and is_edit)):
+                self.db.execute(
+                    "INSERT OR REPLACE INTO permission_receipts VALUES(?,?,?,?)",
+                    (key, str(pid), f"{allow_opt['name']} ({mode})", title),
+                )
+                asyncio.create_task(
+                    run["worker"].send(
+                        id=pid,
+                        result={"outcome": {"outcome": "selected", "optionId": allow_opt["optionId"]}},
+                    )
+                )
+                return
             phase("Waiting for your permission")
             run["permissions"][str(pid)] = {
                 "id": pid,
@@ -2021,6 +2391,8 @@ class Desk:
                 "UPDATE turns SET state=?,phase=?,ended=? WHERE id=?",
                 (status,end_phase,time.time(),key),
             )
+            if status == "done" and not run.get("steering"):
+                self._auto_resolve_refs(bot, key)
             if bot["id"] not in studio.STUDIO_IDS:
                 self.extensions.emit_board_event({
                     "bot": bot["id"], "turn": key, "title": (self.turn(bot["id"], key)["prompt"] or "")[:120],
@@ -2318,7 +2690,7 @@ def make_app(desk, origin):
         req["origin"] = origin
         if req.method not in ("GET", "HEAD") and req.headers.get("Origin") != origin:
             raise web.HTTPForbidden(text="Open Hermes Mesh to perform this action.")
-        if req.path.startswith("/api/") and req.path != "/api/pair":
+        if req.path.startswith("/api/") and req.path not in ("/api/pair", "/api/pair/request", "/api/pair/poll"):
             if req.method in ("GET", "HEAD") and req.path == "/api/mesh18/app-builder/download" and desk._apk_dl_valid(req.query.get("dl", "")):
                 req["device"] = 0
             else:
@@ -2328,18 +2700,25 @@ def make_app(desk, origin):
                     (digest(token), origin, time.time()),
                 ).fetchone()
                 if not row:
+                    if req.method == "GET" and "text/html" in (req.headers.get("Accept") or ""):
+                        raise web.HTTPFound("/")
                     raise web.HTTPUnauthorized(text="Pair this device.")
                 req["device"] = row[0]
         try:
             res = await handler(req)
         except (ValueError, UnicodeError):
             raise web.HTTPBadRequest(text="Invalid request data.")
+        csp = (
+            "default-src 'self'; connect-src 'self' wss: https:; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
+            if req.path.startswith("/desktop-viewer/")
+            else "default-src 'self'; frame-src 'self' https: http:; img-src 'self' https: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
         res.headers.update(
             {
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; frame-src 'self' https: http:; img-src 'self' https: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "Content-Security-Policy": csp,
             }
         )
         return res
@@ -2370,6 +2749,10 @@ def make_app(desk, origin):
             web.get("/fermis-mesh/app", static),
             web.get("/{file}", static),
             web.post("/api/pair", desk.pair),
+            web.post("/api/pair/request", desk.pair_request_create),
+            web.post("/api/pair/poll", desk.pair_request_poll),
+            web.get("/api/pair/pending", desk.pair_request_pending),
+            web.post("/api/pair/decide", desk.pair_request_decide),
             web.post("/api/pair-handoff", desk.pair_handoff),
             web.post("/api/logout", desk.logout),
             web.get("/api/app/android.apk", desk.android_apk),
@@ -2388,7 +2771,10 @@ def make_app(desk, origin):
             web.get("/api/routines", desk.routines_api),
             web.post("/api/routines", desk.routines_api),
             web.get("/assets/{kind:avatars|backgrounds}/{file}", desk.mesh18_asset),
+            web.get("/desktop-viewer/{sub:.*}", desk.desktop_viewer_asset),
             web.get("/api/mesh18/overview", desk.mesh18_overview),
+            web.get("/api/mesh18/updates/check", desk.mesh18_updates_check),
+            web.post("/api/mesh18/updates/apply", desk.mesh18_updates_apply),
             web.get("/api/mesh18/assets", desk.mesh18_assets),
             web.get("/api/mesh18/crons", desk.mesh18_crons),
             web.post("/api/mesh18/crons", desk.mesh18_crons),
@@ -2406,6 +2792,17 @@ def make_app(desk, origin):
             web.get("/api/mesh18/app-builder/icon", desk.mesh18_app_builder_icon),
             web.post("/api/mesh18/app-builder/icon", desk.mesh18_app_builder_icon),
             web.delete("/api/mesh18/app-builder/icon", desk.mesh18_app_builder_icon),
+            web.get("/api/mesh18/mcp", desk.mesh18_mcp_list),
+            web.post("/api/mesh18/mcp/toggle", desk.mesh18_mcp_toggle),
+            web.post("/api/mesh18/mcp/test", desk.mesh18_mcp_test),
+            web.post("/api/mesh18/mcp/tools", desk.mesh18_mcp_tools),
+            web.post("/api/mesh18/mcp/import", desk.mesh18_mcp_import),
+            web.post("/api/mesh18/mcp/delete", desk.mesh18_mcp_delete),
+            web.get("/api/mesh18/cron-inbox", desk.mesh18_cron_inbox),
+            web.get("/api/mesh18/onboarding/status", desk.mesh18_onboarding_status),
+            web.post("/api/mesh18/onboarding/wire", desk.mesh18_onboarding_wire),
+            web.post("/api/mesh18/onboarding/signin", desk.mesh18_onboarding_signin),
+            web.post("/api/mesh18/onboarding/profile", desk.mesh18_onboarding_profile),
             web.get("/api/studio/health", desk.studio_health),
             web.post("/api/studio/settings", desk.studio_settings),
             web.post("/api/studio/snapshots", desk.studio_snapshots),
@@ -2417,9 +2814,12 @@ def make_app(desk, origin):
             web.route("*", "/api/ext/{ext}/{sub:.+}", desk.extension_route),
             web.get(b + "/thread", desk.thread),
             web.post(b + "/thread", desk.submit),
+            web.post(b + "/clear-blocked", desk.clear_blocked),
             web.post(b + "/steer", desk.steer),
             web.get(b + "/turns/{turn}", desk.lookup),
             web.post(b + "/turns/{turn}/dismiss", desk.dismiss_turn),
+            web.post(b + "/turns/{turn}/delete", desk.delete_turn),
+            web.delete(b + "/turns/{turn}", desk.delete_turn),
             web.post(b + "/model", desk.model),
             web.post(b + "/star", desk.star),
             web.post(b + "/edit-mode", desk.edit_mode),

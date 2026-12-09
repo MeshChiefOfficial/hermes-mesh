@@ -119,7 +119,152 @@ function setAnchor(value){
     if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);
   }
 }
-function reference(t){return {id:t.id,revision:t.revision,label:t.prompt.slice(0,90)};}
+function reference(t){return {id:t.id,revision:t.revision,label:(t.prompt||t.reply||"message").replace(/\s+/g," ").trim().slice(0,90)};}
+
+/* Native-style long-press (mobile) & right-click / ⋯ (desktop) message action sheet */
+let msgSheetDlg=null;
+function openMessageSheet(t, text, kind){
+  if(!t||!state.bot)return;
+  const cleanText=String(text||"").trim();
+  if(!msgSheetDlg){
+    msgSheetDlg=el("dialog","msg-sheet");
+    msgSheetDlg.id="msg-action-sheet";
+    msgSheetDlg.addEventListener("click",(e)=>{if(e.target===msgSheetDlg)msgSheetDlg.close();});
+    document.body.append(msgSheetDlg);
+  }
+  msgSheetDlg.replaceChildren();
+  const card=el("div","msg-sheet-card");
+  const head=el("div","msg-sheet-head");
+  const prev=cleanText.replace(/\s+/g," ").slice(0,110);
+  head.append(
+    el("span","msg-sheet-kind",kind==="prompt"?"Your message":"Bot reply"),
+    el("button","msg-sheet-close","✕")
+  );
+  head.querySelector(".msg-sheet-close").type="button";
+  head.querySelector(".msg-sheet-close").onclick=()=>msgSheetDlg.close();
+  card.append(head);
+  if(prev)card.append(el("p","msg-sheet-preview",prev+(cleanText.length>110?"…":"")));
+
+  const list=el("div","msg-sheet-list");
+  const addAct=(icon,label,fn,cls="")=>{
+    const b=el("button","msg-sheet-btn"+(cls?" "+cls:""));
+    b.type="button";
+    b.append(el("span","msg-sheet-ico",icon),el("span","",label));
+    b.onclick=fn;
+    list.append(b);
+    return b;
+  };
+
+  addAct("↩","Reply to this message",()=>{
+    setAnchor(reference(t));
+    msgSheetDlg.close();
+    const msg=$("#message");
+    if(msg){msg.focus();resize();}
+  });
+
+  if(cleanText){
+    addAct("📋","Copy text",async()=>{
+      try{
+        if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(cleanText);
+        notice("Copied message.");
+      }catch{notice("Could not copy.");}
+      msgSheetDlg.close();
+    });
+  }
+
+  if((t.prompt||"").trim()){
+    addAct("↻","Retry / re-send prompt",()=>{
+      msgSheetDlg.close();
+      const msg=$("#message");
+      if(msg){msg.value=t.prompt.trim();resize();$("#compose")?.requestSubmit?.();}
+    });
+  }
+
+  if(cleanText){
+    addAct("✦","Quote into composer",()=>{
+      msgSheetDlg.close();
+      const msg=$("#message");
+      if(msg){
+        const quote="> "+cleanText.replace(/\s+/g," ").slice(0,220)+"\n\n";
+        msg.value=quote+(msg.value||"");
+        resize();
+        msg.focus();
+      }
+    });
+  }
+
+  if(window.speechSynthesis&&cleanText.length>15){
+    addAct("🔊",speakingId===t.id?"Stop reading aloud":"Read aloud",()=>{
+      if(speakingId===t.id){speechSynthesis.cancel();speakingId="";}
+      else{
+        speechSynthesis.cancel();
+        const u=new SpeechSynthesisUtterance(cleanText.replace(/[#*_`>[\]()]/g," ").slice(0,3000));
+        speakingId=t.id;
+        u.onend=u.onerror=()=>{speakingId="";};
+        speechSynthesis.speak(u);
+      }
+      msgSheetDlg.close();
+    });
+  }
+
+  if(t.state!=="queued"&&t.state!=="working"&&t.state!=="running"){
+    let armed=false;
+    const delBtn=addAct("🗑","Delete message",async()=>{
+      if(!armed){
+        armed=true;
+        delBtn.querySelector("span:last-child").textContent="Tap again to confirm delete";
+        delBtn.classList.add("is-armed");
+        return;
+      }
+      delBtn.disabled=true;
+      try{
+        await api(`/api/bots/${encodeURIComponent(state.bot.id)}/turns/${encodeURIComponent(t.id)}/delete`,{});
+        if(anchor&&anchor.id===t.id)setAnchor(null);
+        msgSheetDlg.close();
+        notice("Message deleted.");
+        await refresh();
+      }catch(err){
+        delBtn.disabled=false;
+        notice("Delete failed: "+(err?.message||"error"));
+      }
+    },"danger");
+  }
+
+  card.append(list);
+  msgSheetDlg.append(card);
+  if(!msgSheetDlg.open)msgSheetDlg.showModal();
+}
+
+function attachMessageActions(node, t, text, kind){
+  if(!node||!t)return;
+  node.classList.add("has-msg-actions");
+  let lpTimer=null, sx=0, sy=0;
+  const cancel=()=>{if(lpTimer){clearTimeout(lpTimer);lpTimer=null;}};
+  node.addEventListener("touchstart",(e)=>{
+    if(e.touches.length!==1)return;
+    if(e.target.closest("a,button,input,textarea,select,summary"))return;
+    sx=e.touches[0].clientX; sy=e.touches[0].clientY;
+    cancel();
+    lpTimer=setTimeout(()=>{
+      lpTimer=null;
+      try{navigator.vibrate?.(12);}catch{}
+      openMessageSheet(t, text, kind);
+    }, 450);
+  },{passive:true});
+  node.addEventListener("touchmove",(e)=>{
+    if(!lpTimer||!e.touches.length)return;
+    if(Math.hypot(e.touches[0].clientX-sx, e.touches[0].clientY-sy)>10)cancel();
+  },{passive:true});
+  node.addEventListener("touchend",cancel,{passive:true});
+  node.addEventListener("touchcancel",cancel,{passive:true});
+  node.addEventListener("contextmenu",(e)=>{
+    if(e.target.closest("a,button,input,textarea"))return;
+    const sel=(window.getSelection?.()?.toString()||"").trim();
+    if(sel)return;
+    e.preventDefault();
+    openMessageSheet(t, text, kind);
+  });
+}
 function visibleReference(){
   const bottom=Math.min(innerHeight,$("#compose").getBoundingClientRect().top);
   for(const node of Array.from($("#thread").children).reverse()){
@@ -1389,7 +1534,9 @@ function draw(data){
         for(const m of refMatches)refRow.append(el("span","ag-ref-pill","Linked "+m[1]+" · "+m[2].slice(0,8)));
         group.append(refRow);
       }
-      group.append(el("p","bubble prompt",cleanPrompt||t.prompt));
+      const promptBubble=el("p","bubble prompt",cleanPrompt||t.prompt);
+      attachMessageActions(promptBubble,t,cleanPrompt||t.prompt,"prompt");
+      group.append(promptBubble);
     }
     const bar=pipelineBar(t.phase,t.state);if(bar)group.append(bar);
     const actList=Object.values(t.activity||{});
@@ -1453,6 +1600,7 @@ function draw(data){
         const reply=el("div","bubble ag-reply");
         renderReply(reply,bodyText,state.bot,t.id,t.file_turn);
         decorateFileChips(reply);
+        attachMessageActions(reply,t,bodyText,"reply");
         group.append(reply);
         if(isLatestTurn){
           const sendChoice=(txt)=>{
@@ -1474,15 +1622,31 @@ function draw(data){
             });
             cCard.append(row);
             group.append(cCard);
-          }else if(/\b(choose (?:an option|one|between|from|which)|which option|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from)|reply with\b|select one|would you like|asking you to choose)\b/i.test(bodyText)){
-            const optMatches=[...bodyText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-4])[.):]\s+\*{0,2}([^\n*]{4,80})\*{0,2}/gi)];
-            if(optMatches.length>=2&&optMatches.length<=4){
+          }else if(/\b(choose (?:an option|one|between|from|which)|which (?:option|one|would you)|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from|a number)|reply with\b|select one|would you like|asking you to choose|kick off|which should (?:we|i)|want me to)\b/i.test(bodyText)){
+            // Scan the trailing decision section first so earlier numbered lists in a long report don't drown out the choices.
+            const tailText=bodyText.length>1200?bodyText.slice(-1200):bodyText;
+            const rawMatches=[...tailText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-4])[.):]\s+([^\n]{4,160})/gi)];
+            // Keep only the last contiguous 1..N block if multiple lists appear in tailText
+            let picked=[];
+            for(const m of rawMatches){
+              const num=Number(m[1]);
+              if(num===1)picked=[m];
+              else if(picked.length&&num===picked.length+1)picked.push(m);
+            }
+            if(picked.length>=2&&picked.length<=4){
               const cCard=el("div","ag-choices-card");
-              cCard.append(el("div","ag-choices-title","Choose an option"));
+              cCard.append(el("div","ag-choices-title","Tap to choose"));
               const row=el("div","ag-choices-row");
-              optMatches.forEach((m,idx)=>{
-                const num=m[1], lbl=m[2].replace(/[:—–-]+\s*$/,"").trim().slice(0,56);
-                row.append(button(num+". "+lbl,()=>sendChoice("Go with option "+num+": "+lbl),(idx===0?"primary ":"")+"small ag-choice-btn"));
+              picked.forEach((m,idx)=>{
+                const num=m[1];
+                const clean=m[2]
+                  .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
+                  .replace(/[`*_~]/g,"")
+                  .replace(/[:—–-]+\s*$/,"")
+                  .replace(/\s+/g," ")
+                  .trim()
+                  .slice(0,68);
+                row.append(button(num+". "+clean,()=>sendChoice("Go with option "+num+": "+clean),(idx===0?"primary ":"")+"small ag-choice-btn"));
               });
               cCard.append(row);
               group.append(cCard);
@@ -1495,7 +1659,7 @@ function draw(data){
           const isApprovalReq=/code:approval_required|publish guardrail|approval card/i.test(bodyText);
           const isHumanOnly=/code:control_refused|code:protected_control|human-only|requires manual interaction|refused browser control/.test(low);
           const isConnectPending=/code:connect_pending|waiting for allow for/.test(low);
-          const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|logged out|session expired|401 unauthorized|please sign in|sign-?in|sign into|log into|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|need(?:s)? your (?:login|password|credentials|2fa|verification)|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)|captcha|verify your account/.test(low);
+          const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|logged out|session expired|401 unauthorized|please sign in to|needs you to sign in|need(?:s)? your (?:login|password|credentials|2fa|verification)|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)|blocked by (?:a )?captcha|solve (?:the )?captcha|verify your account to continue/.test(low);
           const wantsUploadsOrAuto=/enable uploads|agentuploads|uploads.*false|auto_publish|let it run|approval=ask|approval_mode/.test(low);
           const isOffline=/meshchief_unreachable|econnrefused|pc helper offline|connect_timeout|device.*offline/.test(low);
           const isCronErr=/scheduled cron.*failed|failed rc=|exited with code [1-9]/.test(low);
@@ -1638,6 +1802,9 @@ function draw(data){
           },"ag-foot-btn");
           foot.append(speakBtn);
         }
+        const moreBtn=button("⋯",()=>openMessageSheet(t,bodyText,"reply"),"ag-foot-btn");
+        moreBtn.title="More actions (reply, retry, delete)";
+        foot.append(moreBtn);
         const ts=relTime(t.ended||t.started);
         if(ts)foot.append(el("span","ag-foot-time",ts));
         group.append(foot);

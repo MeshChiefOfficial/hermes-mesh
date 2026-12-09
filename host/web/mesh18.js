@@ -1342,18 +1342,118 @@
     setTimeout(() => inp.focus(), 30);
   }
 
-  function openUpdatesModal() {
+  async function openUpdatesModal() {
     const dlg = getOrMakeDialog('m18-upd-dialog');
+    const ver = state.overview?.version || '2.0.1';
     dlg.innerHTML = `
       <header class="m18-dlg-head">
         <h2>Hermes Mesh Updates</h2>
         <button type="button" class="small dismiss">Close</button>
       </header>
-      <p class="m18-upd-copy"><strong>Host version:</strong> v${esc(state.overview?.version || '1.8.0')}<br><strong>Plugin version:</strong> hermes-mesh v${esc(state.overview?.plugin_version || '1.8.0')}</p>
-      <p class="note">To update on your server, run <code>hermes plugin update hermes-mesh</code> or check <a href="https://meshchief.com/hermes/" target="_blank" rel="noopener">meshchief.com/hermes/</a>.</p>
+      <p class="m18-upd-copy"><strong>Installed version:</strong> v${esc(ver)}</p>
+      <div id="m18-upd-live" class="note">Checking GitHub for updates…</div>
+      <div id="m18-upd-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="small" id="m18-upd-recheck">Check Again</button>
+        <button type="button" class="primary small" id="m18-upd-apply" hidden>Update Now (1-Click)</button>
+      </div>
+      <p class="note" style="margin-top:12px">Source: <a href="https://github.com/MeshChiefOfficial/hermes-mesh" target="_blank" rel="noopener">MeshChiefOfficial/hermes-mesh</a> · <a href="https://meshchief.com/changelog/" target="_blank" rel="noopener">Changelog</a></p>
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    const liveEl = dlg.querySelector('#m18-upd-live');
+    const applyBtn = dlg.querySelector('#m18-upd-apply');
+    const recheckBtn = dlg.querySelector('#m18-upd-recheck');
+
+    async function loadCheck(force) {
+      liveEl.textContent = 'Checking GitHub for updates…';
+      applyBtn.hidden = true;
+      try {
+        const info = await api(force ? '/api/mesh18/updates/check?force=1' : '/api/mesh18/updates/check');
+        if (!info.ok) {
+          liveEl.textContent = 'Could not check GitHub: ' + (info.error || 'offline');
+          return;
+        }
+        const cur = info.current_sha ? ` (${info.current_sha})` : '';
+        if (info.update_available) {
+          liveEl.innerHTML = `<strong>Update available!</strong> Latest commit <code>${esc(info.latest_sha)}</code>: ${esc(info.latest_message || 'New release')}`;
+          applyBtn.hidden = false;
+        } else {
+          liveEl.innerHTML = `✓ You are up to date${esc(cur)}. Latest on GitHub: <code>${esc(info.latest_sha || 'main')}</code> — ${esc(info.latest_message || '')}`;
+          applyBtn.hidden = false;
+          applyBtn.textContent = 'Re-sync Latest from GitHub';
+          applyBtn.className = 'small';
+        }
+      } catch (e) {
+        liveEl.textContent = 'Update check failed: ' + (e?.message || 'error');
+      }
+    }
+
+    recheckBtn.onclick = () => loadCheck(true);
+    applyBtn.onclick = async () => {
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Updating from GitHub…';
+      liveEl.textContent = 'Downloading latest Hermes Mesh and restarting host…';
+      try {
+        const res = await api('/api/mesh18/updates/apply', { method: 'POST', body: JSON.stringify({}) });
+        if (!res.ok) throw new Error(res.error || 'Update failed');
+        liveEl.innerHTML = `✓ Updated to <code>${esc(res.updated_to || 'latest')}</code>! Reloading in 3 seconds…`;
+        setTimeout(() => location.reload(), 3200);
+      } catch (e) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = 'Update Now (1-Click)';
+        liveEl.textContent = 'Update error: ' + (e?.message || 'failed');
+      }
+    };
+
     dlg.showModal();
+    loadCheck(false);
+  }
+
+  // Non-blocking background GitHub update check -> shows a 1-click Home banner if behind main
+  async function checkHomeUpdateBanner() {
+    if (localStorage.getItem('m18_hide_upd_sha')) {
+      /* checked against latest_sha below */
+    }
+    try {
+      const info = await api('/api/mesh18/updates/check');
+      if (!info || !info.ok || !info.update_available) return;
+      if (localStorage.getItem('m18_hide_upd_sha') === info.latest_sha) return;
+      const bar = document.getElementById('m18-status-bar');
+      if (!bar || document.getElementById('m18-upd-banner')) return;
+      const bn = document.createElement('div');
+      bn.id = 'm18-upd-banner';
+      bn.className = 'm18-apk-cta';
+      bn.innerHTML = `
+        <div class="m18-apk-cta-copy">
+          <strong>Update Available (${esc(info.latest_sha)})</strong>
+          <span>${esc(info.latest_message || 'New Hermes Mesh update on GitHub')}</span>
+        </div>
+        <div class="m18-apk-cta-actions">
+          <button type="button" class="small primary" data-upd-act="apply">Update Now</button>
+          <button type="button" class="small" data-upd-act="hide" aria-label="Dismiss">✕</button>
+        </div>
+      `;
+      bn.onclick = async e => {
+        const b = e.target.closest('[data-upd-act]');
+        if (!b) return;
+        if (b.dataset.updAct === 'hide') {
+          localStorage.setItem('m18_hide_upd_sha', info.latest_sha || '1');
+          bn.remove();
+        } else if (b.dataset.updAct === 'apply') {
+          b.disabled = true;
+          b.textContent = 'Updating…';
+          try {
+            const res = await api('/api/mesh18/updates/apply', { method: 'POST', body: JSON.stringify({}) });
+            if (!res.ok) throw new Error(res.error || 'failed');
+            b.textContent = 'Reloading…';
+            setTimeout(() => location.reload(), 3200);
+          } catch (err) {
+            b.disabled = false;
+            b.textContent = 'Retry Update';
+          }
+        }
+      };
+      bar.insertAdjacentElement('afterend', bn);
+    } catch (_) {}
   }
 
   // ---- 7. Boot & Reactive Sync ----
@@ -1413,6 +1513,7 @@
   function boot() {
     refreshOverview();
     setTimeout(() => { if (!state.overview) refreshOverview(); }, 300);
+    setTimeout(() => { checkHomeUpdateBanner(); }, 1800);
     setTimeout(() => { if (!state.overview) refreshOverview(); }, 1000);
     setTimeout(() => { if (!state.overview) refreshOverview(); }, 2500);
     const target = document.querySelector('.workspace') || document.body;
