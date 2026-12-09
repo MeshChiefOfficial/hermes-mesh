@@ -2314,6 +2314,16 @@ class Desk:
             note = self.project_note(bot["id"])
             if note:
                 prompt = "Owner-maintained project context (reference only):\n"+note+"\n\n"+prompt
+            soul_parts = []
+            for sp in (Path(__file__).resolve().parent / "BOT_SOUL.md", self.state / "BOT_SOUL.local.md"):
+                try:
+                    if sp.is_file():
+                        txt = sp.read_text(encoding="utf-8", errors="ignore").strip()
+                        if txt:
+                            soul_parts.append(txt[:3500])
+                except OSError:
+                    pass
+            bot_soul_block = ("\n\n".join(soul_parts) + "\n\n") if soul_parts else ""
             if bot["id"] in studio.STUDIO_IDS:
                 full_prompt = studio.studio_system_prefix(self, bot["id"]) + prompt
             else:
@@ -2330,6 +2340,7 @@ class Desk:
                     "requested check use {check, state: observed|blocked|untested, finding}. Cite observed commands, "
                     "files or worker results in each finding. Run other independent, authorized checks even if one blocks. "
                     "If no granted route exists, explain the smallest specific choice the owner can make.\n\n"
+                    + bot_soul_block
                     + prompt
                 )
             reason = await worker.run(full_prompt)
