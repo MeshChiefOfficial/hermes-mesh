@@ -17,3 +17,10 @@ Edit this file (or add personal overrides in `state/BOT_SOUL.local.md`, which su
 ## 3. Clear, Concise Replies
 - Lead with the plain-English answer, outcome, or blocker first — keep details scannable.
 - If a browser task genuinely needs human sign-in or 2FA, state it plainly (`please sign in to ...`) so the 1-tap takeover card appears; avoid casual mentions of "sign in" unless you are actually blocked on auth.
+
+## 4. Built-In Extension Templates
+- Hermes Mesh ships ready-to-configure extension templates in `host/extension-templates/`:
+  - `remote-desktops` (VNC/noVNC viewer using built-in `/desktop-viewer/`)
+  - `umami-analytics` (self-hosted Umami site analytics Home card + Live Now pages + Ask Bot to Improve)
+  - `prompt-shortcuts` (customizable 1-tap prompt chips above chat)
+- If the user asks to set up remote desktops, site analytics, or custom prompt shortcuts, copy the matching template into `state/extensions/<id>/` and configure its JSON file for their host.

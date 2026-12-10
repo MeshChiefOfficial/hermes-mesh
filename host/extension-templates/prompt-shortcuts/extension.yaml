@@ -1,0 +1,10 @@
+id: prompt-shortcuts
+name: Prompt Shortcuts
+version: "1.0.0"
+description: Customizable 1-tap prompt chips above the chat composer for common developer workflows.
+author: Hermes Mesh Community Template
+slots:
+  - chat_tool
+permissions: []
+ui: ui.js
+css: style.css

@@ -1,0 +1,19 @@
+id: remote-desktops
+name: Remote Desktops (VNC)
+version: "1.0.0"
+description: View and control your own VNC / websockify desktops right inside Hermes Mesh using the built-in noVNC viewer.
+author: Hermes Mesh Community Template
+slots:
+  - home_card
+  - api_route
+permissions:
+  - read_storage
+settings_schema:
+  config_path:
+    type: str
+    label: Desktops JSON file
+    default: ""
+    description: "Optional path to a JSON file listing your VNC targets (defaults to state/remote-desktops.json)."
+backend: backend.py
+ui: ui.js
+css: style.css

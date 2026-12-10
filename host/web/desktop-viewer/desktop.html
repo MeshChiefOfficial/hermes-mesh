@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Hermes Mesh · Remote Desktop</title>
+  <link rel="stylesheet" href="./desktop.css">
+</head>
+<body>
+  <header class="dv-bar">
+    <div class="dv-id">
+      <span id="dv-dot" class="dv-dot"></span>
+      <strong id="dv-title">Remote Desktop</strong>
+      <small id="dv-status">Ready</small>
+    </div>
+    <div class="dv-actions">
+      <button type="button" id="dv-scale" class="dv-btn">Fit</button>
+      <button type="button" id="dv-reconnect" class="dv-btn">Reconnect</button>
+      <button type="button" id="dv-fs" class="dv-btn">Fullscreen</button>
+    </div>
+  </header>
+  <main id="dv-stage" class="dv-stage">
+    <div id="screen" class="dv-screen"></div>
+    <div id="dv-empty" class="dv-empty" hidden>
+      <h2 id="dv-empty-title">Connect a Remote Desktop</h2>
+      <p id="dv-empty-msg">Pass <code>?port=6080&amp;name=My+Desktop</code> (and optional <code>&amp;host=</code>) to connect to any websockify / noVNC endpoint.</p>
+      <form id="dv-auth" class="dv-auth" hidden>
+        <input id="dv-pass" type="password" placeholder="VNC password" autocomplete="current-password">
+        <button type="submit" class="dv-btn dv-primary">Connect</button>
+      </form>
+    </div>
+  </main>
+  <script type="module" src="./desktop.js"></script>
+</body>
+</html>

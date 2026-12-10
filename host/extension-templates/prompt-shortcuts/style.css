@@ -1,0 +1,3 @@
+[data-ext="prompt-shortcuts"].ps-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
+[data-ext="prompt-shortcuts"] .ps-chip { font-size: .76rem; padding: .24rem .6rem; border-radius: 999px; border: 1px solid var(--hairline, #dedde5); background: var(--card, #fff); color: var(--ink-strong, #292731); cursor: pointer; }
+[data-ext="prompt-shortcuts"] .ps-chip:hover { border-color: var(--accent, #695a92); color: var(--accent, #695a92); }

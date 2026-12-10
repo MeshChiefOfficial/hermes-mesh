@@ -1,0 +1,26 @@
+id: umami-analytics
+name: Umami Site Analytics
+version: "1.0.0"
+description: Self-hosted Umami portfolio analytics card on Home with live visitor counts, 7-day trends, bounce rate, Live Now pages, and 1-tap Ask Bot to Improve.
+author: Hermes Mesh Community Template
+slots:
+  - home_card
+  - chat_tool
+  - api_route
+permissions:
+  - outbound_http
+  - read_storage
+settings_schema:
+  umami_url:
+    type: str
+    label: Local Umami URL
+    default: "http://127.0.0.1:9200"
+    description: "Loopback URL of your self-hosted Umami server."
+  config_path:
+    type: str
+    label: Analytics config JSON
+    default: ""
+    description: "Optional path to JSON with {token, sites:[{id, name, domain, website_id}]} (defaults to state/umami-analytics.json)."
+backend: backend.py
+ui: ui.js
+css: style.css
