@@ -309,6 +309,16 @@ const agentTab = (() => {
       draw(result.tab, result.tab ? "" : result.configured
         ? "Ask this bot to research a question, or open a page below."
         : "Connect MeshChief in this host’s Hermes MCP settings to see its tab here.");
+      // When the user explicitly opened the Browser modal to view this bot's tab,
+      // auto-focus it on the host if another tab is currently covering the live frame.
+      if (!command && dialog.open && modalMode === "tabs" && result.tab &&
+          (!result.tab.revision || /another tab is visible|no painted frame/i.test(result.tab.note || ""))) {
+        const fid = String(result.tab.id || result.tab.url || bot?.id || "");
+        if (fid && autoFocusedTabKey !== fid) {
+          autoFocusedTabKey = fid;
+          setTimeout(() => { if (dialog.open && modalMode === "tabs" && !pending) load({ action: "focus" }); }, 120);
+        }
+      }
       if (command?.action === "open") address.value = "";
     } catch (error) {
       if (pending !== token || generation !== token.gen) return;
@@ -342,6 +352,7 @@ const agentTab = (() => {
     if (!bot) return;
     dismissed = false;
     showAllTabs = false;
+    autoFocusedTabKey = "";
     setModalMode(mode === "settings" ? "settings" : "tabs");
     if (!dialog.open) dialog.showModal();
     load(null, true);
