@@ -20,6 +20,7 @@ const agentTab = (() => {
   const address = $("#agent-address"), frame = $("#agent-frame"), phoneLink = $("#phone-browser");
   let current = null, control = null, host = "", lastContact = 0, stale = true;
   let allTabs = [], allHosts = [], botSettings = null, showAllTabs = false, modalMode = "tabs", settingsDirty = false;
+  let autoFocusedTabKey = "";
 
   function setModalMode(mode) {
     modalMode = mode === "settings" ? "settings" : "tabs";
