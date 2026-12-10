@@ -1523,3 +1523,14 @@ dialog.msg-sheet[open]{display:flex;align-items:flex-end;justify-content:center;
 .msg-sheet-ico{width:20px;text-align:center;flex-shrink:0;font-size:.98rem}
 .msg-sheet-btn.danger{color:#c93b3b}
 .msg-sheet-btn.danger.is-armed{background:#c93b3b;color:#fff;font-weight:600}
+
+/* Highlight unread / needs-attention bots at top of roster */
+.bot-row.has-unread{
+  border-left:3px solid var(--accent,#695a92);
+  background:color-mix(in srgb,var(--accent,#695a92) 7%,var(--card,#fff));
+}
+.bot-row.has-unread .row-copy strong{font-weight:700}
+.bot-row.has-unread .row-copy small{color:var(--accent,#695a92);font-weight:600}
+.bot-row.has-unread .count-badge{
+  background:var(--accent,#695a92);color:#fff;font-weight:700;
+}

@@ -787,7 +787,7 @@ class Desk:
             AND t.ended>coalesce(r.seen,0)) AS unread,
             (SELECT count(*) FROM decisions d WHERE d.bot=b.id AND d.status='open') AS open_decisions
             FROM bots b LEFT JOIN reads r ON r.device=? AND b.id=r.bot
-            ORDER BY COALESCE(b.starred,0) DESC, last_activity DESC, b.rowid""",
+            ORDER BY (open_decisions > 0) DESC, (unread > 0) DESC, last_activity DESC, COALESCE(b.starred,0) DESC, b.rowid""",
             (req["device"],),
         )
         all_rows = [{**b, "starred": bool(b["starred"]), "permissions":len(self.active.get(b["id"],{}).get("permissions",{}))} for b in bots]

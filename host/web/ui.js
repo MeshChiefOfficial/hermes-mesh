@@ -564,20 +564,22 @@ function makeAvatar(bot){
   return av;
 }
 function makeBotRow(b,subtitle,extraCls="",showStar=false,badgeText=""){
-  const row=button("",()=>select(b),("bot-row "+extraCls).trim());
+  const needsAttn=!!(b.unread||b.open_decisions||b.permissions);
+  const row=button("",()=>select(b),("bot-row "+extraCls+(needsAttn?" has-unread":"")).trim());
   if(state.bot?.id===b.id)row.setAttribute("aria-current","true");
   const av=makeAvatar(b);
   const copy=el("span","row-copy");
   copy.append(el("strong","",b.name));
   const metaParts=[];
-  if(b.unread)metaParts.push(b.unread+" unread");
+  if(b.permissions)metaParts.push("Needs approval");
   if(b.open_decisions)metaParts.push(b.open_decisions+" "+(b.open_decisions===1?"decision":"decisions"));
+  if(b.unread)metaParts.push(b.unread+" new");
   const subText=metaParts.length?metaParts.join(" · "):subtitle;
   if(subText)copy.append(el("small","",subText));
   row.append(av,copy);
   if(badgeText)row.append(el("span","special-badge",badgeText));
-  const totalCount=(b.unread||0)+(b.open_decisions||0);
-  if(totalCount)row.append(el("span","count-badge"+(b.open_decisions&&!b.unread?" dec":""),String(totalCount)));
+  const totalCount=(b.unread||0)+(b.open_decisions||0)+(b.permissions||0);
+  if(totalCount)row.append(el("span","count-badge"+((b.open_decisions||b.permissions)&&!b.unread?" dec":""),String(totalCount)));
   if(!showStar)return row;
   const wrap=el("div","bot-row-wrap");
   const star=el("button","star-btn"+(b.starred?" starred":""));
@@ -1043,14 +1045,53 @@ function updatePwaStrip(){
     btn.hidden=true;strip.hidden=false;
   }
 }
+let prevUnreadByBot=null;
+function checkIncomingBotAlerts(bots){
+  const cur=new Map();
+  let totalUnread=0;
+  for(const b of bots){
+    const cnt=(b.unread||0)+(b.open_decisions||0)+(b.permissions||0);
+    cur.set(b.id,cnt);
+    totalUnread+=cnt;
+    if(prevUnreadByBot&&cnt>(prevUnreadByBot.get(b.id)||0)&&state.bot?.id!==b.id){
+      const why=b.permissions?"needs approval":b.open_decisions?"has a decision waiting":"sent a new message";
+      notice(`${b.name} ${why}`);
+      try{
+        if(document.hidden&&window.Notification&&Notification.permission==="granted"){
+          new Notification(b.name,{body:`${b.name} ${why}`,tag:"hm-"+b.id});
+        }
+      }catch{}
+    }
+  }
+  prevUnreadByBot=cur;
+  const botsTab=document.querySelector('#rail-tabs [data-tab="bots"]');
+  if(botsTab){
+    let badge=botsTab.querySelector(".tab-badge");
+    if(!badge){badge=el("span","tab-badge");botsTab.append(" ",badge);}
+    badge.textContent=String(totalUnread);
+    badge.hidden=totalUnread===0;
+  }
+}
 function renderHome(){
   const bots=state.bots, studio=state.studioBots||[];
+  checkIncomingBotAlerts(bots);
   const q=botFilter.trim().toLowerCase();
   const starred=bots.filter(b=>b.starred);
   const usingStarred=!q&&starred.length>0&&!showAllBots;
-  const visibleBots=q
+  const rawVisible=q
     ?bots.filter(b=>(b.name+" "+(b.role||"")+" "+(b.last_task||"")).toLowerCase().includes(q))
-    :(usingStarred?starred:bots);
+    :(usingStarred?bots.filter(b=>b.starred||b.unread>0||b.open_decisions>0||b.permissions>0):bots);
+  const visibleBots=[...rawVisible].sort((a,b)=>{
+    const aNeed=(a.permissions||0)+(a.open_decisions||0)>0?1:0;
+    const bNeed=(b.permissions||0)+(b.open_decisions||0)>0?1:0;
+    if(aNeed!==bNeed)return bNeed-aNeed;
+    const aUn=(a.unread||0)>0?1:0;
+    const bUn=(b.unread||0)>0?1:0;
+    if(aUn!==bUn)return bUn-aUn;
+    const aTs=Number(a.last_activity||0), bTs=Number(b.last_activity||0);
+    if(aTs!==bTs)return bTs-aTs;
+    return (b.starred?1:0)-(a.starred?1:0);
+  });
   const last=!q&&!usingStarred?bots.find(b=>b.id===localStorage.getItem(localKey("last"))):null;
   const sig=JSON.stringify([bots,studio,last?.id,state.bot?.id,q,showAllBots,state.ready,state.meshchief,state.extensions?.staged?.length]);
   if(sig===rosterView)return;
