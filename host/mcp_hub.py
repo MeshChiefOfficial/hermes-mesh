@@ -796,9 +796,11 @@ async def create_meshchief_profile_mcp(home: Path, name: str, color: str = "#3b8
         **{str(k): _expand_env(str(v), env_map) for k, v in (srv.get("headers") or {}).items()},
     }
     target_dev = str(device or "").strip()
+    slug = re.sub(r"[^a-z0-9]+", "-", clean.lower()).strip("-") or "bot"
     tool_args: dict[str, Any] = {
         "name": clean,
         "color": color if re.match(r"^#[0-9a-fA-F]{6}$", str(color or "")) else "#3b82f6",
+        "project": f"hermes-{slug}"[:60],
         "note": "Created from Hermes Mesh",
         "agentsAllowed": True,
         "agentMode": "act",
@@ -806,7 +808,7 @@ async def create_meshchief_profile_mcp(home: Path, name: str, color: str = "#3b8
     local_hosts = {"host", "local", os.uname().nodename.lower()}
     if target_dev and target_dev.lower() not in local_hosts:
         call_name = "browser_device_call"
-        call_args = {"device": target_dev, "method": "browser_profile_create", "args": tool_args}
+        call_args = {"device": target_dev, "method": "profile_create", "args": tool_args}
     else:
         call_name = "browser_profile_create"
         call_args = tool_args
