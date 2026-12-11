@@ -1703,6 +1703,7 @@ function draw(data){
           const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|logged out|session expired|401 unauthorized|please sign in to|needs you to sign in|need(?:s)? your (?:login|password|credentials|2fa|verification)|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)|blocked by (?:a )?captcha|solve (?:the )?captcha|verify your account to continue/.test(low);
           const wantsUploadsOrAuto=/enable uploads|agentuploads|uploads.*false|auto_publish|let it run|approval=ask|approval_mode/.test(low);
           const isOffline=/meshchief_unreachable|econnrefused|pc helper offline|connect_timeout|device.*offline/.test(low);
+          const isRemoteProfileNeeded=/0 agent-enabled profiles|cannot be called remotely|agentsallowed:\s*false|only (?:the built-in )?[`"*]*temporary[`"*]* profile/.test(low);
           const isCronErr=/scheduled cron.*failed|failed rc=|exited with code [1-9]/.test(low);
           const isBlockedTurn=t.state==="blocked";
           const openBrowser=(mode="tabs")=>{if(typeof agentTab!=="undefined"&&agentTab.expand)agentTab.expand(mode);else{const ob=$("#open-browser");if(ob)ob.click();}};
@@ -1727,7 +1728,7 @@ function draw(data){
             }
           }
 
-          if(isApprovalReq||isHumanOnly||isConnectPending||isAuthNeeded||wantsUploadsOrAuto||isOffline||isCronErr||isBlockedTurn){
+          if(isApprovalReq||isHumanOnly||isConnectPending||isAuthNeeded||wantsUploadsOrAuto||isOffline||isRemoteProfileNeeded||isCronErr||isBlockedTurn){
             const hCard=el("div","mc-assist-card");
             let title="",copy="",acts=[];
             if(isApprovalReq){
@@ -1791,6 +1792,14 @@ function draw(data){
                 makeFullPostingPill(),
                 button("⚙ Browser Settings",()=>openBrowser("settings"),"small"),
                 button("↻ Retry now",()=>sendChoice("Updated browser permissions — please retry now."),"small"),
+              ];
+            }else if(isRemoteProfileNeeded){
+              title="🧩 Add an agent profile on that computer";
+              copy="For security, MeshChief requires creating a profile once on the target computer: open MeshChief there → click + Add Profile → turn on Agents may use this profile.";
+              acts=[
+                button("✓ Profile created — retry now",()=>sendChoice("I created an agent-enabled profile on that computer — please retry now."),"primary small"),
+                button("🖥 Use host browser instead",()=>sendChoice("Use the main host MeshChief browser profile instead."),"small"),
+                button("Open Connectors",()=>window.HermesV2?.openMcpHub?.(),"small"),
               ];
             }else if(isOffline){
               title="💻 Computer unreachable";
