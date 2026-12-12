@@ -989,6 +989,8 @@ class ResearchTabs:
             if primary_remote and local_name.lower() not in seen_labels:
                 targets.append(("", local_name, True))
 
+        info = self.bot_profile_info(bot)
+        pname_low = (info.get("name") or "").strip().lower()
         out = []
         for h_override, h_lbl, is_loc in targets:
             raw_tabs = []
@@ -1005,18 +1007,26 @@ class ResearchTabs:
                 if not isinstance(t, dict) or not t.get("id"):
                     continue
                 tpid = str(t.get("profileId") or "")
+                tpname = str(t.get("profileName") or t.get("identity") or "").strip()
+                tpname_low = tpname.lower()
+                is_project_tab = bool(
+                    (pid and tpid == pid)
+                    or (pname_low and tpname_low and (tpname_low == pname_low or tpname_low.startswith(pname_low + " ")))
+                )
+                if not is_project_tab:
+                    continue
                 out.append({
                     "id": str(t["id"]),
                     "title": str(t.get("title") or t.get("url") or "Tab")[:120],
                     "url": str(t.get("url") or ""),
                     "profileId": tpid,
-                    "profileName": str(t.get("profileName") or t.get("identity") or ""),
+                    "profileName": tpname,
                     "profileColor": str(t.get("profileColor") or t.get("color") or ""),
                     "host": h_lbl,
                     "isLocal": is_loc,
                     "isPrimaryHost": is_primary,
                     "asleep": bool(t.get("asleep")),
-                    "mine": bool(is_primary and pid and tpid == pid),
+                    "mine": True,
                 })
         # Auto-adopt a live tab for this bot if research_tabs is empty or points to a closed tab.
         row = self.row(bot)
@@ -1067,7 +1077,7 @@ class ResearchTabs:
         if s["upload_policy"] != "off" and s.get("upload_folder"):
             parts.append(f"Upload staging folder: {s['upload_folder']}.")
         parts.append(
-            "Before asking the owner to sign in, switch focus to your profile/tab (switch_tab) and release any tab lease so the owner lands directly on the right tab."
+            "IMPORTANT: Whenever the owner asks you to open a site/page OR you hit a sign-in/CAPTCHA wall, YOU MUST open the exact URL yourself right now in your Browser Home (`navigate` on your assigned tab, or `new_tab` with `profileId` and `activate=true`), focus it (`switch_tab`), and release any active lease (`release`) — NEVER ask the owner to manually open or direct the browser to a URL. Just confirm the tab is open and ready for Take control."
         )
         return " ".join(parts) + "\n\n"
 

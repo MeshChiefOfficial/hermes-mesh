@@ -35,47 +35,30 @@ const agentTab = (() => {
 
   function renderTabsBar() {
     const bar = $("#agent-tabs-bar"), countEl = $("#agent-tabs-count");
-    const mineBtn = $("#agent-scope-mine"), allBtn = $("#agent-scope-all"), pill = $("#agent-tabs-scope-pill");
     if (!bar) return;
-    const mineTabs = allTabs.filter(t => t.mine);
-    const list = showAllTabs ? allTabs : mineTabs;
-    if (countEl) countEl.textContent = String(showAllTabs ? allTabs.length : mineTabs.length);
-    if (mineBtn) {
-      mineBtn.textContent = `This bot (${mineTabs.length})`;
-      mineBtn.classList.toggle("active", !showAllTabs);
-      mineBtn.setAttribute("aria-pressed", String(!showAllTabs));
-    }
-    if (allBtn) {
-      allBtn.textContent = `All (${allTabs.length})`;
-      allBtn.classList.toggle("active", showAllTabs);
-      allBtn.setAttribute("aria-pressed", String(showAllTabs));
-    }
-    if (pill) pill.classList.toggle("is-all", showAllTabs);
+    const list = allTabs;
+    if (countEl) countEl.textContent = String(list.length);
     bar.replaceChildren();
     if (!list.length) {
       const empty = document.createElement("span");
       empty.className = "agent-tabs-empty";
-      empty.textContent = allTabs.length
-        ? `No open tabs in ${profileName || "this bot’s profile"} on ${hostLabel || "MeshChief"} yet`
-        : `No open tabs on ${hostLabel || "MeshChief"} yet`;
+      empty.textContent = `No open tabs for ${profileName || bot?.name || "this project"} yet — open a URL below or ask the bot.`;
       bar.append(empty);
       return;
     }
-    const multiHost = new Set(allTabs.map(t => (t.host || "").toLowerCase()).filter(Boolean)).size > 1;
+    const multiHost = new Set(list.map(t => (t.host || "").toLowerCase()).filter(Boolean)).size > 1;
     for (const t of list) {
       const item = document.createElement("div");
-      item.className = "agent-tab-chip" + (current?.tab === t.id ? " active" : "") + (t.asleep ? " asleep" : "") + (!t.mine ? " other-profile" : "");
+      item.className = "agent-tab-chip" + (current?.tab === t.id ? " active" : "") + (t.asleep ? " asleep" : "");
       item.setAttribute("role", "listitem");
       const pick = document.createElement("button");
       pick.type = "button";
       pick.className = "agent-tab-chip-btn";
-      pick.title = [t.host, t.profileName, t.url || t.title].filter(Boolean).join(" · ");
-      const badgeText = [multiHost && showAllTabs && t.host ? t.host : "", t.profileName || ""].filter(Boolean).join(" · ");
-      if (badgeText) {
+      pick.title = [t.host, t.url || t.title].filter(Boolean).join(" · ");
+      if (multiHost && t.host) {
         const badge = document.createElement("span");
         badge.className = "agent-tab-prof";
-        badge.textContent = badgeText;
-        if (t.profileColor) badge.style.setProperty("--prof-color", t.profileColor);
+        badge.textContent = t.host;
         pick.append(badge);
       }
       const title = document.createElement("span");
@@ -83,7 +66,7 @@ const agentTab = (() => {
       title.textContent = t.title || t.url || "Tab";
       pick.append(title);
       pick.onclick = () => {
-        load({action: "select_tab", tabId: t.id, allowCrossProfile: !t.mine});
+        load({action: "select_tab", tabId: t.id, allowCrossProfile: true});
       };
       const close = document.createElement("button");
       close.type = "button";

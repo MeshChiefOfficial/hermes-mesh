@@ -2283,3 +2283,37 @@ dialog.m18-dialog {
   border-color: #dc2626;
   color: #fff;
 }
+
+/* --- Clean Project-Only Browser Tab Pills (v2.0.63) --- */
+.agent-tabs-bar {
+  scrollbar-width: none;
+  gap: 8px;
+}
+.agent-tabs-bar::-webkit-scrollbar { display: none; }
+.agent-tab-chip {
+  border-radius: 999px;
+  max-width: 240px;
+  padding: 1px 2px;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.agent-tab-chip.active {
+  background: var(--accent, #5b5bd6);
+  border-color: var(--accent, #5b5bd6);
+}
+.agent-tab-chip.active .agent-tab-chip-btn,
+.agent-tab-chip.active .agent-tab-chip-close {
+  color: #fff;
+}
+.agent-tab-chip.active .agent-tab-prof {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+}
+.agent-tab-chip-btn {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.agent-tab-chip-close {
+  padding: 4px 9px 4px 2px;
+}
