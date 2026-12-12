@@ -1125,6 +1125,73 @@ class Desk:
             raise web.HTTPNotFound()
         return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
 
+    async def mesh18_doctor(self, req):
+        import shutil as _sh
+        checks = []
+        # 1. Hermes CLI
+        h_ok = bool(self.hermes and Path(self.hermes).exists())
+        checks.append({
+            "id": "hermes",
+            "label": "Hermes CLI",
+            "status": "ok" if h_ok else "error",
+            "detail": str(self.hermes) if h_ok else "Hermes CLI binary not found",
+        })
+        # 2. MeshChief Local MCP + Fleet
+        try:
+            fleet = await mcp_hub.fetch_meshchief_fleet(self.home)
+            if fleet.get("error"):
+                checks.append({"id": "meshchief", "label": "MeshChief Browser MCP", "status": "warn", "detail": str(fleet["error"])[:140]})
+            else:
+                plan = fleet.get("account_plan") or "Free"
+                pcount = len(fleet.get("profiles") or [])
+                checks.append({"id": "meshchief", "label": "MeshChief Browser MCP", "status": "ok", "detail": f"Connected · Plan: {plan} · {pcount} profiles"})
+        except Exception as exc:
+            checks.append({"id": "meshchief", "label": "MeshChief Browser MCP", "status": "warn", "detail": str(exc)[:140]})
+        # 3. Paired Fleet Computers
+        try:
+            hosts = await self.research.live_hosts()
+            remotes = [h for h in hosts if not h.get("isLocal")]
+            online_r = [h["name"] for h in remotes if h.get("online")]
+            checks.append({
+                "id": "fleet",
+                "label": "Paired Computers (Fleet)",
+                "status": "ok" if online_r else ("warn" if remotes else "ok"),
+                "detail": (f"Online: {', '.join(online_r)}" if online_r else ("Paired but offline" if remotes else "Local host only")),
+            })
+        except Exception:
+            checks.append({"id": "fleet", "label": "Paired Computers (Fleet)", "status": "warn", "detail": "Could not probe paired devices"})
+        # 4. Bot Soul & On-Demand Playbooks
+        host_dir = Path(__file__).resolve().parent
+        soul_ok = (host_dir / "BOT_SOUL.md").is_file()
+        guides = sorted(p.name for p in (host_dir / "guides").glob("*.md")) if (host_dir / "guides").is_dir() else []
+        checks.append({
+            "id": "soul",
+            "label": "Bot Soul & Playbooks",
+            "status": "ok" if (soul_ok and guides) else "warn",
+            "detail": f"BOT_SOUL.md + {len(guides)} guides loaded ({', '.join(guides[:5])})" if soul_ok else "BOT_SOUL.md missing",
+        })
+        # 5. Scheduled Crons & Self-Heal
+        jobs = routines.list_jobs(self.home)
+        enabled = [j for j in jobs if j.get("enabled")]
+        failed = [j for j in enabled if str(j.get("last_status") or "").lower() in ("error", "failed", "timeout")]
+        checks.append({
+            "id": "crons",
+            "label": "Scheduled Crons & Auto-Heal",
+            "status": "ok" if not failed else "warn",
+            "detail": f"{len(enabled)} active · {len(failed)} failed · Auto-heal guardrails active" if enabled else "No scheduled crons configured",
+        })
+        # 6. Host Disk Headroom
+        try:
+            du = _sh.disk_usage("/")
+            free_gb = du.free / (1024 ** 3)
+            pct = int(round((du.used / du.total) * 100)) if du.total else 0
+            st = "error" if (free_gb < 5 or pct >= 97) else ("warn" if (free_gb < 15 or pct >= 94) else "ok")
+            checks.append({"id": "disk", "label": "Host Disk Space", "status": st, "detail": f"{free_gb:.1f} GB free ({pct}% used)"})
+        except OSError:
+            pass
+        overall = "error" if any(c["status"] == "error" for c in checks) else ("warn" if any(c["status"] == "warn" for c in checks) else "ok")
+        return web.json_response({"ok": overall == "ok", "status": overall, "checks": checks})
+
     async def mesh18_overview(self, req):
         return web.json_response(mesh18.overview_payload(self))
 
@@ -2816,6 +2883,7 @@ def make_app(desk, origin):
             web.get("/assets/{kind:avatars|backgrounds}/{file}", desk.mesh18_asset),
             web.get("/desktop-viewer/{sub:.*}", desk.desktop_viewer_asset),
             web.get("/api/mesh18/overview", desk.mesh18_overview),
+            web.get("/api/mesh18/doctor", desk.mesh18_doctor),
             web.get("/api/mesh18/updates/check", desk.mesh18_updates_check),
             web.post("/api/mesh18/updates/apply", desk.mesh18_updates_apply),
             web.get("/api/mesh18/assets", desk.mesh18_assets),

@@ -2192,6 +2192,25 @@ if($("#brief-open"))$("#brief-open").onclick=()=>{
   $("#brief-dialog").showModal();
 };
 if($("#prefs-routines"))$("#prefs-routines").onclick=()=>{$("#prefs").close();action(openRoutinesDialog);};
+if($("#prefs-doctor"))$("#prefs-doctor").onclick=()=>action(async()=>{
+  const out=$("#runtime-check");
+  if(out){out.hidden=false;out.textContent="Running Setup Doctor…";}
+  const res=await api("/api/mesh18/doctor");
+  if(out){
+    out.replaceChildren();
+    const wrap=el("div","doctor-list");
+    wrap.style.cssText="display:flex;flex-direction:column;gap:6px;margin:8px 0;font-size:13px;";
+    for(const c of (res.checks||[])){
+      const icon=c.status==="ok"?"✅":c.status==="warn"?"⚠️":"❌";
+      const row=el("div","");
+      row.style.cssText="display:flex;gap:6px;align-items:flex-start;";
+      row.append(el("span","",icon),el("strong","",c.label+":"),el("span","",c.detail||""));
+      wrap.append(row);
+    }
+    out.append(wrap);
+    out.hidden=false;
+  }
+});
 if($("#open-routines-inline"))$("#open-routines-inline").onclick=e=>{e.preventDefault();e.stopPropagation();action(openRoutinesDialog);};
 if($("#routines-sync"))$("#routines-sync").onclick=()=>action(async()=>{
   const inv=await api("/api/routines",{action:"sync"});
