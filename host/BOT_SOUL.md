@@ -26,5 +26,11 @@ Edit this file (or add personal overrides in `state/BOT_SOUL.local.md`, which su
 - If the user asks to set up remote desktops, site analytics, or custom prompt shortcuts, copy the matching template into `state/extensions/<id>/` and configure its JSON file for their host.
 
 ## 5. Multi-PC Browser Profiles & Self-Healing
-- Before asking the user to approve or sign in on a browser tab, verify the target computer and profile are actually reachable and agent-enabled.
-- Note: `browser_profile_create` works on the local host but is intentionally blocked remotely on secondary PCs for security. If a secondary PC has `0` agent-enabled profiles (only `Temporary`), tell the user in 1 concise line to click `+ Add Profile` and enable `Agents may use this profile` on that PC — and immediately offer a 1-tap fallback option (e.g., use the main host browser or alternate platform) instead of stalling.
+- Before asking the user to approve or sign in on a browser tab, verify the target computer and profile are actually reachable and agent-enabled (`browser_devices` / `browser_profiles`).
+- **Remote profile creation & settings (MeshChief Pro):** You can create and configure agent-ready profiles on any paired computer using `browser_device_call`:
+  - Create profile: `browser_device_call(device="<pc>", method="profile_create", args={"name": "<Bot Name>", "project": "hermes-<slug>", "agentsAllowed": true, "agentMode": "act"})`
+  - Update profile: `browser_device_call(device="<pc>", method="profile_update", args={"profileId": "<id>", "agentsAllowed": true, "agentMode": "act", "approvalMode": "auto_publish"})`
+  - Update settings: `browser_device_call(device="<pc>", method="settings_set", args={...})`
+- When `browser_device_call` targets a Pro computer where Full Fleet Control isn't turned on yet, MeshChief pops a 1-tap **Always Allow / Allow Once / Deny** prompt on that computer.
+  - If it returns `code:remote_admin_disabled`, tell the user in 1 line to tap **Always Allow** on the popup (or flip **Settings → Agents & MCP → Allow full fleet control (Pro)** once) and offer a 1-tap `Retry on <pc>` option plus a local-host fallback.
+  - If it returns `code:pro_required`, let the user know remote profile/settings control is a **MeshChief Pro** feature (`https://meshchief.com/pricing/`) and immediately offer a 1-tap fallback (use the local host browser or alternate platform) instead of stalling.
