@@ -2150,6 +2150,9 @@ dialog.m18-dialog {
 
 /* --- Bot Sub-Conversation Thread Strip & Routine Thread Routing (v2.0.64) --- */
 .thread-strip {
+  position: sticky;
+  top: 56px;
+  z-index: 9;
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
@@ -2158,9 +2161,11 @@ dialog.m18-dialog {
   overflow-x: auto;
   scrollbar-width: none;
   border-bottom: 1px solid var(--line, rgba(128, 128, 160, 0.16));
-  background: var(--surface, transparent);
+  background: var(--bg, var(--surface, #f4f5fb));
   flex-shrink: 0;
 }
+#chat:has(#thread-strip:not([hidden])) #agent-preview { top: 96px; }
+#chat:has(#thread-strip:not([hidden])):has(#call-bar:not([hidden])) #agent-preview { top: 152px; }
 .thread-strip::-webkit-scrollbar { display: none; }
 .thread-strip[hidden] { display: none; }
 .thread-pill {

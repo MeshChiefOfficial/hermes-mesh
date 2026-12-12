@@ -61,6 +61,7 @@ const agentTab = (() => {
       bar.append(empty);
       return;
     }
+    const multiHost = new Set(allTabs.map(t => (t.host || "").toLowerCase()).filter(Boolean)).size > 1;
     for (const t of list) {
       const item = document.createElement("div");
       item.className = "agent-tab-chip" + (current?.tab === t.id ? " active" : "") + (t.asleep ? " asleep" : "") + (!t.mine ? " other-profile" : "");
@@ -68,11 +69,12 @@ const agentTab = (() => {
       const pick = document.createElement("button");
       pick.type = "button";
       pick.className = "agent-tab-chip-btn";
-      pick.title = (t.url || t.title) + (!t.mine ? " (other profile — approval required)" : "");
-      if (t.profileName) {
+      pick.title = [t.host, t.profileName, t.url || t.title].filter(Boolean).join(" · ");
+      const badgeText = [multiHost && showAllTabs && t.host ? t.host : "", t.profileName || ""].filter(Boolean).join(" · ");
+      if (badgeText) {
         const badge = document.createElement("span");
         badge.className = "agent-tab-prof";
-        badge.textContent = (!t.mine ? "🔒 " : "") + t.profileName;
+        badge.textContent = badgeText;
         if (t.profileColor) badge.style.setProperty("--prof-color", t.profileColor);
         pick.append(badge);
       }
@@ -81,13 +83,7 @@ const agentTab = (() => {
       title.textContent = t.title || t.url || "Tab";
       pick.append(title);
       pick.onclick = () => {
-        if (!t.mine) {
-          const ok = window.confirm(`Allow ${bot?.name || "this bot"} to access "${t.title || t.url}" from the ${t.profileName || "other"} profile?\n\nBots normally only access their own isolated profile unless you approve.`);
-          if (!ok) return;
-          load({action: "select_tab", tabId: t.id, allowCrossProfile: true});
-          return;
-        }
-        load({action: "select_tab", tabId: t.id});
+        load({action: "select_tab", tabId: t.id, allowCrossProfile: !t.mine});
       };
       const close = document.createElement("button");
       close.type = "button";

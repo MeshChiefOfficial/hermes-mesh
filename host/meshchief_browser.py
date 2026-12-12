@@ -481,10 +481,27 @@ class ResearchTabs:
             return ""
         return ph
 
-    async def _host_tool(self, bot, name, args=None):
-        """Invoke a MeshChief MCP tool on the bot's primary_host (local or paired remote computer)."""
+    def _effective_host(self, bot):
+        """Return remote device name for the currently viewed tab (allowing cross-host tab viewing), else primary_host."""
+        if not bot:
+            return ""
+        vh_map = getattr(self, "_view_host", None)
+        if isinstance(vh_map, dict) and bot in vh_map:
+            v_tid, v_host = vh_map[bot]
+            row = self.row(bot)
+            if row and row["tab"] == v_tid:
+                return v_host
+        return self._target_host(bot)
+
+    async def _host_tool(self, bot, name, args=None, host_override=None):
+        """Invoke a MeshChief MCP tool on the effective host (or explicit host_override: '' for local, '<name>' for remote)."""
         payload = dict(args or {})
-        host = self._target_host(bot)
+        if host_override is not None:
+            host = host_override
+        elif name in ("browser_profiles", "browser_profile_create", "browser_profile_update", "browser_new_tab"):
+            host = self._target_host(bot)
+        else:
+            host = self._effective_host(bot)
         if not host:
             return await self.remote.tool(name, payload)
         method_map = {
@@ -519,7 +536,7 @@ class ResearchTabs:
             active = self.desk.active.get(bot) or {}
             tab["driver"] = "agent" if tab["turn"] and active.get("id")==tab["turn"] else "idle"
         s = self.get_settings(bot)
-        remote_host = self._target_host(bot)
+        remote_host = self._effective_host(bot)
         host = remote_host or (urlsplit(self.remote.url).hostname if self.remote.url else None)
         return {
             "configured": bool(self.remote.url),
@@ -950,38 +967,66 @@ class ResearchTabs:
 
     async def live_tabs(self, bot):
         pid = await self.ensure_bot_profile(bot)
-        host_label = self._target_host(bot) or os.uname().nodename.split(".")[0]
-        raw_tabs = []
+        local_name = os.uname().nodename.split(".")[0]
+        primary_remote = self._target_host(bot)
+        primary_label = primary_remote or local_name
+
+        # Build list of (host_override, label, is_local) starting with this bot's primary host, then other online hosts.
+        targets = [(primary_remote, primary_label, not bool(primary_remote))]
+        seen_labels = {primary_label.lower()}
         try:
-            res, _ = await self._host_tool(bot, "browser_tabs", {})
-            if isinstance(res, dict):
-                raw_tabs = res.get("tabs") or []
-            elif isinstance(res, list):
-                raw_tabs = res
+            hosts = await self.live_hosts()
+            for h in hosts:
+                if not h.get("online"):
+                    continue
+                is_loc = bool(h.get("isLocal"))
+                h_lbl = str(h.get("name") or (local_name if is_loc else h.get("id") or "")).strip()
+                if not h_lbl or h_lbl.lower() in seen_labels:
+                    continue
+                seen_labels.add(h_lbl.lower())
+                targets.append(("" if is_loc else h_lbl, h_lbl, is_loc))
         except Exception:
-            return []
+            if primary_remote and local_name.lower() not in seen_labels:
+                targets.append(("", local_name, True))
+
         out = []
-        for t in raw_tabs:
-            if not isinstance(t, dict) or not t.get("id"):
+        for h_override, h_lbl, is_loc in targets:
+            raw_tabs = []
+            try:
+                res, _ = await self._host_tool(bot, "browser_tabs", {}, host_override=h_override)
+                if isinstance(res, dict):
+                    raw_tabs = res.get("tabs") or []
+                elif isinstance(res, list):
+                    raw_tabs = res
+            except Exception:
                 continue
-            tpid = str(t.get("profileId") or "")
-            out.append({
-                "id": str(t["id"]),
-                "title": str(t.get("title") or t.get("url") or "Tab")[:120],
-                "url": str(t.get("url") or ""),
-                "profileId": tpid,
-                "profileName": str(t.get("profileName") or t.get("identity") or ""),
-                "profileColor": str(t.get("profileColor") or t.get("color") or ""),
-                "host": host_label,
-                "asleep": bool(t.get("asleep")),
-                "mine": bool(pid and tpid == pid),
-            })
+            is_primary = (h_lbl.lower() == primary_label.lower())
+            for t in raw_tabs:
+                if not isinstance(t, dict) or not t.get("id"):
+                    continue
+                tpid = str(t.get("profileId") or "")
+                out.append({
+                    "id": str(t["id"]),
+                    "title": str(t.get("title") or t.get("url") or "Tab")[:120],
+                    "url": str(t.get("url") or ""),
+                    "profileId": tpid,
+                    "profileName": str(t.get("profileName") or t.get("identity") or ""),
+                    "profileColor": str(t.get("profileColor") or t.get("color") or ""),
+                    "host": h_lbl,
+                    "isLocal": is_loc,
+                    "isPrimaryHost": is_primary,
+                    "asleep": bool(t.get("asleep")),
+                    "mine": bool(is_primary and pid and tpid == pid),
+                })
         # Auto-adopt a live tab for this bot if research_tabs is empty or points to a closed tab.
         row = self.row(bot)
         live_ids = {t["id"] for t in out}
         if (not row or row["tab"] not in live_ids) and out:
             pick = next((t for t in out if t["mine"] and not t["asleep"]), None) or next((t for t in out if t["mine"]), None)
             if pick:
+                if not hasattr(self, "_view_host"):
+                    self._view_host = {}
+                self._view_host[bot] = (pick["id"], "" if pick["isLocal"] else pick["host"])
                 self.db.execute(
                     """INSERT OR REPLACE INTO research_tabs
                        (bot,tab,turn,url,title,excerpt,changed,frame,revision,seen,note)
@@ -1435,6 +1480,9 @@ class ResearchTabs:
                         if not picked.get("mine") and not data.get("allowCrossProfile"):
                             pname = picked.get("profileName") or "another profile"
                             raise BrowserError(f"This tab belongs to {pname}. Confirm access to share it with this bot.")
+                        if not hasattr(self, "_view_host"):
+                            self._view_host = {}
+                        self._view_host[bot] = (picked["id"], "" if picked.get("isLocal") else str(picked.get("host") or ""))
                         self.db.execute(
                             """INSERT OR REPLACE INTO research_tabs
                                (bot,tab,turn,url,title,excerpt,changed,frame,revision,seen,note)
@@ -1447,8 +1495,11 @@ class ResearchTabs:
                     if not tid:
                         raise BrowserError("Choose a tab to close.")
                     async with self.locks[bot]:
+                        tabs = await self.live_tabs(bot)
+                        picked = next((t for t in tabs if t["id"] == tid), None)
+                        h_ov = ("" if picked.get("isLocal") else str(picked.get("host") or "")) if picked else None
                         try:
-                            await self._host_tool(bot, "browser_close_tab", {"tabId": tid, "requestId": uuid.uuid4().hex})
+                            await self._host_tool(bot, "browser_close_tab", {"tabId": tid, "requestId": uuid.uuid4().hex}, host_override=h_ov)
                         except MissingTab:
                             pass
                         row = self.row(bot)
