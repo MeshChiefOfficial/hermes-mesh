@@ -4,7 +4,7 @@ const miniVersion=/ (?:HermesMesh|FermisMesh)\/(\d+)\.(\d+)/.exec(navigator.user
 const embedded=!!miniVersion;
 const state={bot:null,bots:[],studioBots:[],extensions:{safe_mode:false,installed:[],staged:[]},appSettings:{},decisions:{open_decisions:[],resolved_decisions:[],permissions:[],attention:[],recent:[],count:0},digest:{briefing:null,since_brief:[]},transport:"local",meshchief:false,voiceLocal:false,ttsLocal:false,ready:false,authenticated:false,deskId:location.host};
 const deskBootReady=true;
-let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
+let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode="starred", pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
 const extRegistry={homeCards:new Map(),chatTools:new Map(),scripts:new Set(),styles:new Set()};
 window.HermesMeshExt={
   registerHomeCard(id,fn){extRegistry.homeCards.set(id,fn);if(!$("#home").hidden)mountHomeExtensions();},
@@ -990,6 +990,8 @@ function renderHomeModels(data){
   const bots=data.bots||[], crons=data.crons||[];
   const bOv=bots.filter(b=>b.overridden).length, cOv=crons.filter(c=>c.overridden).length;
   const totalOv=bOv+cOv;
+  const shortModel=id=>{if(!id)return "Default";const m=models.find(x=>x.modelId===id);return m?modelParts(m.name||id).short:id.split("/").pop();};
+  if($("#home-models-summary-text"))$("#home-models-summary-text").textContent=`Bots: ${shortModel(defs.bot)} · Crons: ${shortModel(defs.cron)}`;
   if($("#home-models-badge"))$("#home-models-badge").textContent=totalOv?(totalOv+" override"+(totalOv===1?"":"s")):"All default";
   if($("#hm-overrides-summary"))$("#hm-overrides-summary").textContent=`${bots.length} bots · ${crons.length} AI crons`;
   const list=$("#hm-overrides-list");if(!list)return;
@@ -1168,13 +1170,17 @@ function renderHome(){
   checkIncomingBotAlerts(bots);
   const q=botFilter.trim().toLowerCase();
   const starred=bots.filter(b=>b.starred);
-  const usingStarred=!q&&starred.length>0&&!showAllBots;
+  const needsBots=bots.filter(b=>(b.unread||0)>0||(b.open_decisions||0)>0||(b.permissions||0)>0||b.state==="blocked");
+  const effMode=q?"search":(botRosterMode==="starred"&&starred.length===0?"all":botRosterMode);
+  const usingStarred=effMode==="starred";
   const rawVisible=q
     ?bots.filter(b=>(b.name+" "+(b.role||"")+" "+(b.last_task||"")).toLowerCase().includes(q))
-    :(usingStarred?bots.filter(b=>b.starred||b.unread>0||b.open_decisions>0||b.permissions>0):bots);
+    :effMode==="needs"?needsBots
+    :effMode==="starred"?bots.filter(b=>b.starred||b.unread>0||b.open_decisions>0||b.permissions>0||b.state==="blocked")
+    :bots;
   const visibleBots=[...rawVisible].sort((a,b)=>{
-    const aNeed=(a.permissions||0)+(a.open_decisions||0)>0?1:0;
-    const bNeed=(b.permissions||0)+(b.open_decisions||0)>0?1:0;
+    const aNeed=(a.permissions||0)+(a.open_decisions||0)>0||a.state==="blocked"?1:0;
+    const bNeed=(b.permissions||0)+(b.open_decisions||0)>0||b.state==="blocked"?1:0;
     if(aNeed!==bNeed)return bNeed-aNeed;
     const aUn=(a.unread||0)>0?1:0;
     const bUn=(b.unread||0)>0?1:0;
@@ -1183,17 +1189,25 @@ function renderHome(){
     if(aTs!==bTs)return bTs-aTs;
     return (b.starred?1:0)-(a.starred?1:0);
   });
-  const last=!q&&!usingStarred?bots.find(b=>b.id===localStorage.getItem(localKey("last"))):null;
-  const sig=JSON.stringify([bots,studio,last?.id,state.bot?.id,q,showAllBots,state.ready,state.meshchief,state.extensions?.staged?.length]);
+  const last=!q&&effMode==="all"?bots.find(b=>b.id===localStorage.getItem(localKey("last"))):null;
+  const sig=JSON.stringify([bots,studio,last?.id,state.bot?.id,q,effMode,needsBots.length,state.ready,state.meshchief,state.extensions?.staged?.length]);
   if(sig===rosterView)return;
   rosterView=sig;
   const strip=$("#host-strip");
   if(strip)strip.textContent=(state.ready?"Hermes ready":"Hermes online")+(state.meshchief?" · MeshChief":"");
-  const label=$("#roster-label"), toggle=$("#toggle-all-bots");
-  if(label)label.textContent=q?"Matches":usingStarred?"My bots":"All bots ("+bots.length+")";
-  if(toggle){
-    toggle.hidden=!!q||starred.length===0;
-    toggle.textContent=usingStarred?"All bots ("+bots.length+")":"My bots";
+  const label=$("#roster-label"), toggle=$("#toggle-all-bots"), rfBox=$("#roster-filter-pills");
+  if(label)label.textContent=q?"Matches":effMode==="needs"?"Needs you":usingStarred?"My bots":"All bots";
+  if(toggle)toggle.hidden=true;
+  if(rfBox){
+    rfBox.hidden=!!q||bots.length===0;
+    rfBox.querySelectorAll(".rf-pill").forEach(btn=>{
+      const m=btn.dataset.rf;
+      btn.classList.toggle("active",m===effMode);
+      if(m==="all")btn.textContent=`All (${bots.length})`;
+      btn.onclick=()=>{botRosterMode=m;showAllBots=m==="all";rosterView="";renderHome();};
+    });
+    const nb=$("#rf-needs-count");
+    if(nb){nb.textContent=String(needsBots.length);nb.hidden=needsBots.length===0;}
   }
   const resume=$("#resume-project");
   resume.hidden=!last;

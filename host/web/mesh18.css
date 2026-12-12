@@ -2126,3 +2126,24 @@ dialog.m18-dialog {
 .hm-ov-name{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px}
 .hm-ov-name strong{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:135px}
 .hm-ov-pill{font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:var(--accent,#6366f1);color:#fff;flex:0 0 auto}
+
+
+/* v2.0.63: 3-pill bot filter, 1-line collapsible Models card, & 2-column Special Bots */
+.roster-filter-pills{display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:999px;background:var(--surface-2,rgba(148,163,184,.12));border:1px solid var(--line,rgba(148,163,184,.2))}
+.rf-pill{display:inline-flex;align-items:center;gap:4px;border:none;background:transparent;color:var(--muted,#64748b);font-size:11.5px;font-weight:600;padding:4px 9px;border-radius:999px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+.rf-pill.active{background:var(--surface,#fff);color:var(--ink,#0f172a);box-shadow:0 1px 3px rgba(15,23,42,.1)}
+.rf-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#ef4444;color:#fff;font-size:10px;font-weight:700}
+
+.models-home-card{padding:0}
+.models-home-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;cursor:pointer;list-style:none}
+.models-home-summary::-webkit-details-marker{display:none}
+.models-home-summary-copy{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+.models-home-summary-copy strong{font-size:13.5px;font-weight:700;color:var(--ink,#0f172a)}
+.models-home-summary-copy small{font-size:11.5px;color:var(--muted,#64748b);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.models-chev{font-size:12px;color:var(--muted,#64748b);transition:transform .15s}
+.models-home-card[open] .models-chev{transform:rotate(180deg)}
+.models-home-body{padding:0 14px 12px;border-top:1px solid var(--line,rgba(148,163,184,.16));padding-top:10px}
+
+.studio-grid-2{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.studio-grid-2 .bot-row{padding:10px !important;min-height:0}
+.studio-grid-2 .bot-row .bot-copy small,.studio-grid-2 .bot-row .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
