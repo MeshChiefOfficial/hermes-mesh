@@ -977,7 +977,7 @@ function renderRoutinesDialog(inv){
     const h=el("header");
     h.append(el("strong","",j.name),el("small","",j.schedule||(j.enabled?"scheduled":"paused")));
     row.append(h);
-    const meta=[j.enabled?"Active":"Paused",j.last_status?"Last: "+j.last_status:"",j.is_briefing?"Daily briefing source":""].filter(Boolean).join(" · ");
+    const meta=[j.enabled?"Active":"Paused",j.last_status?"Last: "+j.last_status:"",j.recoveries_24h?("Auto-heals (24h): "+j.recoveries_24h):"",j.is_briefing?"Daily briefing source":""].filter(Boolean).join(" · ");
     row.append(el("small","",meta));
     const ctrls=el("div","routine-controls");
     const sel=el("select");
@@ -985,11 +985,19 @@ function renderRoutinesDialog(inv){
     for(const b of bots)sel.append(new Option(b.name,b.id));
     sel.value=j.bot_id||"";
     sel.onchange=()=>action(async()=>{
-      const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:sel.value});
+      const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:sel.value,auto_heal:j.auto_heal!==false});
       renderRoutinesDialog(next);digestSig="";loadDigest();
       notice(sel.value?"Linked "+j.name+" to bot chat.":"Unlinked "+j.name+".");
     });
     ctrls.append(sel);
+    if(j.bot_id){
+      const ahOn=j.auto_heal!==false;
+      ctrls.append(button(ahOn?"Auto-heal: On":"Auto-heal: Off",async()=>{
+        const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:j.bot_id,auto_heal:!ahOn});
+        renderRoutinesDialog(next);
+        notice((!ahOn?"Enabled":"Paused")+" autonomous recovery for "+j.name+".");
+      },(ahOn?"primary ":"")+"small"));
+    }
     if(!j.bot_id&&j.suggested_bot_id){
       const sb=bots.find(b=>b.id===j.suggested_bot_id);
       if(sb)ctrls.append(button("Link → "+sb.name,async()=>{

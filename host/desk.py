@@ -1076,7 +1076,8 @@ class Desk:
                 job_id = field(body, "job_id", 120)
                 bot_id = field(body, "bot_id", 80, False)
                 deliver = bool(body.get("deliver_chat", True))
-                routines.set_link(self.db, job_id, bot_id, deliver)
+                auto_heal = bool(body.get("auto_heal", True))
+                routines.set_link(self.db, job_id, bot_id, deliver, auto_heal)
                 if bot_id:
                     routines.sync_linked_routines(self.home, self.db)
                 self.live.notify()
@@ -2660,10 +2661,39 @@ class Desk:
         self.probe_task = asyncio.create_task(self.probe())
         self.routine_task = asyncio.create_task(self._routine_loop())
 
+    async def trigger_cron_recovery(self, plan):
+        bot_id = plan["bot_id"]
+        if bot_id in self.active or self.closing:
+            return False
+        row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
+        if not row:
+            return False
+        bot = dict(row)
+        key = uuid.uuid4().hex
+        now = time.time()
+        self.db.execute(
+            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key, bot_id, plan["display_prompt"], "working", "Auto-healing · " + plan["job_name"], now, None, "", "cron_heal", None, None, key, None),
+        )
+        self.db.execute(
+            "UPDATE cron_recovery_attempts SET turn_id=? WHERE run_key=?",
+            (key, plan["run_key"]),
+        )
+        run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False}
+        self.active[bot_id] = run
+        run["task"] = asyncio.create_task(self.run(bot, run, plan["agent_prompt"], None, [], False))
+        return True
+
     async def _routine_loop(self):
         while not self.closing:
             try:
-                if routines.sync_linked_routines(self.home, self.db):
+                changed = bool(routines.sync_linked_routines(self.home, self.db))
+                plans = routines.plan_cron_recoveries(self.home, self.db)
+                for plan in plans:
+                    if await self.trigger_cron_recovery(plan):
+                        changed = True
+                if changed:
                     self.live.notify()
             except Exception:
                 pass
