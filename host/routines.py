@@ -229,21 +229,27 @@ def plan_cron_recoveries(home, db, *, max_24h=MAX_AUTO_HEALS_24H, cooldown_secs=
     jobs = {j["id"]: j for j in list_jobs(home)}
     if not jobs:
         return []
-    bots = {
-        r["id"]: r["name"]
+    bot_rows = [
+        {"id": r["id"], "name": r["name"]}
         for r in db.execute("SELECT id,name FROM bots WHERE COALESCE(kind,'project')='project'")
-    }
+    ]
+    bots = {r["id"]: r["name"] for r in bot_rows}
     links = get_links(db)
     now = time.time()
     recent_cutoff = now - 6 * 3600
     day_cutoff = now - 24 * 3600
     plans = []
-    for job_id, info in links.items():
-        if not info.get("auto_heal", True):
+    for job_id, job in jobs.items():
+        if not job.get("enabled"):
             continue
-        bot_id = info.get("bot_id")
-        job = jobs.get(job_id)
-        if not job or not job.get("enabled") or bot_id not in bots:
+        info = links.get(job_id)
+        if info is not None:
+            if not info.get("auto_heal", True):
+                continue
+            bot_id = info.get("bot_id")
+        else:
+            bot_id = _auto_match_bot(job["name"], bot_rows)
+        if not bot_id or bot_id not in bots:
             continue
         out = latest_output(home, job_id)
         if not out:
