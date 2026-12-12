@@ -811,11 +811,13 @@ class ResearchTabs:
         # Sync settings live to MeshChief (local owner socket on local host, or browser_device_call profile_update on remote Pro host).
         pid = await self.ensure_bot_profile(bot)
         synced = False
+        sync_error = ""
         if pid:
             payload = {
                 "profileId": pid,
                 "agentsAllowed": access_mode != "off",
                 "agentMode": access_mode,
+                "agentUploads": upload_policy != "off",
                 "approvalMode": approval_mode,
                 "agentUploadFolder": folder or None,
                 "uploadAutoApprove": upload_policy == "staging_auto",
@@ -825,8 +827,9 @@ class ResearchTabs:
                 try:
                     await self._host_tool(bot, "browser_profile_update", payload)
                     synced = True
-                except Exception:
+                except Exception as exc:
                     synced = False
+                    sync_error = str(exc)[:240]
             else:
                 res = await self._owner_call("profile_policy", payload)
                 synced = res is not None
@@ -834,8 +837,9 @@ class ResearchTabs:
                     try:
                         await self.remote.tool("browser_profile_update", payload)
                         synced = True
-                    except Exception:
+                    except Exception as exc:
                         synced = False
+                        sync_error = str(exc)[:240]
             if not synced:
                 try:
                     pfile = self._meshchief_config_dir() / "profiles.json"
@@ -846,6 +850,7 @@ class ResearchTabs:
                             if isinstance(p, dict) and p.get("id") == pid:
                                 p["agentsAllowed"] = access_mode != "off"
                                 p["agentMode"] = access_mode
+                                p["agentUploads"] = upload_policy != "off"
                                 p["approvalMode"] = approval_mode
                                 p["agentUploadFolder"] = folder or None
                                 p["uploadAutoApprove"] = upload_policy == "staging_auto"
@@ -863,10 +868,12 @@ class ResearchTabs:
                                     pass
                             os.chmod(tmp, 0o600)
                             os.replace(tmp, pfile)
-                            synced = True
+                            # Disk-only update does not hot-reload a running MeshChief process; keep synced=False so UI reports honestly.
+                            if not sync_error:
+                                sync_error = "Saved to profiles.json on disk — restart MeshChief or enable Full Fleet Control (Pro) for live sync."
                 except Exception:
                     pass
-        return {**self.get_settings(bot), "synced": synced, "profileId": pid or ""}
+        return {**self.get_settings(bot), "synced": synced, "sync_error": sync_error, "profileId": pid or ""}
 
     async def live_hosts(self):
         hosts = []

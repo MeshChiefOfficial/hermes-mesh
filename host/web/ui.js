@@ -1842,8 +1842,12 @@ function draw(data){
           const makeFullPostingPill=()=>button("⚡ Enable Uploads & Full Posting",async()=>{
             try{
               if(typeof agentTab!=="undefined"&&agentTab.enableFullPosting){
-                await agentTab.enableFullPosting();
-                notice("Enabled Uploads (200 MB) + Full Bot Posting for this bot.");
+                const saved=await agentTab.enableFullPosting();
+                if(saved?.synced){
+                  notice("Enabled Uploads (200 MB) + Full Bot Posting live in MeshChief.");
+                }else{
+                  notice(saved?.sync_error||"Saved in Hermes Mesh, but MeshChief did not live-sync (enable Full Fleet Control or toggle Uploads in MeshChief).");
+                }
               }else{
                 openBrowser("settings");
               }

@@ -208,7 +208,8 @@ const agentTab = (() => {
       qp.set("url", href);
       qp.set("takeover", "1");
       phoneLink.href = "meshchief://open?" + qp.toString();
-      phoneLink.removeAttribute("target");
+      phoneLink.setAttribute("target", "_blank");
+      phoneLink.setAttribute("rel", "noopener noreferrer");
       phoneLink.textContent = deskHost ? ("Take Over on " + deskHost) : "Take Over in MeshChief";
     } else {
       phoneLink.removeAttribute("href");
@@ -293,8 +294,8 @@ const agentTab = (() => {
         const fb = $("#agent-set-feedback");
         if (fb) {
           fb.textContent = result.settings_saved.synced
-            ? "Saved & synced to MeshChief profile."
-            : "Saved browser settings for this bot.";
+            ? "Saved & synced live to MeshChief profile."
+            : (result.settings_saved.sync_error || "Saved in Hermes Mesh (MeshChief did not live-sync).");
           fb.hidden = false;
         }
       }
@@ -364,18 +365,23 @@ const agentTab = (() => {
     load(null, true);
   }
   async function enableFullPosting() {
-    if (!bot) return false;
-    await load({
+    if (!bot) return { synced: false, sync_error: "No active bot." };
+    const result = await api(url("research-tab", bot), {
       action: "save_settings",
-      primary_host: "",
-      backup_host: "",
+      primary_host: botSettings?.primary_host || "",
+      backup_host: botSettings?.backup_host || "",
       access_mode: "act",
       approval_mode: "auto_publish",
       upload_policy: "staging_auto",
       upload_max_mb: 200,
       auto_approve_tasks: true,
     });
-    return true;
+    if (result?.settings_saved) {
+      botSettings = result.settings_saved;
+      settingsDirty = false;
+      return result.settings_saved;
+    }
+    return { synced: false, sync_error: "Could not confirm live sync with MeshChief." };
   }
 
   if ($("#agent-view-tabs")) $("#agent-view-tabs").onclick = () => setModalMode("tabs");

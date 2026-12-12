@@ -451,6 +451,7 @@ public class MainActivity extends Activity {
             try {
                 Intent mc = new Intent(Intent.ACTION_VIEW, uri);
                 mc.setPackage(pkg);
+                mc.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 if (mc.resolveActivity(pm) != null) {
                     startActivity(mc);
                     return true;
@@ -458,7 +459,9 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(fallback);
             return true;
         } catch (Exception ignored) {
             return false;
