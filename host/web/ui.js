@@ -1191,21 +1191,19 @@ function updateScrollBottomBtn(){
   if(!btn)return;
   if($("#chat").hidden){btn.hidden=true;return;}
   const th=$("#thread");
-  const dist=deskMQ.matches&&th
-    ?(th.scrollHeight-th.scrollTop-th.clientHeight)
-    :(document.documentElement.scrollHeight-window.scrollY-window.innerHeight);
-  btn.hidden=dist<240;
+  const thDist=th?Math.max(0,th.scrollHeight-th.scrollTop-th.clientHeight):0;
+  const winDist=Math.max(0,document.documentElement.scrollHeight-window.scrollY-window.innerHeight);
+  btn.hidden=Math.max(thDist,winDist)<220;
 }
 function scrollToBottom(smooth=false){
   const go=()=>{
     const th=$("#thread");
-    if(deskMQ.matches&&th){
+    if(th&&th.scrollHeight>th.clientHeight+20){
       if(smooth&&th.scrollTo)th.scrollTo({top:th.scrollHeight,behavior:"smooth"});
       else th.scrollTop=th.scrollHeight;
-    }else{
-      if(smooth&&window.scrollTo)window.scrollTo({top:document.documentElement.scrollHeight,behavior:"smooth"});
-      else window.scrollTo(0,document.documentElement.scrollHeight);
     }
+    if(smooth&&window.scrollTo)window.scrollTo({top:document.documentElement.scrollHeight,behavior:"smooth"});
+    else window.scrollTo(0,document.documentElement.scrollHeight);
     updateScrollBottomBtn();
   };
   go();
@@ -1636,7 +1634,7 @@ function draw(data){
         group.append(pCard);
         bodyText=execBody.replace(/^\s*\[STEP\s+\d+\]\s*$/gim,"").trim();
       }
-      bodyText=stripToolMarkup(bodyText);
+      bodyText=stripToolMarkup(bodyText,t.outcomes);
       if(bodyText){
         const reply=el("div","bubble ag-reply");
         renderReply(reply,bodyText,state.bot,t.id,t.file_turn);
@@ -2323,11 +2321,32 @@ function inferPlanStep(stepLines,execBody,actList,phase,turnState){
   });
   return bestStep||1;
 }
-function stripToolMarkup(text){
-  return String(text||"")
+function stripToolMarkup(text,outcomes){
+  let out=String(text||"")
     .replace(/<tool_(?:call|response)>[\s\S]*?(?:<\/tool_(?:call|response)>|$)/gi,"")
+    .replace(/\n*```(?:json)?\s*\{\s*"(?:reported_outcomes|outcomes)"[\s\S]*?```\n*/gi,"\n\n")
     .replace(/\n{3,}/g,"\n\n")
     .trim();
+  // Strip redundant trailing outcome summary/detail paragraphs that are already shown in the collapsible "Reported outcomes" disclosure
+  if(Array.isArray(outcomes)&&outcomes.length&&out){
+    const dupSet=new Set();
+    for(const o of outcomes){
+      for(const k of ["summary","detail","blocker","title"]){
+        const v=String(o?.[k]||"").replace(/\s+/g," ").trim();
+        if(v.length>=18)dupSet.add(v);
+      }
+    }
+    if(dupSet.size){
+      const paras=out.split(/\n{2,}/);
+      while(paras.length>1){
+        const tail=paras[paras.length-1].replace(/\s+/g," ").trim();
+        if(dupSet.has(tail))paras.pop();
+        else break;
+      }
+      out=paras.join("\n\n").trim();
+    }
+  }
+  return out;
 }
 function plainForSpeech(text){
   text=stripToolMarkup(text);

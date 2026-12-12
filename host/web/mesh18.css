@@ -2042,3 +2042,66 @@ dialog.m18-dialog {
 .qp-chip{flex:0 0 auto;border:1px solid var(--line,rgba(148,163,184,.25));background:var(--surface-2,rgba(148,163,184,.1));color:var(--ink-2,var(--muted,#64748b));border-radius:999px;padding:4px 10px;font-size:12px;font-weight:500;line-height:1.3;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,border-color .15s}
 .qp-chip:hover,.qp-chip:focus-visible{background:var(--accent-soft,rgba(139,92,246,.14));color:var(--ink,#0f172a);border-color:var(--accent,#8b5cf6);outline:none}
 .qp-chip.is-added{background:var(--accent-soft,rgba(139,92,246,.2));color:var(--accent,#8b5cf6);border-color:var(--accent,#8b5cf6)}
+
+
+/* v2.0.59: Single-row horizontal-scroll extension chips, cleaner mobile header, & floating Latest pill */
+#ext-chat-tools, #ext-chat-tools > div, #ext-chat-tools .ext-chips, #ext-chat-tools .studio-quick {
+  display: flex;
+  flex-wrap: nowrap !important;
+  overflow-x: auto;
+  gap: 6px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+#ext-chat-tools::-webkit-scrollbar, #ext-chat-tools > div::-webkit-scrollbar { display: none; }
+#ext-chat-tools button { flex: 0 0 auto; white-space: nowrap; }
+
+@media (max-width: 520px) {
+  #chat .chat-bar .m18-theme-btn,
+  #chat .chat-bar #board span {
+    display: none;
+  }
+  #chat .chat-bar #board {
+    padding: 6px 8px;
+    min-width: 34px;
+  }
+  #chat .chat-bar .identity {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  #chat .chat-bar #title {
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #chat .chat-bar #chat-profile-pill {
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #ext-chat-tools {
+    padding-bottom: 2px;
+  }
+  .quick-prompt-chips {
+    padding: 0 2px 4px;
+  }
+  .qp-chip {
+    padding: 3px 9px;
+    font-size: 11.5px;
+  }
+}
+
+#scroll-bottom-btn {
+  position: fixed;
+  right: 16px;
+  bottom: 136px;
+  z-index: 40;
+  border-radius: 999px;
+  padding: 7px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, .18);
+  backdrop-filter: blur(8px);
+}
