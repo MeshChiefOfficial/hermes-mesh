@@ -18,7 +18,7 @@ const agentTab = (() => {
   const dialog = $("#agent-tab-dialog"), preview = $("#agent-preview");
   let bot = null, generation = 0, pending = null, hasTab = false, dismissed = false;
   const address = $("#agent-address"), frame = $("#agent-frame"), phoneLink = $("#phone-browser");
-  let current = null, control = null, host = "", lastContact = 0, stale = true;
+  let current = null, control = null, host = "", hostLabel = "", profileName = "", lastContact = 0, stale = true;
   let allTabs = [], allHosts = [], botSettings = null, showAllTabs = false, modalMode = "tabs", settingsDirty = false;
   let autoFocusedTabKey = "";
 
@@ -55,7 +55,9 @@ const agentTab = (() => {
     if (!list.length) {
       const empty = document.createElement("span");
       empty.className = "agent-tabs-empty";
-      empty.textContent = allTabs.length ? "No open tabs in this bot’s profile yet" : "No open tabs on MeshChief";
+      empty.textContent = allTabs.length
+        ? `No open tabs in ${profileName || "this bot’s profile"} on ${hostLabel || "MeshChief"} yet`
+        : `No open tabs on ${hostLabel || "MeshChief"} yet`;
       bar.append(empty);
       return;
     }
@@ -176,8 +178,9 @@ const agentTab = (() => {
       : stale ? (stamp ? "Last seen " + stamp : "Live frame paused")
       : control?.mine ? "You’re in control" : control ? "Another device has control"
       : tab?.driver==="agent" ? "Hermes is browsing" : "Ready for Hermes";
-    const locationLabel = host==="localhost" || host==="127.0.0.1" || host==="[::1]" ? "Hermes host" : host;
-    const heading = [ownerLabel,locationLabel].filter(Boolean).join(" · ");
+    const locationLabel = hostLabel || (host==="localhost" || host==="127.0.0.1" || host==="[::1]" ? "Hermes host" : host);
+    const homeLabel = [locationLabel, profileName].filter(Boolean).join(" · ");
+    const heading = [ownerLabel, homeLabel].filter(Boolean).join(" · ");
     const title = tab?.title || tab?.url || "Research tab";
     preview.hidden = !tab || dismissed;
     $("#agent-preview-title").textContent = title;
@@ -244,7 +247,7 @@ const agentTab = (() => {
     bot = next;
     hasTab = dismissed = false;
     current = control = null;
-    host = ""; lastContact = 0;
+    host = ""; hostLabel = ""; profileName = ""; lastContact = 0;
     clearFields();
     feedback();
     if (dialog.open) dialog.close();
@@ -277,6 +280,8 @@ const agentTab = (() => {
       if (result.tab?.url !== current?.url || result.control?.id !== control?.id) clearFields();
       lastContact = Date.now();
       host = result.host || "";
+      hostLabel = result.hostLabel || "";
+      profileName = result.profileName || "";
       current = result.tab;
       control = result.control;
       if (Array.isArray(result.tabs)) allTabs = result.tabs;

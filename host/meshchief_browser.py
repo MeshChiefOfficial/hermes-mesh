@@ -18,7 +18,9 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 
 import aiohttp
+import yaml
 from aiohttp import web
+from dotenv import dotenv_values
 
 from reply_media import image_type
 
@@ -97,31 +99,27 @@ def explicit_destination(prompt):
 
 
 class MeshChief:
-    def __init__(self, home, state_dir=None):
+    def __init__(self, home):
         self.url = None
         self.headers = {}
         self.http = None
         self.session = None
         self.initialized = False
         self.lock = asyncio.Lock()
-        # Never read Hermes' .env or expand secrets from config.yaml.
-        # Read optional MeshChief endpoint/token only from Hermes Mesh's own plugin config
-        # or explicit plugin-scoped environment variables set via ctx.get_secret().
         try:
-            url = (os.environ.get("DESK_MESHCHIEF_URL") or "").strip()
-            token = (os.environ.get("DESK_MESHCHIEF_TOKEN") or "").strip()
-            if state_dir:
-                cfg_path = Path(state_dir) / "config.json"
-                if cfg_path.is_file():
-                    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    if isinstance(cfg, dict):
-                        url = url or str(cfg.get("meshchief_url") or "").strip()
-                        token = token or str(cfg.get("meshchief_token") or "").strip()
-            if url:
-                self.url = url
-                if token:
-                    self.headers = {"Authorization": f"Bearer {token}" if not token.lower().startswith("bearer ") else token}
-        except (OSError, ValueError, TypeError):
+            config = yaml.safe_load((home / "config.yaml").read_text()) or {}
+            spec = (config.get("mcp_servers") or {}).get("meshchief") or {}
+            if not spec.get("enabled", True) or not spec.get("url"):
+                return
+            env = {**dotenv_values(home / ".env", interpolate=False), **os.environ}
+            self.headers = {
+                k: re.sub(
+                    r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: env.get(m[1]) or "", v
+                )
+                for k, v in spec.get("headers", {}).items()
+            }
+            self.url = spec["url"]
+        except (OSError, ValueError, AttributeError, yaml.YAMLError):
             pass
 
     async def rpc(self, method, params, notify=False):
@@ -336,13 +334,14 @@ def account_state(observed):
 class ResearchTabs:
     def __init__(self, desk, state):
         self.desk = desk
-        self.remote = MeshChief(desk.home, state_dir=state)
+        self.remote = MeshChief(desk.home)
         self.path = state / "research.sock"
         self.server = None
         self.grants = {}
         self.controls = {}
         self.locks = defaultdict(asyncio.Lock)
         self.checked = {}
+        self._bot_profiles = {}
         self.db = desk.db
         self.db.execute("""CREATE TABLE IF NOT EXISTS research_tabs(
             bot TEXT PRIMARY KEY,tab TEXT UNIQUE,turn TEXT,url TEXT,title TEXT,excerpt TEXT,
@@ -351,7 +350,6 @@ class ResearchTabs:
         origin = os.environ.get("DESK_MESHCHIEF_VIEWER_ORIGIN", "")
         self.viewer_origin = origin if re.fullmatch(r"https://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", origin) else ""
         self.account_lock = asyncio.Lock()
-        self._bot_profiles = {}
         self.db.execute("""CREATE TABLE IF NOT EXISTS meshchief_account_check(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), tab TEXT, status TEXT, checked REAL)""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS bot_browser_settings(
@@ -359,11 +357,21 @@ class ResearchTabs:
             primary_host TEXT NOT NULL DEFAULT '',
             backup_host TEXT NOT NULL DEFAULT '',
             access_mode TEXT NOT NULL DEFAULT 'act',
+            approval_mode TEXT NOT NULL DEFAULT 'ask',
             auto_approve_tasks INTEGER NOT NULL DEFAULT 1,
-            upload_policy TEXT NOT NULL DEFAULT 'off',
+            upload_policy TEXT NOT NULL DEFAULT 'ask',
             upload_max_mb INTEGER NOT NULL DEFAULT 25,
             upload_folder TEXT NOT NULL DEFAULT '',
             updated REAL NOT NULL DEFAULT 0)""")
+        for col_sql in (
+            "ALTER TABLE bot_browser_settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'",
+            "ALTER TABLE bot_browser_settings ADD COLUMN profile_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE bot_browser_settings ADD COLUMN profile_name TEXT NOT NULL DEFAULT ''",
+        ):
+            try:
+                self.db.execute(col_sql)
+            except Exception:
+                pass
 
     async def account_status(self, *, open_signin=False, refresh=False):
         messages = {
@@ -463,321 +471,43 @@ class ResearchTabs:
             "SELECT * FROM research_tabs WHERE bot=?", (bot,)
         ).fetchone()
 
-    def bot_slug(self, bot):
-        return re.sub(r"[^a-z0-9-]+", "-", str(bot or "bot").lower()).strip("-") or "bot"
-
-    def _meshchief_config_dir(self):
-        env_dir = os.environ.get("MESHCHIEF_CONFIG_DIR", "").strip()
-        if env_dir:
-            return Path(env_dir)
-        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-        candidates = [
-            *([Path(xdg) / "orbit-agent-browser", Path(xdg) / "MeshChief"] if xdg else []),
-            Path.home() / ".config" / "orbit-agent-browser",
-            Path.home() / ".config" / "MeshChief",
-        ]
-        for c in candidates:
-            if c.is_dir():
-                return c
-        return Path.home() / ".config" / "orbit-agent-browser"
-
-    def _uploads_root(self):
-        env_dir = os.environ.get("HERMES_UPLOADS_DIR", "").strip()
-        if env_dir:
-            return Path(env_dir)
-        return Path.home() / "hermes-uploads"
-
-    def ensure_staging_folder(self, bot):
-        folder = self._uploads_root() / self.bot_slug(bot)
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            os.chmod(folder.parent, 0o750)
-            os.chmod(folder, 0o750)
-        except OSError:
-            pass
-        return str(folder)
-
-    def get_settings(self, bot):
-        try:
-            self.db.execute("ALTER TABLE bot_browser_settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'")
-        except Exception:
-            pass
-        row = self.db.execute(
-            "SELECT primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated FROM bot_browser_settings WHERE bot=?",
-            (bot,),
-        ).fetchone()
-        folder = (row["upload_folder"] if row and row["upload_folder"] else self.ensure_staging_folder(bot))
-        if not row:
-            return {
-                "primary_host": "",
-                "backup_host": "",
-                "access_mode": "act",
-                "approval_mode": "ask",
-                "auto_approve_tasks": True,
-                "upload_policy": "off",
-                "upload_max_mb": 25,
-                "upload_folder": folder,
-                "updated": 0,
-            }
-        am = row["approval_mode"] if "approval_mode" in row.keys() else "ask"
-        return {
-            "primary_host": row["primary_host"] or "",
-            "backup_host": row["backup_host"] or "",
-            "access_mode": row["access_mode"] if row["access_mode"] in ("off", "read", "approval", "act") else "act",
-            "approval_mode": am if am in ("ask", "auto_publish", "autonomous") else "ask",
-            "auto_approve_tasks": bool(row["auto_approve_tasks"]),
-            "upload_policy": row["upload_policy"] if row["upload_policy"] in ("off", "ask", "staging_auto") else "off",
-            "upload_max_mb": max(1, min(200, int(row["upload_max_mb"] or 25))),
-            "upload_folder": folder,
-            "updated": row["updated"] or 0,
-        }
-
-    def _owner_sock_call_sync(self, method, args):
-        import socket as _sock
-        owner_dir = self._meshchief_config_dir() / "owner-command"
-        sock_path = owner_dir / "owner.sock"
-        cap_path = owner_dir / "capability"
-        if not sock_path.exists() or not cap_path.is_file():
-            return None
-        cap = cap_path.read_text(encoding="utf-8").strip()
-        s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
-        s.settimeout(8.0)
-        try:
-            s.connect(str(sock_path))
-            s.sendall((json.dumps({"capability": cap, "method": method, "args": args}) + "\n").encode("utf-8"))
-            chunks = []
-            while True:
-                buf = s.recv(65536)
-                if not buf:
-                    break
-                chunks.append(buf)
-                if b"\n" in buf:
-                    break
-            raw = b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", "replace")
-            if not raw:
-                return None
-            res = json.loads(raw)
-            if isinstance(res, dict) and res.get("ok"):
-                return res.get("value")
-        finally:
-            s.close()
-        return None
-
-    async def _owner_call(self, method, args):
-        try:
-            return await asyncio.to_thread(self._owner_sock_call_sync, method, args)
-        except Exception:
-            return None
-
-    async def list_approvals(self):
-        res = await self._owner_call("approvals_list", {})
-        return res if isinstance(res, list) else []
-
-    async def decide_approval(self, approval_id, decision):
-        if decision not in ("once", "task", "deny", "allow", "always", "stop"):
-            raise BrowserError("Choose once, task, or deny.")
-        res = await self._owner_call("approval_decide", {"approvalId": str(approval_id), "decision": decision})
-        if res is None:
-            raise BrowserError("Could not reach local MeshChief owner approval bridge.")
-        return res
-
-    def bot_profile_info(self, bot):
-        row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
-        bot_name = (row["name"] if row else bot) or bot
-        pid = self._bot_profiles.get(bot) or ""
-        return {"id": pid, "name": bot_name, "active_tab": bool(self.row(bot))}
-
-    async def ensure_bot_profile(self, bot):
-        cached = self._bot_profiles.get(bot)
-        if cached:
-            return cached
-        try:
-            row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
-            bot_name = (row["name"] if row else bot) or bot
-            slug = self.bot_slug(bot)
-            profs, _ = await self.remote.tool("browser_profiles", {})
-            plist = profs if isinstance(profs, list) else (profs.get("profiles") or profs.get("result") if isinstance(profs, dict) else [])
-            if isinstance(plist, list):
-                for p in plist:
-                    if not isinstance(p, dict) or p.get("archived"):
-                        continue
-                    proj = str(p.get("project") or "").lower()
-                    pname = str(p.get("name") or "").lower()
-                    if proj in (bot.lower(), slug, f"bot-{slug}") or pname == bot_name.lower():
-                        pid = p.get("id")
-                        if isinstance(pid, str) and pid:
-                            self._bot_profiles[bot] = pid
-                            return pid
-            created, _ = await self.remote.tool(
-                "browser_profile_create",
-                {
-                    "name": bot_name[:60],
-                    "project": f"bot-{slug}"[:60],
-                    "agentsAllowed": True,
-                    "agentMode": "act",
-                    "note": f"Dedicated Hermes Mesh profile for {bot_name}",
-                },
-            )
-            pid = created.get("id") or (created.get("profile") or {}).get("id") if isinstance(created, dict) else None
-            if isinstance(pid, str) and pid:
-                self._bot_profiles[bot] = pid
-                return pid
-        except Exception:
-            pass
-        return None
-
-    async def save_settings(self, bot, data):
-        cur = self.get_settings(bot)
-        primary_host = str(data.get("primary_host", cur["primary_host"]) or "").strip()[:120]
-        backup_host = str(data.get("backup_host", cur["backup_host"]) or "").strip()[:120]
-        if backup_host == primary_host:
-            backup_host = ""
-        access_mode = str(data.get("access_mode", cur["access_mode"]) or "act").strip()
-        if access_mode not in ("off", "read", "approval", "act"):
-            access_mode = "act"
-        approval_mode = str(data.get("approval_mode", cur.get("approval_mode", "ask")) or "ask").strip()
-        if approval_mode not in ("ask", "auto_publish", "autonomous"):
-            approval_mode = "ask"
-        auto_approve_tasks = 1 if data.get("auto_approve_tasks", cur["auto_approve_tasks"]) else 0
-        upload_policy = str(data.get("upload_policy", cur["upload_policy"]) or "off").strip()
-        if upload_policy not in ("off", "ask", "staging_auto"):
-            upload_policy = "off"
-        try:
-            upload_max_mb = max(1, min(200, int(data.get("upload_max_mb", cur["upload_max_mb"]))))
-        except (TypeError, ValueError):
-            upload_max_mb = 25
-        folder = self.ensure_staging_folder(bot) if upload_policy != "off" else ""
-        now = time.time()
-        self.db.execute(
-            """INSERT OR REPLACE INTO bot_browser_settings
-               (bot,primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated)
-               VALUES(?,?,?,?,?,?,?,?,?,?)""",
-            (bot, primary_host, backup_host, access_mode, approval_mode, auto_approve_tasks, upload_policy, upload_max_mb, folder, now),
-        )
-        pid = await self.ensure_bot_profile(bot)
-        synced = False
-        if pid:
-            payload = {
-                "profileId": pid,
-                "agentsAllowed": access_mode != "off",
-                "agentMode": access_mode,
-                "approvalMode": approval_mode,
-                "agentUploadFolder": folder or None,
-                "uploadAutoApprove": upload_policy == "staging_auto",
-                "uploadMaxMb": upload_max_mb,
-            }
-            res = await self._owner_call("profile_policy", payload)
-            synced = res is not None
-            if not synced:
-                try:
-                    await self.remote.tool("browser_profile_update", payload)
-                    synced = True
-                except Exception:
-                    synced = False
-        return {**self.get_settings(bot), "synced": synced, "profileId": pid or ""}
-
-    async def live_hosts(self):
-        hosts = []
-        local_name = os.uname().nodename.split(".")[0]
-        local_online = False
-        try:
-            st, _ = await self.remote.tool("browser_status", {})
-            local_online = isinstance(st, dict) and (st.get("status") is not None or (st.get("ui") or {}).get("state") == "ok")
-        except Exception:
-            local_online = False
-        hosts.append({
-            "id": "",
-            "hostId": "local",
-            "name": local_name,
-            "isLocal": True,
-            "online": local_online,
-            "paired": True,
-            "status": "online" if local_online else "offline",
-        })
-        peers_path = self._meshchief_config_dir() / "mesh-peers.json"
-        try:
-            if peers_path.is_file():
-                pdata = json.loads(peers_path.read_text(encoding="utf-8"))
-                raw_peers = pdata.get("peers") or []
-                plist = list(raw_peers.values()) if isinstance(raw_peers, dict) else (raw_peers if isinstance(raw_peers, list) else [])
-                for p in plist:
-                    if not isinstance(p, dict):
-                        continue
-                    pid = str(p.get("id") or "").strip()
-                    pname = str(p.get("name") or pid).strip()
-                    if not pid or pname == local_name:
-                        continue
-                    status = str(p.get("status") or "offline").lower()
-                    hosts.append({
-                        "id": pid,
-                        "hostId": pid,
-                        "name": pname,
-                        "isLocal": False,
-                        "online": status == "online",
-                        "paired": True,
-                        "status": status,
-                    })
-        except Exception:
-            pass
-        return hosts
-
-    async def live_tabs(self, bot):
-        pid = await self.ensure_bot_profile(bot)
-        raw_tabs = []
-        try:
-            res, _ = await self.remote.tool("browser_tabs", {})
-            if isinstance(res, dict):
-                raw_tabs = res.get("tabs") or []
-            elif isinstance(res, list):
-                raw_tabs = res
-        except Exception:
-            return []
-        out = []
-        for t in raw_tabs:
-            if not isinstance(t, dict) or not t.get("id"):
-                continue
-            tpid = str(t.get("profileId") or "")
-            out.append({
-                "id": str(t["id"]),
-                "title": str(t.get("title") or t.get("url") or "Tab")[:120],
-                "url": str(t.get("url") or ""),
-                "profileId": tpid,
-                "profileName": str(t.get("profileName") or t.get("identity") or ""),
-                "profileColor": str(t.get("profileColor") or t.get("color") or ""),
-                "asleep": bool(t.get("asleep")),
-                "mine": bool(pid and tpid == pid),
-            })
-        row = self.row(bot)
-        live_ids = {t["id"] for t in out}
-        if (not row or row["tab"] not in live_ids) and out:
-            pick = next((t for t in out if t["mine"] and not t["asleep"]), None) or next((t for t in out if t["mine"]), None)
-            if pick:
-                self.db.execute(
-                    """INSERT OR REPLACE INTO research_tabs
-                       (bot,tab,turn,url,title,excerpt,changed,frame,revision,seen,note)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (bot, pick["id"], "", pick["url"], pick["title"], "", time.time(), None, "", time.time(), ""),
-                )
-        return out
-
-    def bot_prompt_context(self, bot):
+    def _target_host(self, bot):
+        """Return remote device name/id if this bot is pinned to a non-local MeshChief computer, else ''."""
+        if not bot:
+            return ""
         s = self.get_settings(bot)
-        info = self.bot_profile_info(bot)
-        pid = info.get("id") or ""
-        host_label = s["primary_host"] or os.uname().nodename.split(".")[0]
-        parts = [
-            f"[MeshChief Browser Settings for {info['name']}]",
-            f"Primary host: {host_label}.",
-            f"Profile: {info['name']}" + (f" (profileId={pid})" if pid else "") + f" · Access mode: {s['access_mode']} · Upload policy: {s['upload_policy']} (max {s['upload_max_mb']} MB).",
-        ]
-        if s["upload_policy"] != "off" and s.get("upload_folder"):
-            parts.append(f"Staging folder for uploads: {s['upload_folder']} (save files here before uploading).")
-        parts.append(
-            "Use desk_research for quick read-only browsing. For interactive browser actions (clicking, typing, uploading, posting), "
-            "use the paired MeshChief MCP tools targeting THIS bot's own profile on the primary host. "
-            "If a site requires login or a security page blocks control, stop and clearly ask the owner to sign in via MeshChief."
-        )
-        return " ".join(parts) + "\n\n"
+        ph = str(s.get("primary_host") or "").strip()
+        if not ph or ph.lower() in ("local", os.uname().nodename.split(".")[0].lower(), os.uname().nodename.lower()):
+            return ""
+        return ph
+
+    async def _host_tool(self, bot, name, args=None):
+        """Invoke a MeshChief MCP tool on the bot's primary_host (local or paired remote computer)."""
+        payload = dict(args or {})
+        host = self._target_host(bot)
+        if not host:
+            return await self.remote.tool(name, payload)
+        method_map = {
+            "browser_status": "status",
+            "browser_tabs": "tabs",
+            "browser_profiles": "profile_list",
+            "browser_profile_create": "profile_create",
+            "browser_profile_update": "profile_update",
+            "browser_new_tab": "new_tab",
+            "browser_switch_tab": "switch_tab",
+            "browser_close_tab": "close_tab",
+            "browser_navigate": "navigate",
+            "browser_observe": "observe",
+            "browser_screenshot": "screenshot",
+            "browser_claim": "claim",
+            "browser_release": "release",
+            "browser_act": "act",
+            "browser_mouse": "mouse",
+            "settings_set": "settings_set",
+            "settings_get": "settings_get",
+        }
+        method = method_map.get(name, name)
+        return await self.remote.tool("browser_device_call", {"device": host, "method": method, "args": payload})
 
     def summary(self, bot):
         row = self.db.execute(
@@ -788,8 +518,18 @@ class ResearchTabs:
         if tab:
             active = self.desk.active.get(bot) or {}
             tab["driver"] = "agent" if tab["turn"] and active.get("id")==tab["turn"] else "idle"
-        host = urlsplit(self.remote.url).hostname if self.remote.url else None
-        return {"configured": bool(self.remote.url), "host":host, "tab":tab}
+        s = self.get_settings(bot)
+        remote_host = self._target_host(bot)
+        host = remote_host or (urlsplit(self.remote.url).hostname if self.remote.url else None)
+        return {
+            "configured": bool(self.remote.url),
+            "host": host,
+            "hostLabel": remote_host or os.uname().nodename.split(".")[0],
+            "isRemoteHost": bool(remote_host),
+            "profileId": s.get("profile_id") or self._bot_profiles.get(bot) or "",
+            "profileName": s.get("profile_name") or "",
+            "tab": tab,
+        }
 
     def current_control(self, bot):
         control = self.controls.get(bot)
@@ -798,11 +538,11 @@ class ResearchTabs:
             return None
         return control
 
-    async def observe(self, tab, lease=None):
+    async def observe(self, tab, lease=None, bot=None):
         target = {"tabId": tab}
         if lease:
             target["leaseToken"] = lease
-        result, _ = await self.remote.tool("browser_observe", target)
+        result, _ = await (self._host_tool(bot, "browser_observe", target) if bot else self.remote.tool("browser_observe", target))
         if not isinstance(result, dict) or result.get("tabId") != tab:
             raise BrowserError("MeshChief could not verify this tab.")
         return result
@@ -814,7 +554,7 @@ class ResearchTabs:
         if control and control.tab == tab:
             target["leaseToken"] = control.lease
         try:
-            meta, blocks = await self.remote.tool("browser_screenshot", target)
+            meta, blocks = await self._host_tool(bot, "browser_screenshot", target)
             if not isinstance(meta, dict) or meta.get("tabId") != tab:
                 raise BrowserError("Frame identity was not confirmed.")
             raw = next(
@@ -825,6 +565,11 @@ class ResearchTabs:
                 ),
                 None,
             )
+            if not raw and isinstance(meta.get("image"), str):
+                img_str = meta["image"]
+                raw = img_str.split(",", 1)[1] if img_str.startswith("data:image/") and "," in img_str else img_str
+            if not raw and isinstance(meta.get("data"), str):
+                raw = meta["data"]
             if not raw:
                 raise BrowserError("No image returned for this tab.")
             image = base64.b64decode(raw, validate=True)
@@ -835,7 +580,7 @@ class ResearchTabs:
             if observed is None:
                 row = self.row(bot)
                 if not row or row["url"] != source:
-                    observed = await self.observe(tab, target.get("leaseToken"))
+                    observed = await self.observe(tab, target.get("leaseToken"), bot=bot)
             if observed and observed.get("url") == source:
                 self.db.execute(
                     "UPDATE research_tabs SET url=?,title=?,excerpt=? WHERE bot=? AND tab=?",
@@ -886,6 +631,470 @@ class ResearchTabs:
                 (str(exc)[:350], bot, tab),
             )
 
+    def bot_slug(self, bot):
+        return re.sub(r"[^a-z0-9-]+", "-", str(bot or "bot").lower()).strip("-") or "bot"
+
+    def _meshchief_config_dir(self):
+        env_dir = os.environ.get("MESHCHIEF_CONFIG_DIR", "").strip()
+        if env_dir:
+            return Path(env_dir)
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        candidates = [
+            Path("/home/orbit/.config-meshchief/orbit-agent-browser"),
+            *( [Path(xdg) / "orbit-agent-browser"] if xdg else [] ),
+            Path.home() / ".config" / "orbit-agent-browser",
+            Path.home() / ".config" / "MeshChief",
+        ]
+        for c in candidates:
+            if c.is_dir():
+                return c
+        return Path.home() / ".config" / "orbit-agent-browser"
+
+    def _uploads_root(self):
+        env_dir = os.environ.get("HERMES_UPLOADS_DIR", "").strip()
+        if env_dir:
+            return Path(env_dir)
+        if Path("/home/orbit").is_dir():
+            return Path("/home/orbit/hermes-uploads")
+        return Path.home() / "hermes-uploads"
+
+    def ensure_staging_folder(self, bot):
+        slug = self.bot_slug(bot)
+        root = self._uploads_root()
+        folder = root / slug
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)
+            if str(root).startswith("/home/orbit"):
+                import pwd
+                try:
+                    pw = pwd.getpwnam("orbit")
+                    os.chown(root, pw.pw_uid, pw.pw_gid)
+                    os.chown(folder, pw.pw_uid, pw.pw_gid)
+                except (KeyError, PermissionError, OSError):
+                    pass
+            os.chmod(root, 0o750)
+            os.chmod(folder, 0o750)
+        except OSError:
+            pass
+        return str(folder)
+
+    def get_settings(self, bot):
+        row = self.db.execute(
+            "SELECT primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name FROM bot_browser_settings WHERE bot=?",
+            (bot,),
+        ).fetchone()
+        folder = (row["upload_folder"] if row and row["upload_folder"] else self.ensure_staging_folder(bot))
+        if not row:
+            return {
+                "primary_host": "",
+                "backup_host": "",
+                "access_mode": "act",
+                "approval_mode": "ask",
+                "auto_approve_tasks": True,
+                "upload_policy": "ask",
+                "upload_max_mb": 25,
+                "upload_folder": folder,
+                "profile_id": "",
+                "profile_name": "",
+                "updated": 0,
+            }
+        am = row["approval_mode"] if "approval_mode" in row.keys() else "ask"
+        return {
+            "primary_host": row["primary_host"] or "",
+            "backup_host": row["backup_host"] or "",
+            "access_mode": row["access_mode"] if row["access_mode"] in ("off", "read", "approval", "act") else "act",
+            "approval_mode": am if am in ("ask", "auto_publish", "autonomous") else "ask",
+            "auto_approve_tasks": bool(row["auto_approve_tasks"]),
+            "upload_policy": row["upload_policy"] if row["upload_policy"] in ("off", "ask", "staging_auto") else "off",
+            "upload_max_mb": max(1, min(200, int(row["upload_max_mb"] or 25))),
+            "upload_folder": folder,
+            "profile_id": row["profile_id"] or "" if "profile_id" in row.keys() else "",
+            "profile_name": row["profile_name"] or "" if "profile_name" in row.keys() else "",
+            "updated": row["updated"] or 0,
+        }
+
+    def _owner_sock_call_sync(self, method, args):
+        import socket as _sock
+        owner_dir = self._meshchief_config_dir() / "owner-command"
+        sock_path = owner_dir / "owner.sock"
+        cap_path = owner_dir / "capability"
+        if not sock_path.exists() or not cap_path.is_file():
+            return None
+        cap = cap_path.read_text(encoding="utf-8").strip()
+        s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        s.settimeout(8.0)
+        try:
+            s.connect(str(sock_path))
+            s.sendall((json.dumps({"capability": cap, "method": method, "args": args}) + "\n").encode("utf-8"))
+            chunks = []
+            while True:
+                buf = s.recv(65536)
+                if not buf:
+                    break
+                chunks.append(buf)
+                if b"\n" in buf:
+                    break
+            raw = b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", "replace")
+            if not raw:
+                return None
+            res = json.loads(raw)
+            if isinstance(res, dict) and res.get("ok"):
+                return res.get("value")
+        finally:
+            s.close()
+        return None
+
+    async def _owner_call(self, method, args):
+        try:
+            res = await asyncio.to_thread(self._owner_sock_call_sync, method, args)
+            if res is not None:
+                return res
+        except Exception:
+            pass
+        return None
+
+    async def list_approvals(self):
+        res = await self._owner_call("approvals_list", {})
+        return res if isinstance(res, list) else []
+
+    async def decide_approval(self, approval_id, decision):
+        if decision not in ("once", "task", "deny", "allow", "always", "stop"):
+            raise BrowserError("Choose once, task, or deny.")
+        res = await self._owner_call("approval_decide", {"approvalId": str(approval_id), "decision": decision})
+        if res is None:
+            raise BrowserError("Could not reach MeshChief owner approval bridge on this host.")
+        return res
+
+    async def save_settings(self, bot, data):
+        cur = self.get_settings(bot)
+        primary_host = str(data.get("primary_host", cur["primary_host"]) or "").strip()[:120]
+        backup_host = str(data.get("backup_host", cur["backup_host"]) or "").strip()[:120]
+        if backup_host == primary_host:
+            backup_host = ""
+        access_mode = str(data.get("access_mode", cur["access_mode"]) or "act").strip()
+        if access_mode not in ("off", "read", "approval", "act"):
+            access_mode = "act"
+        approval_mode = str(data.get("approval_mode", cur.get("approval_mode", "ask")) or "ask").strip()
+        if approval_mode not in ("ask", "auto_publish", "autonomous"):
+            approval_mode = "ask"
+        auto_approve_tasks = 1 if data.get("auto_approve_tasks", cur["auto_approve_tasks"]) else 0
+        upload_policy = str(data.get("upload_policy", cur["upload_policy"]) or "off").strip()
+        if upload_policy not in ("off", "ask", "staging_auto"):
+            upload_policy = "off"
+        try:
+            upload_max_mb = max(1, min(200, int(data.get("upload_max_mb", cur["upload_max_mb"]))))
+        except (TypeError, ValueError):
+            upload_max_mb = 25
+        folder = self.ensure_staging_folder(bot) if upload_policy != "off" else ""
+        host_changed = primary_host != cur["primary_host"]
+        profile_id = str(data.get("profile_id", "" if host_changed else cur.get("profile_id", "")) or "").strip()[:120]
+        profile_name = str(data.get("profile_name", "" if host_changed else cur.get("profile_name", "")) or "").strip()[:120]
+        now = time.time()
+        self.db.execute(
+            """INSERT OR REPLACE INTO bot_browser_settings
+               (bot,primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (bot, primary_host, backup_host, access_mode, approval_mode, auto_approve_tasks, upload_policy, upload_max_mb, folder, now, profile_id, profile_name),
+        )
+        if host_changed:
+            self._bot_profiles.pop(bot, None)
+            self.controls.pop(bot, None)
+            self.db.execute("DELETE FROM research_tabs WHERE bot=?", (bot,))
+        # Sync settings live to MeshChief (local owner socket on local host, or browser_device_call profile_update on remote Pro host).
+        pid = await self.ensure_bot_profile(bot)
+        synced = False
+        if pid:
+            payload = {
+                "profileId": pid,
+                "agentsAllowed": access_mode != "off",
+                "agentMode": access_mode,
+                "approvalMode": approval_mode,
+                "agentUploadFolder": folder or None,
+                "uploadAutoApprove": upload_policy == "staging_auto",
+                "uploadMaxMb": upload_max_mb,
+            }
+            if self._target_host(bot):
+                try:
+                    await self._host_tool(bot, "browser_profile_update", payload)
+                    synced = True
+                except Exception:
+                    synced = False
+            else:
+                res = await self._owner_call("profile_policy", payload)
+                synced = res is not None
+                if not synced:
+                    try:
+                        await self.remote.tool("browser_profile_update", payload)
+                        synced = True
+                    except Exception:
+                        synced = False
+            if not synced:
+                try:
+                    pfile = self._meshchief_config_dir() / "profiles.json"
+                    if pfile.is_file():
+                        plist = json.loads(pfile.read_text(encoding="utf-8"))
+                        changed = False
+                        for p in (plist if isinstance(plist, list) else []):
+                            if isinstance(p, dict) and p.get("id") == pid:
+                                p["agentsAllowed"] = access_mode != "off"
+                                p["agentMode"] = access_mode
+                                p["approvalMode"] = approval_mode
+                                p["agentUploadFolder"] = folder or None
+                                p["uploadAutoApprove"] = upload_policy == "staging_auto"
+                                p["uploadMaxMb"] = upload_max_mb
+                                changed = True
+                        if changed:
+                            tmp = pfile.with_suffix(".json.tmp")
+                            tmp.write_text(json.dumps(plist, indent=2), encoding="utf-8")
+                            if str(pfile).startswith("/home/orbit"):
+                                import pwd
+                                try:
+                                    pw = pwd.getpwnam("orbit")
+                                    os.chown(tmp, pw.pw_uid, pw.pw_gid)
+                                except (KeyError, PermissionError, OSError):
+                                    pass
+                            os.chmod(tmp, 0o600)
+                            os.replace(tmp, pfile)
+                            synced = True
+                except Exception:
+                    pass
+        return {**self.get_settings(bot), "synced": synced, "profileId": pid or ""}
+
+    async def live_hosts(self):
+        hosts = []
+        local_name = os.uname().nodename.split(".")[0]
+        local_online = False
+        try:
+            st, _ = await self.remote.tool("browser_status", {})
+            local_online = isinstance(st, dict) and (st.get("status") is not None or (st.get("ui") or {}).get("state") == "ok")
+        except Exception:
+            local_online = False
+        hosts.append({
+            "id": "",
+            "hostId": "local",
+            "name": local_name,
+            "isLocal": True,
+            "online": local_online,
+            "paired": True,
+            "status": "online" if local_online else "offline",
+        })
+        seen_names = {local_name.lower()}
+        # 1. Include MeshChief Account signed-in computers (e.g. omarchy, laptops) via browser_devices
+        try:
+            devs, _ = await self.remote.tool("browser_devices", {})
+            if isinstance(devs, dict):
+                for d in (devs.get("devices") or []):
+                    if not isinstance(d, dict) or d.get("platform") == "android":
+                        continue
+                    dname = str(d.get("name") or d.get("device") or "").strip()
+                    if not dname or dname.lower() in seen_names:
+                        continue
+                    seen_names.add(dname.lower())
+                    online = bool(d.get("online"))
+                    hosts.append({
+                        "id": dname,
+                        "hostId": str(d.get("device") or dname),
+                        "name": dname,
+                        "isLocal": False,
+                        "online": online,
+                        "paired": True,
+                        "accountDevice": True,
+                        "status": "online" if online else "offline",
+                    })
+        except Exception:
+            pass
+        # 2. Also include any local mesh-peers.json peers not already listed
+        peers_path = self._meshchief_config_dir() / "mesh-peers.json"
+        try:
+            if peers_path.is_file():
+                pdata = json.loads(peers_path.read_text(encoding="utf-8"))
+                raw_peers = pdata.get("peers") or []
+                plist = list(raw_peers.values()) if isinstance(raw_peers, dict) else (raw_peers if isinstance(raw_peers, list) else [])
+                for p in plist:
+                    if not isinstance(p, dict):
+                        continue
+                    pid = str(p.get("id") or "").strip()
+                    pname = str(p.get("name") or pid).strip()
+                    if not pid or pname.lower() in seen_names:
+                        continue
+                    seen_names.add(pname.lower())
+                    status = str(p.get("status") or "offline").lower()
+                    hosts.append({
+                        "id": pname,
+                        "hostId": pid,
+                        "name": pname,
+                        "isLocal": False,
+                        "online": status == "online",
+                        "paired": True,
+                        "status": status,
+                        "origin": str(p.get("origin") or ""),
+                    })
+        except Exception:
+            pass
+        return hosts
+
+    async def live_tabs(self, bot):
+        pid = await self.ensure_bot_profile(bot)
+        host_label = self._target_host(bot) or os.uname().nodename.split(".")[0]
+        raw_tabs = []
+        try:
+            res, _ = await self._host_tool(bot, "browser_tabs", {})
+            if isinstance(res, dict):
+                raw_tabs = res.get("tabs") or []
+            elif isinstance(res, list):
+                raw_tabs = res
+        except Exception:
+            return []
+        out = []
+        for t in raw_tabs:
+            if not isinstance(t, dict) or not t.get("id"):
+                continue
+            tpid = str(t.get("profileId") or "")
+            out.append({
+                "id": str(t["id"]),
+                "title": str(t.get("title") or t.get("url") or "Tab")[:120],
+                "url": str(t.get("url") or ""),
+                "profileId": tpid,
+                "profileName": str(t.get("profileName") or t.get("identity") or ""),
+                "profileColor": str(t.get("profileColor") or t.get("color") or ""),
+                "host": host_label,
+                "asleep": bool(t.get("asleep")),
+                "mine": bool(pid and tpid == pid),
+            })
+        # Auto-adopt a live tab for this bot if research_tabs is empty or points to a closed tab.
+        row = self.row(bot)
+        live_ids = {t["id"] for t in out}
+        if (not row or row["tab"] not in live_ids) and out:
+            pick = next((t for t in out if t["mine"] and not t["asleep"]), None) or next((t for t in out if t["mine"]), None)
+            if pick:
+                self.db.execute(
+                    """INSERT OR REPLACE INTO research_tabs
+                       (bot,tab,turn,url,title,excerpt,changed,frame,revision,seen,note)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (bot, pick["id"], "", pick["url"], pick["title"], "", time.time(), None, "", time.time(), ""),
+                )
+        return out
+
+    def bot_prompt_context(self, bot):
+        """Compact Browser Home & 1-Tab instructions injected into every bot turn."""
+        s = self.get_settings(bot)
+        info = self.bot_profile_info(bot)
+        pid = s.get("profile_id") or info.get("id") or ""
+        pname = s.get("profile_name") or info["name"]
+        remote_host = self._target_host(bot)
+        local_name = os.uname().nodename.split(".")[0]
+        row = self.row(bot)
+        pinned_tab = row["tab"] if row and row["tab"] else ""
+        pinned_url = (row["url"] or "")[:160] if row else ""
+        parts = [f"[Browser Home for {info['name']}]"]
+        if remote_host:
+            parts.append(
+                f"Host: {remote_host} (paired remote computer — call browser_device_call with device=\"{remote_host}\" for tabs, navigate, observe, act, screenshot, profile_list, profile_create, profile_update)."
+            )
+        else:
+            parts.append(f"Host: {local_name} (local MeshChief MCP — call browser_* tools directly).")
+        parts.append(
+            f"Profile: {pname}" + (f" (profileId={pid})" if pid else "")
+            + f" · Access: {s['access_mode']} · Approvals: {s.get('approval_mode','ask')} · Uploads: {s['upload_policy']} (max {s['upload_max_mb']} MB)."
+        )
+        if pinned_tab:
+            parts.append(
+                f"Assigned tab: {pinned_tab}" + (f" ({pinned_url})" if pinned_url else "")
+                + " — REUSE this 1 tab with navigate instead of opening duplicate tabs."
+            )
+        else:
+            parts.append("Assigned tab: none yet — open 1 tab in your assigned profile (with activate=true) and reuse it across turns.")
+        if s["upload_policy"] != "off" and s.get("upload_folder"):
+            parts.append(f"Upload staging folder: {s['upload_folder']}.")
+        parts.append(
+            "Before asking the owner to sign in, switch focus to your profile/tab (switch_tab) and release any tab lease so the owner lands directly on the right tab."
+        )
+        return " ".join(parts) + "\n\n"
+
+    def bot_profile_info(self, bot):
+        """Return lightweight cached profile metadata for the chat header pill."""
+        row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
+        bot_name = (row["name"] if row else bot) or bot
+        s = self.get_settings(bot)
+        pid = s.get("profile_id") or self._bot_profiles.get(bot) or ""
+        return {"id": pid, "name": s.get("profile_name") or bot_name, "active_tab": bool(self.row(bot))}
+
+    async def ensure_bot_profile(self, bot):
+        """Return a dedicated MeshChief profileId for this bot on its primary_host (auto-creating if supported)."""
+        s = self.get_settings(bot)
+        saved_pid = s.get("profile_id") or ""
+        cached = saved_pid or self._bot_profiles.get(bot)
+        if cached:
+            self._bot_profiles[bot] = cached
+            return cached
+        try:
+            row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
+            bot_name = (row["name"] if row else bot) or bot
+            slug = re.sub(r"[^a-z0-9-]+", "-", bot.lower()).strip("-") or "bot"
+            profs, _ = await self._host_tool(bot, "browser_profiles", {})
+            plist = profs if isinstance(profs, list) else (profs.get("profiles") if isinstance(profs, dict) else [])
+            if isinstance(plist, list):
+                # 1. Exact project/slug/name match
+                for p in plist:
+                    if not isinstance(p, dict) or p.get("archived"):
+                        continue
+                    proj = str(p.get("project") or "").lower()
+                    pname = str(p.get("name") or "").lower()
+                    if proj in (bot.lower(), slug, f"bot-{slug}", f"hermes-{slug}") or pname == bot_name.lower():
+                        pid = p.get("id")
+                        if isinstance(pid, str) and pid:
+                            self._bot_profiles[bot] = pid
+                            self._save_profile_pin(bot, pid, str(p.get("name") or bot_name))
+                            return pid
+            # 2. Create dedicated profile for this bot via profile_create (local or remote Pro host)
+            created, _ = await self._host_tool(
+                bot,
+                "browser_profile_create",
+                {
+                    "name": bot_name[:60],
+                    "project": f"bot-{slug}"[:60],
+                    "agentsAllowed": True,
+                    "agentMode": "act",
+                    "note": f"Dedicated Hermes Mesh profile for {bot_name}",
+                },
+            )
+            pid = None
+            if isinstance(created, dict):
+                pid = created.get("id") or (created.get("profile") or {}).get("id")
+            if isinstance(pid, str) and pid:
+                self._bot_profiles[bot] = pid
+                self._save_profile_pin(bot, pid, bot_name[:60])
+                return pid
+        except Exception:
+            pass
+        return None
+
+    def _save_profile_pin(self, bot, profile_id, profile_name):
+        try:
+            cur = self.get_settings(bot)
+            self.db.execute(
+                """INSERT OR REPLACE INTO bot_browser_settings
+                   (bot,primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    bot,
+                    cur["primary_host"],
+                    cur["backup_host"],
+                    cur["access_mode"],
+                    cur.get("approval_mode", "ask"),
+                    1 if cur["auto_approve_tasks"] else 0,
+                    cur["upload_policy"],
+                    cur["upload_max_mb"],
+                    cur["upload_folder"],
+                    time.time(),
+                    str(profile_id)[:120],
+                    str(profile_name)[:120],
+                ),
+            )
+        except Exception:
+            pass
+
     async def operate(self, bot, turn, action, args, grant=None):
         async with self.locks[bot]:
             if self.current_control(bot):
@@ -912,7 +1121,8 @@ class ResearchTabs:
                 request = uuid.uuid4().hex
                 if row:
                     try:
-                        receipt, _ = await self.remote.tool(
+                        receipt, _ = await self._host_tool(
+                            bot,
                             "browser_navigate",
                             {
                                 "tabId": row["tab"],
@@ -931,15 +1141,16 @@ class ResearchTabs:
                     except MissingTab:
                         row = None
                 if not row:
-                    result, _ = await self.remote.tool(
-                        "browser_new_tab",
-                        {
-                            "url": url,
-                            "reuse": False,
-                            "activate": True,
-                            "requestId": request,
-                        },
-                    )
+                    new_tab_args = {
+                        "url": url,
+                        "reuse": False,
+                        "activate": True,
+                        "requestId": request,
+                    }
+                    bot_profile_id = await self.ensure_bot_profile(bot)
+                    if bot_profile_id:
+                        new_tab_args["profileId"] = bot_profile_id
+                    result, _ = await self._host_tool(bot, "browser_new_tab", new_tab_args)
                     tab = result.get("tabId") if isinstance(result, dict) else None
                     if not isinstance(tab, str) or not re.fullmatch(
                         r"[a-zA-Z0-9_-]{1,128}", tab
@@ -961,22 +1172,22 @@ class ResearchTabs:
                         "UPDATE research_tabs SET turn=?,changed=?,frame=NULL,revision='',url='',title='',excerpt='',note='Loading page…' WHERE bot=?",
                         (turn, time.time(), bot),
                     )
-                    await self.remote.tool("browser_switch_tab", {"tabId": tab})
+                    await self._host_tool(bot, "browser_switch_tab", {"tabId": tab})
             elif action in ("focus", "read"):
                 if not row:
                     raise BrowserError("Open a page in this conversation first.")
                 tab = row["tab"]
                 if action == "focus":
-                    await self.remote.tool("browser_switch_tab", {"tabId": tab})
+                    await self._host_tool(bot, "browser_switch_tab", {"tabId": tab})
             else:
                 raise BrowserError("Unknown browser action.")
-            observed = await self.observe(tab)
+            observed = await self.observe(tab, bot=bot)
             if action == "open":
                 for delay in (0.2, 0.5, 1, 2):
                     if observed.get("url") and observed["url"] != "about:blank":
                         break
                     await asyncio.sleep(delay)
-                    observed = await self.observe(tab)
+                    observed = await self.observe(tab, bot=bot)
                 if not observed.get("url") or observed["url"] == "about:blank":
                     raise BrowserError(
                         "MeshChief opened the tab and is still loading the page."
@@ -1055,7 +1266,8 @@ class ResearchTabs:
                 if not control:
                     task = uuid.uuid4().hex
                     started = time.monotonic()
-                    claim, _ = await self.remote.tool(
+                    claim, _ = await self._host_tool(
+                        bot,
                         "browser_claim",
                         {
                             "tabId": tab,
@@ -1076,8 +1288,8 @@ class ResearchTabs:
                         tab, device, claim["leaseToken"], task, started + 300
                     )
                     self.controls[bot] = control
-                await self.remote.tool(
-                    "browser_switch_tab", {"tabId": tab, "leaseToken": control.lease}
+                await self._host_tool(
+                    bot, "browser_switch_tab", {"tabId": tab, "leaseToken": control.lease}
                 )
                 await self.capture(bot, tab)
                 return {}
@@ -1090,7 +1302,7 @@ class ResearchTabs:
             target = {"tabId": tab, "leaseToken": control.lease}
             if action == "release":
                 try:
-                    await self.remote.tool("browser_release", target)
+                    await self._host_tool(bot, "browser_release", target)
                 except (LeaseEnded, MissingTab):
                     pass
                 self.controls.pop(bot, None)
@@ -1100,7 +1312,7 @@ class ResearchTabs:
                     "The page changed. Check the refreshed view and try again."
                 )
             if action in ("fields", "type"):
-                observed = await self.observe(tab, control.lease)
+                observed = await self.observe(tab, control.lease, bot=bot)
                 if observed.get("url") != row["url"]:
                     raise BrowserError("The page changed. Check the current tab.")
                 fields = self.editable_fields(observed)
@@ -1154,7 +1366,7 @@ class ResearchTabs:
                 tool = "browser_mouse"
             control.ticket = ""
             try:
-                receipt, _ = await self.remote.tool(tool, params)
+                receipt, _ = await self._host_tool(bot, tool, params)
                 if (
                     not isinstance(receipt, dict)
                     or receipt.get("ok") is not True
@@ -1222,7 +1434,7 @@ class ResearchTabs:
                         raise BrowserError("Choose a tab to close.")
                     async with self.locks[bot]:
                         try:
-                            await self.remote.tool("browser_close_tab", {"tabId": tid, "requestId": uuid.uuid4().hex})
+                            await self._host_tool(bot, "browser_close_tab", {"tabId": tid, "requestId": uuid.uuid4().hex})
                         except MissingTab:
                             pass
                         row = self.row(bot)
@@ -1238,9 +1450,9 @@ class ResearchTabs:
                     if not target_host or (match and match.get("isLocal")):
                         extra["pair_result"] = {"status": "paired", "message": f"{match['name'] if match else 'This server'} is paired locally and online with full access."}
                     elif match and match.get("online"):
-                        extra["pair_result"] = {"status": "paired", "message": f"{match['name']} is paired and online in MeshChief. Open MeshChief → Agents & MCP on {match['name']} and click Allow once for {mode} access."}
+                        extra["pair_result"] = {"status": "paired", "message": f"{match['name']} is paired and online in MeshChief. To grant Hermes {mode} access on {match['name']}, open MeshChief → Agents & MCP on {match['name']} and click Allow once."}
                     elif match:
-                        extra["pair_result"] = {"status": "offline", "message": f"{match['name']} is paired but currently offline. Open MeshChief on {match['name']} to reconnect."}
+                        extra["pair_result"] = {"status": "offline", "message": f"{match['name']} is paired but currently offline. Open MeshChief on {match['name']} to reconnect (your backup computer will be used automatically)."}
                     else:
                         extra["pair_result"] = {"status": "unpaired", "message": "Open MeshChief → Devices on both computers and accept the pairing request once to enable access."}
                 elif data.get("action") == "close":
@@ -1252,7 +1464,8 @@ class ResearchTabs:
                         row = self.row(bot)
                         if row:
                             try:
-                                await self.remote.tool(
+                                await self._host_tool(
+                                    bot,
                                     "browser_close_tab",
                                     {
                                         "tabId": row["tab"],
@@ -1270,7 +1483,8 @@ class ResearchTabs:
                 raise web.HTTPConflict(text=str(exc)) from exc
         elif req.query.get("refresh") == "1":
             async with self.locks[bot]:
-                extra["tabs"] = await self.live_tabs(bot)
+                tabs = await self.live_tabs(bot)
+                extra["tabs"] = tabs
                 row = self.row(bot)
                 if row and time.monotonic() - self.checked.get(bot, 0) > 1.5:
                     await self.capture(bot, row["tab"])
