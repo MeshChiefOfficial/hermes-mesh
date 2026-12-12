@@ -172,7 +172,7 @@ const agentTab = (() => {
     const stamp = src ? new Date(tab.seen * 1000).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"}) : "";
     const note = cleanNote(tab?.note);
     const status = message || note || (stamp ? "Captured " + stamp : "Tab is open — waiting for a live frame…");
-    stale = !lastContact || Date.now()-lastContact>12000 || !navigator.onLine || Boolean(note);
+    stale = !lastContact || Date.now()-lastContact>35000 || !navigator.onLine || Boolean(note);
     const ownerLabel = !tab ? "No active tab"
       : !src ? "Tab open · Tap to view"
       : stale ? (stamp ? "Last seen " + stamp : "Live frame paused")
@@ -191,7 +191,7 @@ const agentTab = (() => {
     if (handoff) {
       handoff.hidden = !src || (control && !control.mine);
       handoff.textContent = control?.mine ? "Give back" : "Take control";
-      handoff.disabled = !!pending?.write || (stale && !control?.mine);
+      handoff.disabled = !!pending?.write || !navigator.onLine;
     }
     $("#agent-page-title").textContent = tab ? title : "";
     $("#agent-page-url").textContent = tab?.url || "";
@@ -199,7 +199,7 @@ const agentTab = (() => {
     const mine = !!control?.mine;
     const href = publicPage(tab?.url);
     const isAndroid = /Android/i.test(navigator.userAgent);
-    const deskHost = (location.hostname || host || "").split(".")[0];
+    const deskHost = (hostLabel || host || location.hostname || "").split(".")[0];
     phoneLink.hidden = !href;
     if (href) {
       const qp = new URLSearchParams();
@@ -209,7 +209,7 @@ const agentTab = (() => {
       qp.set("takeover", "1");
       phoneLink.href = "meshchief://open?" + qp.toString();
       phoneLink.removeAttribute("target");
-      phoneLink.textContent = "Take Over in MeshChief";
+      phoneLink.textContent = deskHost ? ("Take Over on " + deskHost) : "Take Over in MeshChief";
     } else {
       phoneLink.removeAttribute("href");
     }
@@ -223,7 +223,7 @@ const agentTab = (() => {
       });
     }
     $("#agent-take").hidden = !tab || !!control;
-    $("#agent-take").disabled = stale && !!src;
+    $("#agent-take").disabled = !!pending?.write || !navigator.onLine;
     $("#focus-agent-tab").hidden = !tab || (!!control && (!mine || !!src));
     $("#agent-open-form").hidden = !!control;
     $("#agent-owner-tools").hidden = !mine;
