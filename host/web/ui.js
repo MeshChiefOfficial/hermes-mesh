@@ -613,7 +613,10 @@ function modelParts(name){
 function syncModelButton(){
   const picker=$("#model"), label=$("#model-name");if(!picker||!label)return;
   const m=(state.models||[]).find(x=>x.modelId===picker.value);
-  label.textContent=m?modelParts(m.name).short:"Hermes default";
+  if(m){label.textContent=modelParts(m.name).short;return;}
+  const dmId=state.app_settings?.default_model||"";
+  const dm=dmId?(state.models||[]).find(x=>x.modelId===dmId):null;
+  label.textContent=dm?("Default · "+modelParts(dm.name).short):"Hermes default";
 }
 function renderModelList(){
   const box=$("#model-list");if(!box)return;
@@ -948,6 +951,86 @@ function renderDigest(){
       sinceList.append(row);
     }
   }
+}
+let homeModelsLoadedAt=0;
+function fillModelSelect(sel,models,defaultLabel,selected){
+  if(!sel)return;
+  sel.replaceChildren();
+  sel.append(new Option(defaultLabel,""));
+  for(const m of (models||[])){
+    const p=modelParts(m.name||m.modelId);
+    sel.append(new Option(p.short+(p.provider&&p.provider!=="Other"?` (${p.provider})`:""),m.modelId));
+  }
+  if(selected&&![...sel.options].some(o=>o.value===selected))sel.append(new Option(selected,selected));
+  sel.value=selected||"";
+}
+function renderHomeModels(data){
+  const card=$("#home-models-card");if(!card||!data)return;
+  const models=data.models||state.models||[];
+  if(!models.length&&!(data.bots||[]).length){card.hidden=true;return;}
+  card.hidden=false;
+  const defs=data.defaults||{bot:"",cron:"",heal:""};
+  const bSel=$("#hm-def-bot"),cSel=$("#hm-def-cron"),hSel=$("#hm-def-heal");
+  fillModelSelect(bSel,models,"Hermes CLI default",defs.bot);
+  fillModelSelect(cSel,models,"Hermes CLI default",defs.cron);
+  fillModelSelect(hSel,models,"Same as Bots default",defs.heal);
+  const saveDefs=()=>action(async()=>{
+    const next=await api("/api/mesh18/models",{action:"set_defaults",bot:bSel.value,cron:cSel.value,heal:hSel.value});
+    if(state.app_settings){
+      state.app_settings.default_model=next.defaults?.bot||"";
+      state.app_settings.default_cron_model=next.defaults?.cron||"";
+      state.app_settings.default_heal_model=next.defaults?.heal||"";
+    }
+    renderHomeModels(next);syncModelButton();
+    notice("Saved model defaults.");
+  });
+  if(bSel)bSel.onchange=saveDefs;
+  if(cSel)cSel.onchange=saveDefs;
+  if(hSel)hSel.onchange=saveDefs;
+  const bots=data.bots||[], crons=data.crons||[];
+  const bOv=bots.filter(b=>b.overridden).length, cOv=crons.filter(c=>c.overridden).length;
+  const totalOv=bOv+cOv;
+  if($("#home-models-badge"))$("#home-models-badge").textContent=totalOv?(totalOv+" override"+(totalOv===1?"":"s")):"All default";
+  if($("#hm-overrides-summary"))$("#hm-overrides-summary").textContent=`${bots.length} bots · ${crons.length} AI crons`;
+  const list=$("#hm-overrides-list");if(!list)return;
+  list.replaceChildren();
+  const addGroup=(title,items,defLbl,onSave)=>{
+    if(!items.length)return;
+    list.append(el("div","hm-ov-group-title",title));
+    for(const item of items){
+      const row=el("div","hm-ov-row"+(item.overridden?" is-overridden":""));
+      const lbl=el("div","hm-ov-name");
+      lbl.append(el("strong","",item.name));
+      if(item.overridden)lbl.append(el("span","hm-ov-pill","Override"));
+      const s=el("select","hm-ov-select");
+      fillModelSelect(s,models,defLbl,item.model||"");
+      s.onchange=()=>onSave(item,s.value);
+      row.append(lbl,s);
+      list.append(row);
+    }
+  };
+  addGroup("Bots",bots,"Use Bots default",(item,val)=>action(async()=>{
+    const next=await api("/api/mesh18/models",{action:"set_bot_model",bot_id:item.id,model:val});
+    renderHomeModels(next);
+    notice(val?`Set ${item.name} override.`:`Reset ${item.name} to Bots default.`);
+  }));
+  addGroup("AI Crons",crons,"Use Crons default",(item,val)=>action(async()=>{
+    const next=await api("/api/mesh18/models",{action:"set_cron_model",job_id:item.id,model:val});
+    renderHomeModels(next);
+    notice(val?`Set ${item.name} override.`:`Reset ${item.name} to Crons default.`);
+  }));
+  if(data.script_crons){
+    list.append(el("small","note",`${data.script_crons} script-only crons run locally without an LLM.`));
+  }
+}
+async function loadHomeModels(force=false){
+  if(!state.authenticated)return;
+  if(!force&&Date.now()-homeModelsLoadedAt<15000)return;
+  homeModelsLoadedAt=Date.now();
+  try{
+    const data=await api("/api/mesh18/models");
+    renderHomeModels(data);
+  }catch{}
 }
 async function loadDigest(){
   if(!state.authenticated)return;
@@ -2046,6 +2129,7 @@ async function refresh(){
   updatePwaStrip();
   loadDecisions();
   loadDigest();
+  loadHomeModels();
   if(device!==d.device){
     if(localStorage.getItem("hermes-mesh.device")!==d.device)forgetDevice();
     device=d.device;localStorage.setItem("hermes-mesh.device",device);

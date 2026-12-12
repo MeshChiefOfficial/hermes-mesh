@@ -1125,6 +1125,130 @@ class Desk:
             raise web.HTTPNotFound()
         return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
 
+    async def mesh18_models(self, req):
+        jobs_file = Path(self.home) / "cron" / "jobs.json"
+        def _load_jobs():
+            if not jobs_file.is_file():
+                return {"jobs": []}, True
+            try:
+                raw = json.loads(jobs_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw, True
+                if isinstance(raw, list):
+                    return {"jobs": raw}, False
+            except (OSError, ValueError):
+                pass
+            return {"jobs": []}, True
+
+        def _save_jobs(doc, wrapped):
+            tmp = jobs_file.with_suffix(".json.tmp")
+            payload = doc if wrapped else doc.get("jobs", [])
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp, jobs_file)
+
+        if req.method == "POST":
+            body = await request_data(req)
+            act = str(body.get("action") or "").strip()
+            allowed = {m["modelId"] for m in self.models} if self.models else None
+            if act == "set_defaults":
+                updates = {}
+                for api_k, cfg_k in (("bot", "default_model"), ("cron", "default_cron_model"), ("heal", "default_heal_model")):
+                    if api_k in body:
+                        updates[cfg_k] = str(body.get(api_k) or "")[:240]
+                try:
+                    saved = studio.save_app_settings(self.state, updates, allowed_models=allowed)
+                except ValueError as exc:
+                    raise web.HTTPBadRequest(text=str(exc))
+                # Sync non-overridden agent crons in jobs.json to the new default_cron_model
+                if "default_cron_model" in updates and jobs_file.is_file():
+                    doc, wrapped = _load_jobs()
+                    new_cm = saved["default_cron_model"] or None
+                    changed_jobs = False
+                    for j in doc.get("jobs", []):
+                        if isinstance(j, dict) and not j.get("no_agent") and not j.get("model_override"):
+                            if j.get("model") != new_cm:
+                                j["model"] = new_cm
+                                changed_jobs = True
+                    if changed_jobs:
+                        _save_jobs(doc, wrapped)
+                self.live.notify()
+            elif act == "set_bot_model":
+                bid = field(body, "bot_id", 80)
+                choice = str(body.get("model") or "")[:240]
+                if choice and allowed is not None and choice not in allowed:
+                    raise web.HTTPBadRequest(text="Select a model advertised by Hermes.")
+                self.db.execute("UPDATE bots SET model=? WHERE id=?", (choice, bid))
+                self.live.notify()
+            elif act == "set_cron_model":
+                jid = field(body, "job_id", 120)
+                choice = str(body.get("model") or "")[:240]
+                if choice and allowed is not None and choice not in allowed:
+                    raise web.HTTPBadRequest(text="Select a model advertised by Hermes.")
+                doc, wrapped = _load_jobs()
+                cfg = studio.load_app_settings(self.state)
+                found = False
+                for j in doc.get("jobs", []):
+                    if isinstance(j, dict) and str(j.get("id") or "") == jid:
+                        if choice:
+                            j["model"] = choice
+                            j["model_override"] = True
+                        else:
+                            j["model"] = cfg.get("default_cron_model") or None
+                            j.pop("model_override", None)
+                        found = True
+                        break
+                if not found:
+                    raise web.HTTPNotFound(text="Cron job not found.")
+                _save_jobs(doc, wrapped)
+                self.live.notify()
+            else:
+                raise web.HTTPBadRequest(text="Unknown models action.")
+
+        cfg = studio.load_app_settings(self.state)
+        def_bot = cfg.get("default_model") or ""
+        def_cron = cfg.get("default_cron_model") or ""
+        def_heal = cfg.get("default_heal_model") or ""
+        bot_rows = self.db.execute(
+            "SELECT id, name, model, starred FROM bots WHERE COALESCE(kind,'project')='project' ORDER BY COALESCE(starred,0) DESC, name"
+        ).fetchall()
+        bots_out = [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "model": r["model"] or "",
+                "effective": (r["model"] or def_bot or ""),
+                "overridden": bool(r["model"]),
+            }
+            for r in bot_rows
+        ]
+        doc, _ = _load_jobs()
+        crons_out = []
+        script_count = 0
+        for j in doc.get("jobs", []):
+            if not isinstance(j, dict) or not j.get("id"):
+                continue
+            if j.get("no_agent"):
+                script_count += 1
+                continue
+            m = str(j.get("model") or "")
+            ov = bool(j.get("model_override")) or (bool(m) and m != def_cron)
+            crons_out.append({
+                "id": str(j["id"]),
+                "name": str(j.get("name") or j["id"])[:120],
+                "enabled": bool(j.get("enabled", True)),
+                "model": m if ov else "",
+                "effective": m or def_cron or "",
+                "overridden": ov,
+            })
+        crons_out.sort(key=lambda c: (0 if c["enabled"] else 1, 0 if c["overridden"] else 1, c["name"].casefold()))
+        return web.json_response({
+            "models": self.models,
+            "defaults": {"bot": def_bot, "cron": def_cron, "heal": def_heal},
+            "bots": bots_out,
+            "crons": crons_out,
+            "script_crons": script_count,
+        })
+
     async def mesh18_doctor(self, req):
         import shutil as _sh
         checks = []
@@ -2365,8 +2489,13 @@ class Desk:
                 run["connected"] = True
                 phase("Running on Hermes")
             worker.on_ready = connected
-            if bot["model"]:
-                worker.route = {"requested": bot["model"]}
+            app_cfg = studio.load_app_settings(self.state)
+            if run.get("source") == "cron_heal":
+                effective_model = app_cfg.get("default_heal_model") or bot["model"] or app_cfg.get("default_model") or ""
+            else:
+                effective_model = bot["model"] or app_cfg.get("default_model") or ""
+            if effective_model:
+                worker.route = {"requested": effective_model}
                 worker.on_route = lambda **kw: None
             if self.research.server:
                 grant, spec = self.research.grant(bot["id"], key)
@@ -2749,7 +2878,7 @@ class Desk:
             "UPDATE cron_recovery_attempts SET turn_id=? WHERE run_key=?",
             (key, plan["run_key"]),
         )
-        run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False}
+        run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False, "source": "cron_heal"}
         self.active[bot_id] = run
         run["task"] = asyncio.create_task(self.run(bot, run, plan["agent_prompt"], None, [], False))
         return True
@@ -2884,6 +3013,8 @@ def make_app(desk, origin):
             web.get("/desktop-viewer/{sub:.*}", desk.desktop_viewer_asset),
             web.get("/api/mesh18/overview", desk.mesh18_overview),
             web.get("/api/mesh18/doctor", desk.mesh18_doctor),
+            web.get("/api/mesh18/models", desk.mesh18_models),
+            web.post("/api/mesh18/models", desk.mesh18_models),
             web.get("/api/mesh18/updates/check", desk.mesh18_updates_check),
             web.post("/api/mesh18/updates/apply", desk.mesh18_updates_apply),
             web.get("/api/mesh18/assets", desk.mesh18_assets),

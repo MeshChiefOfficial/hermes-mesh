@@ -2105,3 +2105,24 @@ dialog.m18-dialog {
   box-shadow: 0 6px 18px rgba(15, 23, 42, .18);
   backdrop-filter: blur(8px);
 }
+
+
+/* v2.0.62: Home Models & Defaults card */
+.models-home-card{margin:10px 0;padding:12px 14px;border-radius:16px;background:var(--surface,#fff);border:1px solid var(--line,rgba(148,163,184,.22));box-shadow:0 2px 10px rgba(15,23,42,.04)}
+.models-home-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.models-home-head h2{margin:0;font-size:14px;font-weight:700;letter-spacing:-.01em}
+.models-defaults-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.models-defaults-grid label{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--muted,#64748b)}
+.models-defaults-grid label span{flex:0 0 auto;font-weight:600;color:var(--ink,#0f172a)}
+.models-defaults-grid select,.hm-ov-select{flex:1 1 auto;min-width:0;max-width:64%;font-size:12.5px;padding:6px 8px;border-radius:10px;border:1px solid var(--line,rgba(148,163,184,.28));background:var(--surface-2,rgba(148,163,184,.08));color:var(--ink,#0f172a)}
+.models-overrides{margin-top:10px;border-top:1px solid var(--line,rgba(148,163,184,.18));padding-top:8px}
+.models-overrides summary{display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--accent,#6366f1);list-style:none}
+.models-overrides summary::-webkit-details-marker{display:none}
+.models-overrides summary small{font-weight:500;color:var(--muted,#64748b)}
+.models-overrides-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:280px;overflow-y:auto}
+.hm-ov-group-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted,#64748b);margin-top:4px}
+.hm-ov-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:10px}
+.hm-ov-row.is-overridden{background:var(--accent-soft,rgba(99,102,241,.08))}
+.hm-ov-name{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px}
+.hm-ov-name strong{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:135px}
+.hm-ov-pill{font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;background:var(--accent,#6366f1);color:#fff;flex:0 0 auto}

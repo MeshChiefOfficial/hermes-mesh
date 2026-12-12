@@ -20,6 +20,8 @@ STUDIO_IDS = frozenset({SYSTEM_BOT_ID, PLUGIN_BOT_ID})
 
 DEFAULT_APP_SETTINGS = {
     "default_model": "",
+    "default_cron_model": "",
+    "default_heal_model": "",
     "plan_loop_default": False,
     "theme_default": "auto",
     "briefing_job": "",
@@ -50,6 +52,8 @@ def load_app_settings(state_dir):
         if isinstance(raw, dict):
             return {
                 "default_model": str(raw.get("default_model") or "")[:240],
+                "default_cron_model": str(raw.get("default_cron_model") or "")[:240],
+                "default_heal_model": str(raw.get("default_heal_model") or "")[:240],
                 "plan_loop_default": bool(raw.get("plan_loop_default", False)),
                 "theme_default": raw.get("theme_default") if raw.get("theme_default") in ("auto", "dark", "light") else "auto",
                 "briefing_job": str(raw.get("briefing_job") or "")[:120],
@@ -61,11 +65,12 @@ def load_app_settings(state_dir):
 
 def save_app_settings(state_dir, updates, allowed_models=None):
     current = load_app_settings(state_dir)
-    if "default_model" in updates:
-        choice = str(updates["default_model"] or "")[:240]
-        if choice and allowed_models is not None and choice not in allowed_models:
-            raise ValueError("Select a model advertised by Hermes.")
-        current["default_model"] = choice
+    for mkey in ("default_model", "default_cron_model", "default_heal_model"):
+        if mkey in updates:
+            choice = str(updates[mkey] or "")[:240]
+            if choice and allowed_models is not None and choice not in allowed_models:
+                raise ValueError("Select a model advertised by Hermes.")
+            current[mkey] = choice
     if "plan_loop_default" in updates:
         current["plan_loop_default"] = bool(updates["plan_loop_default"])
     if "theme_default" in updates:
