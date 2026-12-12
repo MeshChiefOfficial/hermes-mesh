@@ -554,7 +554,14 @@ class ResearchTabs:
         if control and control.tab == tab:
             target["leaseToken"] = control.lease
         try:
-            meta, blocks = await self._host_tool(bot, "browser_screenshot", target)
+            try:
+                meta, blocks = await self._host_tool(bot, "browser_screenshot", target)
+            except BrowserError as first_err:
+                if "Viewport resized during capture" in str(first_err):
+                    await asyncio.sleep(0.4)
+                    meta, blocks = await self._host_tool(bot, "browser_screenshot", target)
+                else:
+                    raise
             if not isinstance(meta, dict) or meta.get("tabId") != tab:
                 raise BrowserError("Frame identity was not confirmed.")
             raw = next(
