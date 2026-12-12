@@ -347,8 +347,6 @@ const agentTab = (() => {
     if (!bot) return { synced: false, sync_error: "No active bot." };
     const result = await api(url("research-tab", bot), {
       action: "save_settings",
-      primary_host: botSettings?.primary_host || "",
-      backup_host: botSettings?.backup_host || "",
       access_mode: "act",
       approval_mode: "auto_publish",
       upload_policy: "staging_auto",

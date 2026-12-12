@@ -1839,20 +1839,47 @@ function draw(data){
           const isCronErr=/scheduled cron.*failed|failed rc=|exited with code [1-9]/.test(low);
           const isBlockedTurn=t.state==="blocked";
           const openBrowser=(mode="tabs")=>{if(typeof agentTab!=="undefined"&&agentTab.expand)agentTab.expand(mode);else{const ob=$("#open-browser");if(ob)ob.click();}};
-          const makeFullPostingPill=()=>button("⚡ Enable Uploads & Full Posting",async()=>{
-            try{
-              if(typeof agentTab!=="undefined"&&agentTab.enableFullPosting){
-                const saved=await agentTab.enableFullPosting();
-                if(saved?.synced){
-                  notice("Enabled Uploads (200 MB) + Full Bot Posting live in MeshChief.");
-                }else{
-                  notice(saved?.sync_error||"Saved in Hermes Mesh, but MeshChief did not live-sync (enable Full Fleet Control or toggle Uploads in MeshChief).");
-                }
-              }else{
-                openBrowser("settings");
+          const makeFullPostingPill=()=>{
+            const btn=button("⚡ Enable Uploads & Full Posting",async()=>{
+              if(btn.dataset.enabled==="1"){
+                sendChoice("Please retry that action now.");
+                return;
               }
-            }catch(e){notice(e?.message||"Could not update browser settings.");}
-          },"small");
+              const orig=btn.textContent;
+              btn.disabled=true;
+              btn.textContent="Enabling…";
+              try{
+                if(typeof agentTab!=="undefined"&&agentTab.enableFullPosting){
+                  const saved=await agentTab.enableFullPosting();
+                  if(saved?.synced){
+                    btn.dataset.enabled="1";
+                    btn.disabled=false;
+                    btn.className="primary small";
+                    btn.textContent="✓ Enabled live — Retry now";
+                    notice("Enabled Uploads (200 MB) + Full Bot Posting live in MeshChief.");
+                  }else{
+                    btn.disabled=false;
+                    btn.textContent=orig;
+                    const errMsg=saved?.sync_error||"Saved in Hermes Mesh, but MeshChief refused live sync. Enable Full Fleet Control in MeshChief Settings on that computer.";
+                    const card=btn.closest(".mc-assist-card");
+                    if(card){
+                      let note=card.querySelector(".mc-sync-warn");
+                      if(!note){note=el("p","mc-sync-warn");card.append(note);}
+                      note.textContent="⚠️ "+errMsg;
+                    }
+                    notice(errMsg);
+                  }
+                }else{
+                  btn.disabled=false;btn.textContent=orig;
+                  openBrowser("settings");
+                }
+              }catch(e){
+                btn.disabled=false;btn.textContent=orig;
+                notice(e?.message||"Could not update browser settings.");
+              }
+            },"small");
+            return btn;
+          };
 
           // Auto-open embedded browser once for fresh sign-in / human-only browser blocks
           if((isHumanOnly||isAuthNeeded)&&isBlockedTurn&&state.meshchief){
