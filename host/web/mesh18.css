@@ -2227,3 +2227,54 @@ dialog.m18-dialog {
 .routine-thread-select {
   max-width: 170px;
 }
+
+/* --- Native Thread Modal, Starter Chips & Model Badge (v2.0.65) --- */
+.thread-model-dot {
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.9;
+}
+.thread-dialog {
+  max-width: 420px;
+  width: calc(100% - 24px);
+}
+.td-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.td-branch-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface-2, rgba(128, 128, 160, 0.1));
+  border-left: 3px solid var(--accent, #5b5bd6);
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  line-height: 1.4;
+}
+.td-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.td-presets[hidden] { display: none; }
+.td-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(128, 128, 160, 0.26));
+  background: var(--surface-2, rgba(128, 128, 160, 0.08));
+  color: var(--ink-strong, var(--ink, inherit));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.td-chip:hover {
+  border-color: var(--accent, #5b5bd6);
+  background: var(--accent-soft, rgba(91, 91, 214, 0.14));
+}
+#td-archive.is-armed {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}

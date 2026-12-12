@@ -4,7 +4,7 @@ const miniVersion=/ (?:HermesMesh|FermisMesh)\/(\d+)\.(\d+)/.exec(navigator.user
 const embedded=!!miniVersion;
 const state={bot:null,bots:[],studioBots:[],extensions:{safe_mode:false,installed:[],staged:[]},appSettings:{},decisions:{open_decisions:[],resolved_decisions:[],permissions:[],attention:[],recent:[],count:0},digest:{briefing:null,since_brief:[]},transport:"local",meshchief:false,voiceLocal:false,ttsLocal:false,ready:false,authenticated:false,deskId:location.host};
 const deskBootReady=true;
-let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode="starred", activeThreadId="", botThreads=[], pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
+let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode="starred", activeThreadId="", botThreads=[], threadAutoLanded=false, pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
 const extRegistry={homeCards:new Map(),chatTools:new Map(),scripts:new Set(),styles:new Set()};
 window.HermesMeshExt={
   registerHomeCard(id,fn){extRegistry.homeCards.set(id,fn);if(!$("#home").hidden)mountHomeExtensions();},
@@ -190,6 +190,13 @@ function openMessageSheet(t, text, kind){
         resize();
         msg.focus();
       }
+    });
+  }
+
+  if(state.bot?.kind==="project"){
+    addAct("🌿","Branch into new thread",()=>{
+      msgSheetDlg.close();
+      openThreadDialog({mode:"branch",branchTurn:t,branchText:cleanText});
     });
   }
 
@@ -1389,7 +1396,10 @@ async function discussInBot(botObj,starterText){
   scrollToBottom();
 }
 async function select(bot){
-  generation++;lastView="";turns=[];cards=[];active=null;memory="";activeThreadId="";botThreads=[];state.bot=bot;sessionStorage.setItem("bot",bot.id);
+  generation++;lastView="";turns=[];cards=[];active=null;memory="";
+  activeThreadId=(bot.kind==="project"?(sessionStorage.getItem("thread."+bot.id)||""):"");
+  botThreads=[];threadAutoLanded=false;
+  state.bot=bot;sessionStorage.setItem("bot",bot.id);
   if($("#thread-strip"))$("#thread-strip").hidden=true;
   visibleTurnLimit=50;lastThreadData=null;
   if(device && bot.kind==="project")localStorage.setItem(localKey("last"),bot.id);
@@ -2146,6 +2156,105 @@ async function deliver(bot,runState){
     });
   }finally{inDelivery.delete(key);drawWaiting();}
 }
+function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=""}={}){
+  const bot=state.bot;
+  const dlg=$("#thread-dialog");
+  if(!bot||!dlg)return;
+  const heading=$("#td-heading"), form=$("#td-form"), titleIn=$("#td-title"), modelSel=$("#td-model");
+  const presets=$("#td-presets"), preview=$("#td-branch-preview"), submitBtn=$("#td-submit"), archBtn=$("#td-archive");
+  let archArmed=false;
+  fillModelSelect(modelSel,state.models||[],"Use bot model (default)",thread?.model||"");
+  if(mode==="edit"&&thread){
+    heading.textContent="Edit thread";
+    titleIn.value=thread.title||"";
+    presets.hidden=true;
+    preview.hidden=true;
+    submitBtn.textContent="Save";
+    archBtn.hidden=false;
+    archBtn.textContent="Archive";
+    archBtn.classList.remove("is-armed");
+  }else if(mode==="branch"){
+    heading.textContent="Branch into new thread";
+    const snip=String(branchText||branchTurn?.prompt||"").replace(/\s+/g," ").trim();
+    titleIn.value="";
+    presets.hidden=false;
+    preview.hidden=!snip;
+    preview.textContent=snip?("Context: "+snip.slice(0,140)+(snip.length>140?"…":"")):"";
+    submitBtn.textContent="Branch thread";
+    archBtn.hidden=true;
+  }else{
+    heading.textContent="New thread";
+    titleIn.value="";
+    presets.hidden=false;
+    preview.hidden=true;
+    submitBtn.textContent="Create thread";
+    archBtn.hidden=true;
+  }
+  presets.querySelectorAll(".td-chip").forEach(chip=>{
+    chip.onclick=()=>{titleIn.value=chip.dataset.td||"";titleIn.focus();};
+  });
+  archBtn.onclick=()=>{
+    if(!thread?.id)return;
+    if(!archArmed){
+      archArmed=true;
+      archBtn.textContent="Tap again to archive";
+      archBtn.classList.add("is-armed");
+      return;
+    }
+    action(async()=>{
+      await api(url("threads",bot),{action:"archive",thread_id:thread.id});
+      dlg.close();
+      activeThreadId="";
+      sessionStorage.removeItem("thread."+bot.id);
+      lastView="";
+      await sync();
+      notice(`Archived "${thread.title}".`);
+    });
+  };
+  form.onsubmit=ev=>{
+    ev.preventDefault();
+    const title=titleIn.value.trim();
+    if(!title)return;
+    const model=modelSel.value||"";
+    action(async()=>{
+      if(mode==="edit"&&thread?.id){
+        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model});
+        dlg.close();
+        lastView="";
+        await sync();
+        notice(`Saved thread "${title}".`);
+      }else if(mode==="branch"){
+        const res=await api(url("threads",bot),{
+          action:"branch",title,model,
+          turn_id:branchTurn?.id||"",
+          excerpt:branchTurn?.id?"":String(branchText||"").slice(0,3000),
+        });
+        dlg.close();
+        const tid=res?.thread_id||res?.thread?.id||"";
+        if(tid){
+          activeThreadId=tid;
+          sessionStorage.setItem("thread."+bot.id,tid);
+          lastView="";visibleTurnLimit=50;
+          await sync();
+          notice(`Branched into "${title}".`);
+        }
+      }else{
+        const res=await api(url("threads",bot),{action:"create",title,model});
+        dlg.close();
+        const tid=res?.thread_id||res?.thread?.id||"";
+        if(tid){
+          activeThreadId=tid;
+          sessionStorage.setItem("thread."+bot.id,tid);
+          lastView="";visibleTurnLimit=50;
+          await sync();
+          notice(`Created thread "${title}".`);
+        }
+      }
+    });
+  };
+  if(!dlg.open)dlg.showModal();
+  setTimeout(()=>titleIn.focus(),40);
+}
 function renderThreadStrip(threads){
   const strip=$("#thread-strip");
   if(!strip)return;
@@ -2164,6 +2273,11 @@ function renderThreadStrip(threads){
     pill.setAttribute("role","tab");
     pill.setAttribute("aria-selected",isAct?"true":"false");
     pill.append(el("span","thread-pill-label",t.title||"General"));
+    if(t.model){
+      const bolt=el("span","thread-model-dot","⚡");
+      bolt.title="Custom model: "+t.model;
+      pill.append(bolt);
+    }
     if(t.blocked){
       const dot=el("span","thread-dot is-blocked");dot.title="Needs attention";pill.append(dot);
     }else if(t.working){
@@ -2172,6 +2286,8 @@ function renderThreadStrip(threads){
     pill.onclick=()=>{
       if((t.id||"")===activeThreadId)return;
       activeThreadId=t.id||"";
+      if(activeThreadId)sessionStorage.setItem("thread."+bot.id,activeThreadId);
+      else sessionStorage.removeItem("thread."+bot.id);
       lastView="";
       visibleTurnLimit=50;
       const box=$("#message");
@@ -2183,27 +2299,10 @@ function renderThreadStrip(threads){
     };
     if(isAct&&t.id){
       const more=el("span","thread-more","⋯");
-      more.title="Rename or archive thread";
+      more.title="Edit, change model, or archive thread";
       more.onclick=ev=>{
         ev.stopPropagation();
-        const choice=window.prompt("Rename thread (leave blank to cancel, or type ARCHIVE to archive):",t.title||"");
-        if(choice===null)return;
-        const val=choice.trim();
-        if(!val)return;
-        action(async()=>{
-          if(val.toUpperCase()==="ARCHIVE"){
-            if(!window.confirm(`Archive "${t.title}"? Its history stays in the database.`))return;
-            await api(url("threads",bot),{action:"archive",thread_id:t.id});
-            activeThreadId="";lastView="";
-            await sync();
-            notice(`Archived "${t.title}".`);
-          }else{
-            await api(url("threads",bot),{action:"rename",thread_id:t.id,title:val});
-            lastView="";
-            await sync();
-            notice(`Renamed thread to "${val}".`);
-          }
-        });
+        openThreadDialog({mode:"edit",thread:t});
       };
       pill.append(more);
     }
@@ -2212,22 +2311,7 @@ function renderThreadStrip(threads){
   const add=el("button","thread-pill thread-add","+ Thread");
   add.type="button";
   add.title="Start a new isolated sub-conversation inside this bot";
-  add.onclick=()=>{
-    const name=window.prompt("New thread name (e.g. Outreach, SEO, Desktop, Routines):","");
-    if(!name||!name.trim())return;
-    action(async()=>{
-      const res=await api(url("threads",bot),{action:"create",title:name.trim()});
-      if(res?.thread?.id){
-        activeThreadId=res.thread.id;
-        lastView="";
-        visibleTurnLimit=50;
-        const box=$("#message");
-        if(box&&state.bot)box.placeholder=planMode?"Describe a task to plan, run, and auto-review…":("Message "+state.bot.name+" · "+res.thread.title+"…");
-        await sync();
-        notice(`Created thread "${res.thread.title}".`);
-      }
-    });
-  };
+  add.onclick=()=>openThreadDialog({mode:"create"});
   strip.append(add);
 }
 async function refresh(){
@@ -2282,8 +2366,23 @@ async function refresh(){
     const picker=$("#model");
     if(document.activeElement!==picker){picker.replaceChildren(new Option("Hermes default",""),...d.models.map(m=>new Option(m.name,m.modelId)));picker.value=current.model;syncModelButton();}
     const threadPath=activeThreadId?("thread?thread="+encodeURIComponent(activeThreadId)):"thread";
-    const data=await api(url(threadPath,bot));
+    let data=await api(url(threadPath,bot));
     if(gen!==generation||seq!==refreshSeq)return;
+    if(!threadAutoLanded&&bot.kind==="project"&&Array.isArray(data.threads)){
+      threadAutoLanded=true;
+      const curId=data.thread_id||"";
+      const curObj=data.threads.find(t=>(t.id||"")===curId);
+      const blockedOther=!curObj?.blocked&&data.threads.find(t=>t.blocked&&(t.id||"")!==curId);
+      if(blockedOther){
+        activeThreadId=blockedOther.id||"";
+        if(activeThreadId)sessionStorage.setItem("thread."+bot.id,activeThreadId);
+        else sessionStorage.removeItem("thread."+bot.id);
+        const bPath=activeThreadId?("thread?thread="+encodeURIComponent(activeThreadId)):"thread";
+        data=await api(url(bPath,bot));
+        if(gen!==generation||seq!==refreshSeq)return;
+        notice(`Opened "${blockedOther.title}" — needs your attention.`);
+      }
+    }
     activeThreadId=data.thread_id||"";
     botThreads=data.threads||[];
     renderThreadStrip(botThreads);

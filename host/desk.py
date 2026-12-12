@@ -109,12 +109,16 @@ def database(state):
             bot TEXT NOT NULL,
             title TEXT NOT NULL,
             session TEXT,
+            model TEXT NOT NULL DEFAULT '',
             archived INTEGER NOT NULL DEFAULT 0,
             created REAL NOT NULL DEFAULT 0,
             last_activity REAL NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS bot_threads_idx ON bot_threads(bot,archived,last_activity);
     """)
+    bt_columns = {r["name"] for r in db.execute("PRAGMA table_info(bot_threads)")}
+    if "model" not in bt_columns:
+        db.execute("ALTER TABLE bot_threads ADD COLUMN model TEXT NOT NULL DEFAULT ''")
     columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
     for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
                             ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
@@ -1803,7 +1807,7 @@ class Desk:
 
     def _list_threads(self, bot):
         rows = self.db.execute(
-            "SELECT id, title, created, last_activity FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+            "SELECT id, title, model, created, last_activity FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
             (bot,),
         ).fetchall()
         active_run = self.active.get(bot) or {}
@@ -1821,6 +1825,7 @@ class Desk:
         out = [{
             "id": "",
             "title": "General",
+            "model": "",
             "count": counts.get("", {}).get("count", 0),
             "blocked": bool(counts.get("", {}).get("blocked", 0)),
             "working": bool(active_run and active_tid == ""),
@@ -1831,6 +1836,7 @@ class Desk:
             out.append({
                 "id": r["id"],
                 "title": r["title"],
+                "model": r["model"] or "",
                 "count": st.get("count", 0),
                 "blocked": bool(st.get("blocked", 0)),
                 "working": bool(active_run and active_tid == r["id"]),
@@ -1843,24 +1849,56 @@ class Desk:
         if req.method == "POST":
             body = await request_data(req)
             act = str(body.get("action") or "").strip()
-            if act == "create":
+            if act in ("create", "branch"):
                 title = str(body.get("title") or "").strip()[:48]
                 if not title:
                     raise web.HTTPBadRequest(text="Enter a thread name.")
+                model = str(body.get("model") or "").strip()[:120]
                 tid = "th-" + uuid.uuid4().hex[:10]
                 now = time.time()
                 self.db.execute(
-                    "INSERT INTO bot_threads(id,bot,title,session,archived,created,last_activity) VALUES(?,?,?,NULL,0,?,?)",
-                    (tid, bot, title, now, now),
+                    "INSERT INTO bot_threads(id,bot,title,session,model,archived,created,last_activity) VALUES(?,?,?,NULL,?,0,?,?)",
+                    (tid, bot, title, model, now, now),
                 )
+                if act == "branch":
+                    turn_id = str(body.get("turn_id") or "").strip()[:64]
+                    excerpt = str(body.get("excerpt") or "").strip()[:4000]
+                    if turn_id and not excerpt:
+                        src_t = self.db.execute(
+                            "SELECT prompt, reply FROM turns WHERE id=? AND bot=?", (turn_id, bot)
+                        ).fetchone()
+                        if src_t:
+                            parts = []
+                            if (src_t["prompt"] or "").strip():
+                                parts.append("**Original prompt:**\n" + src_t["prompt"].strip()[:1200])
+                            if (src_t["reply"] or "").strip():
+                                parts.append("**Reply context:**\n" + src_t["reply"].strip()[:2400])
+                            excerpt = "\n\n".join(parts)
+                    if excerpt:
+                        seed_id = str(uuid.uuid4())
+                        self.db.execute(
+                            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,thread_id)
+                               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                            (seed_id, bot, f"Branched into {title}", "done", "Branched from thread",
+                             now, now, excerpt, turn_id or None, tid),
+                        )
                 self.live.notify()
-                return web.json_response({"ok": True, "thread_id": tid, "threads": self._list_threads(bot)})
-            if act == "rename":
+                return web.json_response({
+                    "ok": True,
+                    "thread_id": tid,
+                    "thread": {"id": tid, "title": title, "model": model},
+                    "threads": self._list_threads(bot),
+                })
+            if act in ("rename", "update"):
                 tid = field(body, "thread_id", 64)
-                title = str(body.get("title") or "").strip()[:48]
-                if not title:
-                    raise web.HTTPBadRequest(text="Enter a thread name.")
-                self.db.execute("UPDATE bot_threads SET title=? WHERE id=? AND bot=?", (title, tid, bot))
+                if "title" in body:
+                    title = str(body.get("title") or "").strip()[:48]
+                    if not title:
+                        raise web.HTTPBadRequest(text="Enter a thread name.")
+                    self.db.execute("UPDATE bot_threads SET title=? WHERE id=? AND bot=?", (title, tid, bot))
+                if "model" in body:
+                    model = str(body.get("model") or "").strip()[:120]
+                    self.db.execute("UPDATE bot_threads SET model=? WHERE id=? AND bot=?", (model, tid, bot))
                 self.live.notify()
                 return web.json_response({"ok": True, "threads": self._list_threads(bot)})
             if act == "archive":
@@ -2586,10 +2624,19 @@ class Desk:
             if run.get("stopping"):
                 status = "stopped"
                 return
+            thread_model = ""
             if thread_id:
-                trow = self.db.execute("SELECT session FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                trow = self.db.execute("SELECT session, model FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
                 saved = trow["session"] if trow else None
+                thread_model = (trow["model"] or "") if trow else ""
                 worker = None
+                if not saved:
+                    seed_row = self.db.execute(
+                        "SELECT reply FROM turns WHERE bot=? AND thread_id=? AND phase='Branched from thread' ORDER BY started ASC LIMIT 1",
+                        (bot["id"], thread_id),
+                    ).fetchone()
+                    if seed_row and (seed_row["reply"] or "").strip():
+                        prompt = "[Branched conversation context]\n" + seed_row["reply"].strip()[:3500] + "\n\n" + prompt
             else:
                 saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
                 worker = await self._claim_warm(bot["id"], folder, saved)
@@ -2604,9 +2651,9 @@ class Desk:
             worker.on_ready = connected
             app_cfg = studio.load_app_settings(self.state)
             if run.get("source") == "cron_heal":
-                effective_model = app_cfg.get("default_heal_model") or bot["model"] or app_cfg.get("default_model") or ""
+                effective_model = app_cfg.get("default_heal_model") or thread_model or bot["model"] or app_cfg.get("default_model") or ""
             else:
-                effective_model = bot["model"] or app_cfg.get("default_model") or ""
+                effective_model = thread_model or bot["model"] or app_cfg.get("default_model") or ""
             if effective_model:
                 worker.route = {"requested": effective_model}
                 worker.on_route = lambda **kw: None
