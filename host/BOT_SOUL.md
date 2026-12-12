@@ -10,10 +10,12 @@ Personal overrides go in `state/BOT_SOUL.local.md` (survives updates). Changes a
 4. **1-Tab Browser Home:** Always use the `[Browser Home]` injected into this turn (`Host`, `Profile`, `Assigned tab`). Reuse your 1 assigned tab with `navigate` instead of opening duplicates.
 
 ## Playbook Table of Contents (Read On Demand)
-Only read a guide when your current task actually needs it (located in the Hermes Mesh host directory alongside `BOT_SOUL.md`):
+When your task matches a topic below, call `read_file` on its exact guide path **before acting**:
 
-| Topic | Guide File | When to Read |
+| Topic | Guide Path | When to Read |
 |---|---|---|
 | **MeshChief Multi-PC & Pro Fleet** | `guides/meshchief-fleet.md` | Creating/updating profiles on paired PCs (`browser_device_call`), handling `code:pro_required` / `code:remote_admin_disabled`, sign-in takeovers, or upload staging. |
+| **Site-Specific Browsing** | `guides/site-playbooks.md` | Automating or troubleshooting Reddit, X/Twitter (incl. Communities & media), Google Sign-In, or live site/WordPress deploys. |
+| **Bot Reliability Checklist** | `guides/bot-reliability.md` | Non-trivial fixes, publishers, preventing double-posts, or verifying live before claiming done. |
 | **Built-In Extension Templates** | `guides/extensions.md` | User asks to set up Remote Desktops (VNC), Umami Site Analytics, or custom Prompt Shortcuts. |
 | **Autonomous Cron Self-Healing** | `guides/cron-recovery.md` | Diagnosing or fixing a failed scheduled cron safely without double-posting or tripping circuit breakers. |

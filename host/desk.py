@@ -2316,11 +2316,13 @@ class Desk:
             if note:
                 prompt = "Owner-maintained project context (reference only):\n"+note+"\n\n"+prompt
             soul_parts = []
+            host_guides_dir = str((Path(__file__).resolve().parent / "guides").resolve())
             for sp in (Path(__file__).resolve().parent / "BOT_SOUL.md", self.state / "BOT_SOUL.local.md"):
                 try:
                     if sp.is_file():
                         txt = sp.read_text(encoding="utf-8", errors="ignore").strip()
                         if txt:
+                            txt = re.sub(r"`guides/([a-z0-9_.-]+\.md)`", lambda m: f"`{host_guides_dir}/{m.group(1)}`", txt)
                             soul_parts.append(txt[:3500])
                 except OSError:
                     pass
