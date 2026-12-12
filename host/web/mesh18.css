@@ -2147,3 +2147,83 @@ dialog.m18-dialog {
 .studio-grid-2{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .studio-grid-2 .bot-row{padding:10px !important;min-height:0}
 .studio-grid-2 .bot-row .bot-copy small,.studio-grid-2 .bot-row .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* --- Bot Sub-Conversation Thread Strip & Routine Thread Routing (v2.0.64) --- */
+.thread-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 6px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line, rgba(128, 128, 160, 0.16));
+  background: var(--surface, transparent);
+  flex-shrink: 0;
+}
+.thread-strip::-webkit-scrollbar { display: none; }
+.thread-strip[hidden] { display: none; }
+.thread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(128, 128, 160, 0.24));
+  background: var(--surface-2, rgba(128, 128, 160, 0.08));
+  color: var(--muted, #64748b);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.thread-pill:hover {
+  color: var(--ink-strong, var(--ink, inherit));
+  border-color: var(--line-strong, rgba(128, 128, 160, 0.42));
+}
+.thread-pill.is-active {
+  background: var(--accent, #5b5bd6);
+  border-color: var(--accent, #5b5bd6);
+  color: #fff;
+}
+.thread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.thread-dot.is-blocked {
+  background: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+}
+.thread-dot.is-working {
+  background: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+}
+.thread-pill.is-active .thread-dot.is-working { background: #e0f2fe; }
+.thread-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+  margin-left: 1px;
+  border-radius: 4px;
+  opacity: 0.85;
+  font-weight: 700;
+}
+.thread-more:hover { opacity: 1; background: rgba(255, 255, 255, 0.18); }
+.thread-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--accent, #5b5bd6);
+}
+.thread-add:hover {
+  background: var(--accent-soft, rgba(91, 91, 214, 0.12));
+  border-color: var(--accent, #5b5bd6);
+}
+.routine-thread-select {
+  max-width: 170px;
+}

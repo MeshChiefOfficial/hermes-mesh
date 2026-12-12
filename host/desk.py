@@ -104,12 +104,23 @@ def database(state):
             state TEXT,started REAL,ended REAL,activity TEXT DEFAULT '{}');
         CREATE INDEX IF NOT EXISTS bot_history ON turns(bot,started);
         CREATE TABLE IF NOT EXISTS reads(device TEXT,bot TEXT,seen REAL,PRIMARY KEY(device,bot));
+        CREATE TABLE IF NOT EXISTS bot_threads(
+            id TEXT PRIMARY KEY,
+            bot TEXT NOT NULL,
+            title TEXT NOT NULL,
+            session TEXT,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created REAL NOT NULL DEFAULT 0,
+            last_activity REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS bot_threads_idx ON bot_threads(bot,archived,last_activity);
     """)
     columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
     for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
                             ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
                             ("task_root","TEXT"),("candidate","TEXT"),
-                            ("board_dismissed","INTEGER NOT NULL DEFAULT 0")):
+                            ("board_dismissed","INTEGER NOT NULL DEFAULT 0"),
+                            ("thread_id","TEXT NOT NULL DEFAULT ''")):
         if name not in columns:
             db.execute(f"ALTER TABLE turns ADD COLUMN {name} {definition}")
     db.execute("""CREATE TABLE IF NOT EXISTS file_receipts(turn TEXT, name TEXT, sha TEXT NOT NULL,
@@ -1077,7 +1088,22 @@ class Desk:
                 bot_id = field(body, "bot_id", 80, False)
                 deliver = bool(body.get("deliver_chat", True))
                 auto_heal = bool(body.get("auto_heal", True))
-                routines.set_link(self.db, job_id, bot_id, deliver, auto_heal)
+                thread_id = str(body.get("thread_id") or "").strip()[:64]
+                if bot_id and thread_id == "__new_routines__":
+                    existing = self.db.execute(
+                        "SELECT id FROM bot_threads WHERE bot=? AND lower(title)='routines' AND archived=0 LIMIT 1",
+                        (bot_id,),
+                    ).fetchone()
+                    if existing:
+                        thread_id = existing["id"]
+                    else:
+                        thread_id = "th-" + uuid.uuid4().hex[:10]
+                        now = time.time()
+                        self.db.execute(
+                            "INSERT INTO bot_threads(id,bot,title,session,archived,created,last_activity) VALUES(?,?,?,NULL,0,?,?)",
+                            (thread_id, bot_id, "Routines", now, now),
+                        )
+                routines.set_link(self.db, job_id, bot_id, deliver, auto_heal, thread_id)
                 if bot_id:
                     routines.sync_linked_routines(self.home, self.db)
                 self.live.notify()
@@ -1775,14 +1801,85 @@ class Desk:
         row = self.db.execute("SELECT body FROM project_notes WHERE bot=?",(bot,)).fetchone()
         return row[0] if row else ""
 
+    def _list_threads(self, bot):
+        rows = self.db.execute(
+            "SELECT id, title, created, last_activity FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+            (bot,),
+        ).fetchall()
+        active_run = self.active.get(bot) or {}
+        active_tid = active_run.get("thread_id") or ""
+        counts = {
+            (r["tid"] or ""): {"count": r["c"], "blocked": r["blk"], "last": r["last_ts"] or 0}
+            for r in self.db.execute(
+                """SELECT COALESCE(thread_id,'') AS tid, COUNT(*) AS c,
+                          SUM(CASE WHEN state='blocked' THEN 1 ELSE 0 END) AS blk,
+                          MAX(COALESCE(ended,started,0)) AS last_ts
+                   FROM turns WHERE bot=? GROUP BY COALESCE(thread_id,'')""",
+                (bot,),
+            )
+        }
+        out = [{
+            "id": "",
+            "title": "General",
+            "count": counts.get("", {}).get("count", 0),
+            "blocked": bool(counts.get("", {}).get("blocked", 0)),
+            "working": bool(active_run and active_tid == ""),
+            "last_activity": counts.get("", {}).get("last", 0),
+        }]
+        for r in rows:
+            st = counts.get(r["id"], {})
+            out.append({
+                "id": r["id"],
+                "title": r["title"],
+                "count": st.get("count", 0),
+                "blocked": bool(st.get("blocked", 0)),
+                "working": bool(active_run and active_tid == r["id"]),
+                "last_activity": max(float(r["last_activity"] or 0), float(st.get("last", 0))),
+            })
+        return out
+
+    async def bot_threads_api(self, req):
+        bot = self.bot(req)["id"]
+        if req.method == "POST":
+            body = await request_data(req)
+            act = str(body.get("action") or "").strip()
+            if act == "create":
+                title = str(body.get("title") or "").strip()[:48]
+                if not title:
+                    raise web.HTTPBadRequest(text="Enter a thread name.")
+                tid = "th-" + uuid.uuid4().hex[:10]
+                now = time.time()
+                self.db.execute(
+                    "INSERT INTO bot_threads(id,bot,title,session,archived,created,last_activity) VALUES(?,?,?,NULL,0,?,?)",
+                    (tid, bot, title, now, now),
+                )
+                self.live.notify()
+                return web.json_response({"ok": True, "thread_id": tid, "threads": self._list_threads(bot)})
+            if act == "rename":
+                tid = field(body, "thread_id", 64)
+                title = str(body.get("title") or "").strip()[:48]
+                if not title:
+                    raise web.HTTPBadRequest(text="Enter a thread name.")
+                self.db.execute("UPDATE bot_threads SET title=? WHERE id=? AND bot=?", (title, tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "archive":
+                tid = field(body, "thread_id", 64)
+                self.db.execute("UPDATE bot_threads SET archived=1 WHERE id=? AND bot=?", (tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            raise web.HTTPBadRequest(text="Unknown thread action.")
+        return web.json_response({"threads": self._list_threads(bot)})
+
     async def thread(self, req):
         bot_row = self.bot(req)
         bot = bot_row["id"]
+        thread_id = str(req.query.get("thread") or "").strip()[:64]
         rows = self.db.execute(
             """SELECT recent.*, o.data AS result, CASE WHEN recent.pinned THEN recent.id WHEN src.pinned THEN src.id END AS file_turn
-            FROM (SELECT * FROM turns WHERE bot=? ORDER BY started DESC,id DESC LIMIT 100) recent
+            FROM (SELECT * FROM turns WHERE bot=? AND COALESCE(thread_id,'')=? ORDER BY started DESC,id DESC LIMIT 100) recent
             LEFT JOIN outcomes o ON o.turn=recent.id LEFT JOIN turns src ON src.id=recent.subject AND src.bot=recent.bot ORDER BY recent.started,recent.id""",
-            (bot,),
+            (bot, thread_id),
         )
         cards = self.db.execute("""WITH ranked AS (
                 SELECT t.*,ROW_NUMBER() OVER (
@@ -1800,6 +1897,8 @@ class Desk:
         active = self.active.get(bot, {})
         return web.json_response(
             {
+                "thread_id": thread_id,
+                "threads": self._list_threads(bot),
                 "turns": [{**r, "result":json.loads(r["result"]) if r["result"] else None,
                            "revision":receipts.revision(r), "activity": json.loads(r["activity"])} for r in rows],
                 "memory":self.project_note(bot),
@@ -1811,7 +1910,7 @@ class Desk:
                            "reply":r["reply"][-900:],"result":json.loads(r["result"]) if r["result"] else None,
                            "revision":receipts.revision(r)} for r in cards],
                 "permissions": list(active.get("permissions", {}).values()),
-                "active": active.get("id"),
+                "active": active.get("id") if (active.get("thread_id") or "") == thread_id else None,
                 "tab": bool(self.research.row(bot)),
                 "browser_profile": self.research.bot_profile_info(bot) if self.research.remote.url else None,
             }
@@ -2081,18 +2180,23 @@ class Desk:
             if answer is None and bot["id"] in self.active:
                 raise web.HTTPConflict(text="Wait for or stop the current run.")
             now = time.time()
-            self.db.execute("""INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(key,bot["id"],prompt,"done" if answer is not None else "working",
+            thread_id = str(body.get("thread_id") or "").strip()[:64]
+            if thread_id and not self.db.execute("SELECT 1 FROM bot_threads WHERE id=? AND bot=? AND archived=0", (thread_id, bot["id"])).fetchone():
+                thread_id = ""
+            if thread_id:
+                self.db.execute("UPDATE bot_threads SET last_activity=? WHERE id=?", (now, thread_id))
+            self.db.execute("""INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(key,bot["id"],prompt,"done" if answer is not None else "working",
                 "Board update" if answer is not None else "Connecting to Hermes",now,now if answer is not None else None,
                 answer or "",source or None,version or None,subject["id"] if subject and answer is not None else None,
-                task_root if follow or switch else None,candidate_id if (follow or switch) and files else None))
+                task_root if follow or switch else None,candidate_id if (follow or switch) and files else None,thread_id))
             if answer is None:
                 plan_mode = body.get("mode") == "plan" or bool(re.match(r"^/plan\s+\S", prompt, re.I))
                 voice_mode = body.get("mode") == "voice" and not plan_mode
                 clean_prompt = re.sub(r"^/plan\s+", "", prompt, count=1, flags=re.I).strip() if plan_mode else prompt
                 run = {"id":key,"permissions":{},"calls":{},"origin":req["origin"],
                        "task_root":task_root if (follow or switch) and task_root else key,
-                       "plan_mode":plan_mode,"voice_mode":voice_mode}
+                       "plan_mode":plan_mode,"voice_mode":voice_mode,"thread_id":thread_id}
                 self.active[bot["id"]] = run
                 if plan_mode:
                     run["task"] = asyncio.create_task(self.run_planned_loop(bot, run, clean_prompt, subject, files, bool(follow or switch)))
@@ -2397,8 +2501,12 @@ class Desk:
         def append(text):
             self.db.execute("UPDATE turns SET reply=reply||? WHERE id=?", (text, key))
 
+        thread_id = run.get("thread_id") or ""
         def session(sid):
-            self.db.execute("UPDATE bots SET session=? WHERE id=?", (sid, bot["id"]))
+            if thread_id:
+                self.db.execute("UPDATE bot_threads SET session=?, last_activity=? WHERE id=?", (sid, time.time(), thread_id))
+            else:
+                self.db.execute("UPDATE bots SET session=? WHERE id=?", (sid, bot["id"]))
 
         def update(event):
             kind = event.get("sessionUpdate")
@@ -2478,8 +2586,13 @@ class Desk:
             if run.get("stopping"):
                 status = "stopped"
                 return
-            saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
-            worker = await self._claim_warm(bot["id"], folder, saved)
+            if thread_id:
+                trow = self.db.execute("SELECT session FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                saved = trow["session"] if trow else None
+                worker = None
+            else:
+                saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
+                worker = await self._claim_warm(bot["id"], folder, saved)
             if worker is not None:
                 worker.on_session, worker.on_update, worker.on_permission = session, update, permission
             else:
@@ -2634,9 +2747,12 @@ class Desk:
         active = self.active.get(bot["id"])
         steered_from = None
         prior_plan_mode = False
+        thread_id = field(body, "thread_id", 64, False) or ""
         if active:
             steered_from = active["id"]
             prior_plan_mode = bool(active.get("plan_mode"))
+            if not thread_id:
+                thread_id = str(active.get("thread_id") or "")
             active["steering"] = True
             active["stopping"] = True
             if active.get("worker"):
@@ -2664,14 +2780,14 @@ class Desk:
             if steered_from else clean_prompt
         )
         self.db.execute(
-            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (key, bot["id"], prompt, "working", "Steering active run…" if steered_from else "Connecting to Hermes",
-             now, None, "", source or None, version or None, steered_from, steered_from or key, None),
+             now, None, "", source or None, version or None, steered_from, steered_from or key, None, thread_id),
         )
         run = {
             "id": key, "permissions": {}, "calls": {}, "origin": req["origin"],
-            "task_root": steered_from or key, "plan_mode": plan_mode, "voice_mode": False,
+            "task_root": steered_from or key, "plan_mode": plan_mode, "voice_mode": False, "thread_id": thread_id,
         }
         self.active[bot["id"]] = run
         if plan_mode:
@@ -2869,16 +2985,17 @@ class Desk:
         bot = dict(row)
         key = uuid.uuid4().hex
         now = time.time()
+        thread_id = str(plan.get("thread_id") or "").strip()[:64]
         self.db.execute(
-            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (key, bot_id, plan["display_prompt"], "working", "Auto-healing · " + plan["job_name"], now, None, "", "cron_heal", None, None, key, None),
+            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key, bot_id, plan["display_prompt"], "working", "Auto-healing · " + plan["job_name"], now, None, "", "cron_heal", None, None, key, None, thread_id),
         )
         self.db.execute(
             "UPDATE cron_recovery_attempts SET turn_id=? WHERE run_key=?",
             (key, plan["run_key"]),
         )
-        run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False, "source": "cron_heal"}
+        run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False, "source": "cron_heal", "thread_id": thread_id}
         self.active[bot_id] = run
         run["task"] = asyncio.create_task(self.run(bot, run, plan["agent_prompt"], None, [], False))
         return True
@@ -3055,6 +3172,8 @@ def make_app(desk, origin):
             web.get("/api/ext/{ext}/{asset:ui\\.js|style\\.css}", desk.extension_asset),
             web.route("*", "/api/ext/{ext}/{sub:.+}", desk.extension_route),
             web.get(b + "/thread", desk.thread),
+            web.get(b + "/threads", desk.bot_threads_api),
+            web.post(b + "/threads", desk.bot_threads_api),
             web.post(b + "/thread", desk.submit),
             web.post(b + "/clear-blocked", desk.clear_blocked),
             web.post(b + "/steer", desk.steer),

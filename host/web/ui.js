@@ -4,7 +4,7 @@ const miniVersion=/ (?:HermesMesh|FermisMesh)\/(\d+)\.(\d+)/.exec(navigator.user
 const embedded=!!miniVersion;
 const state={bot:null,bots:[],studioBots:[],extensions:{safe_mode:false,installed:[],staged:[]},appSettings:{},decisions:{open_decisions:[],resolved_decisions:[],permissions:[],attention:[],recent:[],count:0},digest:{briefing:null,since_brief:[]},transport:"local",meshchief:false,voiceLocal:false,ttsLocal:false,ready:false,authenticated:false,deskId:location.host};
 const deskBootReady=true;
-let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode="starred", pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
+let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode="starred", activeThreadId="", botThreads=[], pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
 const extRegistry={homeCards:new Map(),chatTools:new Map(),scripts:new Set(),styles:new Set()};
 window.HermesMeshExt={
   registerHomeCard(id,fn){extRegistry.homeCards.set(id,fn);if(!$("#home").hidden)mountHomeExtensions();},
@@ -93,7 +93,7 @@ function gate(){
   }
   for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
   rosterView="";active=null;memory="";probing.clear();turns=[];cards=[];state.bots=[];agentTab.reset();$("#projects").replaceChildren();$("#lanes").replaceChildren();$("#message").value="";
-  generation++;state.authenticated=false;state.bot=null;lastView="";$("#thread").replaceChildren();$("#approvals").replaceChildren();
+  generation++;state.authenticated=false;state.bot=null;activeThreadId="";botThreads=[];lastView="";$("#thread").replaceChildren();$("#approvals").replaceChildren();
   hostReachable=true;const c=$("#connection");c.textContent="Ready to pair";c.className="conn-pill";$("#retry").hidden=true;
   if($("#desktop-welcome"))$("#desktop-welcome").hidden=true;
   if($("#new"))$("#new").hidden=true;
@@ -315,7 +315,8 @@ function goHome(){
   initialBotRestored=true;
   if(callActive)endVoiceCall();
   stopDictation(true);
-  generation++;state.bot=null;active=null;sessionStorage.removeItem("bot");agentTab.reset();lastView="";
+  generation++;state.bot=null;active=null;activeThreadId="";botThreads=[];sessionStorage.removeItem("bot");agentTab.reset();lastView="";
+  if($("#thread-strip"))$("#thread-strip").hidden=true;
   $("#chat").hidden=true;$("#home").hidden=false;
   renderHome();
   renderDesktopWelcome();
@@ -1070,15 +1071,30 @@ function renderRoutinesDialog(inv){
     for(const b of bots)sel.append(new Option(b.name,b.id));
     sel.value=j.bot_id||"";
     sel.onchange=()=>action(async()=>{
-      const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:sel.value,auto_heal:j.auto_heal!==false});
+      const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:sel.value,auto_heal:j.auto_heal!==false,thread_id:""});
       renderRoutinesDialog(next);digestSig="";loadDigest();
       notice(sel.value?"Linked "+j.name+" to bot chat.":"Unlinked "+j.name+".");
     });
     ctrls.append(sel);
     if(j.bot_id){
+      const tSel=el("select","routine-thread-select");
+      tSel.title="Target thread inside this bot";
+      tSel.append(new Option("Thread: General",""));
+      const bThreads=(inv.bot_threads&&inv.bot_threads[j.bot_id])||[];
+      for(const t of bThreads)tSel.append(new Option("Thread: "+t.title,t.id));
+      if(!bThreads.some(t=>(t.title||"").toLowerCase()==="routines")){
+        tSel.append(new Option("+ Create 'Routines' thread","__new_routines__"));
+      }
+      tSel.value=j.thread_id||"";
+      tSel.onchange=()=>action(async()=>{
+        const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:j.bot_id,auto_heal:j.auto_heal!==false,thread_id:tSel.value});
+        renderRoutinesDialog(next);digestSig="";loadDigest();
+        notice(tSel.value?"Routed "+j.name+" to sub-thread.":"Routed "+j.name+" to General.");
+      });
+      ctrls.append(tSel);
       const ahOn=j.auto_heal!==false;
       ctrls.append(button(ahOn?"Auto-heal: On":"Auto-heal: Off",async()=>{
-        const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:j.bot_id,auto_heal:!ahOn});
+        const next=await api("/api/routines",{action:"link",job_id:j.id,bot_id:j.bot_id,auto_heal:!ahOn,thread_id:j.thread_id||""});
         renderRoutinesDialog(next);
         notice((!ahOn?"Enabled":"Paused")+" autonomous recovery for "+j.name+".");
       },(ahOn?"primary ":"")+"small"));
@@ -1373,7 +1389,8 @@ async function discussInBot(botObj,starterText){
   scrollToBottom();
 }
 async function select(bot){
-  generation++;lastView="";turns=[];cards=[];active=null;memory="";state.bot=bot;sessionStorage.setItem("bot",bot.id);
+  generation++;lastView="";turns=[];cards=[];active=null;memory="";activeThreadId="";botThreads=[];state.bot=bot;sessionStorage.setItem("bot",bot.id);
+  if($("#thread-strip"))$("#thread-strip").hidden=true;
   visibleTurnLimit=50;lastThreadData=null;
   if(device && bot.kind==="project")localStorage.setItem(localKey("last"),bot.id);
   probing.delete(bot.id);agentTab.reset(bot);
@@ -2129,6 +2146,90 @@ async function deliver(bot,runState){
     });
   }finally{inDelivery.delete(key);drawWaiting();}
 }
+function renderThreadStrip(threads){
+  const strip=$("#thread-strip");
+  if(!strip)return;
+  const bot=state.bot;
+  if(!bot||bot.kind!=="project"||!Array.isArray(threads)||!threads.length){
+    strip.hidden=true;
+    strip.replaceChildren();
+    return;
+  }
+  strip.hidden=false;
+  strip.replaceChildren();
+  for(const t of threads){
+    const isAct=(t.id||"")===activeThreadId;
+    const pill=el("button","thread-pill"+(isAct?" is-active":""));
+    pill.type="button";
+    pill.setAttribute("role","tab");
+    pill.setAttribute("aria-selected",isAct?"true":"false");
+    pill.append(el("span","thread-pill-label",t.title||"General"));
+    if(t.blocked){
+      const dot=el("span","thread-dot is-blocked");dot.title="Needs attention";pill.append(dot);
+    }else if(t.working){
+      const dot=el("span","thread-dot is-working");dot.title="Working";pill.append(dot);
+    }
+    pill.onclick=()=>{
+      if((t.id||"")===activeThreadId)return;
+      activeThreadId=t.id||"";
+      lastView="";
+      visibleTurnLimit=50;
+      const box=$("#message");
+      if(box&&state.bot){
+        const tName=activeThreadId?(t.title||""):"";
+        box.placeholder=planMode?"Describe a task to plan, run, and auto-review…":("Message "+state.bot.name+(tName?" · "+tName:"")+"…");
+      }
+      sync();
+    };
+    if(isAct&&t.id){
+      const more=el("span","thread-more","⋯");
+      more.title="Rename or archive thread";
+      more.onclick=ev=>{
+        ev.stopPropagation();
+        const choice=window.prompt("Rename thread (leave blank to cancel, or type ARCHIVE to archive):",t.title||"");
+        if(choice===null)return;
+        const val=choice.trim();
+        if(!val)return;
+        action(async()=>{
+          if(val.toUpperCase()==="ARCHIVE"){
+            if(!window.confirm(`Archive "${t.title}"? Its history stays in the database.`))return;
+            await api(url("threads",bot),{action:"archive",thread_id:t.id});
+            activeThreadId="";lastView="";
+            await sync();
+            notice(`Archived "${t.title}".`);
+          }else{
+            await api(url("threads",bot),{action:"rename",thread_id:t.id,title:val});
+            lastView="";
+            await sync();
+            notice(`Renamed thread to "${val}".`);
+          }
+        });
+      };
+      pill.append(more);
+    }
+    strip.append(pill);
+  }
+  const add=el("button","thread-pill thread-add","+ Thread");
+  add.type="button";
+  add.title="Start a new isolated sub-conversation inside this bot";
+  add.onclick=()=>{
+    const name=window.prompt("New thread name (e.g. Outreach, SEO, Desktop, Routines):","");
+    if(!name||!name.trim())return;
+    action(async()=>{
+      const res=await api(url("threads",bot),{action:"create",title:name.trim()});
+      if(res?.thread?.id){
+        activeThreadId=res.thread.id;
+        lastView="";
+        visibleTurnLimit=50;
+        const box=$("#message");
+        if(box&&state.bot)box.placeholder=planMode?"Describe a task to plan, run, and auto-review…":("Message "+state.bot.name+" · "+res.thread.title+"…");
+        await sync();
+        notice(`Created thread "${res.thread.title}".`);
+      }
+    });
+  };
+  strip.append(add);
+}
 async function refresh(){
   const gen=generation,seq=++refreshSeq,bot=state.bot;
   const d=await api("/api/bots");
@@ -2180,13 +2281,23 @@ async function refresh(){
     if(!current){goHome();return;}
     const picker=$("#model");
     if(document.activeElement!==picker){picker.replaceChildren(new Option("Hermes default",""),...d.models.map(m=>new Option(m.name,m.modelId)));picker.value=current.model;syncModelButton();}
-    const data=await api(url("thread",bot));
+    const threadPath=activeThreadId?("thread?thread="+encodeURIComponent(activeThreadId)):"thread";
+    const data=await api(url(threadPath,bot));
     if(gen!==generation||seq!==refreshSeq)return;
+    activeThreadId=data.thread_id||"";
+    botThreads=data.threads||[];
+    renderThreadStrip(botThreads);
+    const activeThreadObj=botThreads.find(t=>(t.id||"")===activeThreadId);
+    const msgBox=$("#message");
+    if(msgBox&&!msgBox.value){
+      const tName=activeThreadId&&activeThreadObj?(" · "+activeThreadObj.title):"";
+      msgBox.placeholder=planMode?"Describe a task to plan, run, and auto-review…":("Message "+current.name+tName+"…");
+    }
     memory=data.memory;active=data.active;
     const ready=await runtime(bot,data.readiness);
     if(gen!==generation||seq!==refreshSeq)return;
     showConnection(ready);
-    const snapshot=JSON.stringify([data.turns,data.board,data.permissions,data.decisions,data.edit_mode,data.starred,data.active]);
+    const snapshot=JSON.stringify([data.thread_id,data.threads,data.turns,data.board,data.permissions,data.decisions,data.edit_mode,data.starred,data.active]);
     if(snapshot!==lastView){
       const nearEnd=!lastView||isNearBottom();
       draw(data);lastView=snapshot;
@@ -2902,7 +3013,7 @@ $("#compose").onsubmit=e=>{e.preventDefault();action(async()=>{
   const message=att?(rawMsg?rawMsg+"\n\n[Attached file: "+att.rel+"]":"Please inspect attached file: "+att.rel):rawMsg;
   if(!message)return;
   const ref=anchor,current=state.bots.find(b=>b.id===bot.id);
-  const payload={id:crypto.randomUUID(),message,reply_to:ref?.id||"",revision:ref?.revision||"",expected_model:current?.model||"",...(planMode?{mode:"plan"}:{})};
+  const payload={id:crypto.randomUUID(),message,reply_to:ref?.id||"",revision:ref?.revision||"",expected_model:current?.model||"",thread_id:activeThreadId||"",...(planMode?{mode:"plan"}:{})};
   await locked(key,()=>{
     if(localStorage.getItem(key))throw Error("This project already has a message waiting to send.");
     localStorage.setItem(key,JSON.stringify({payload,attempted:false}));

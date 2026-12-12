@@ -40,13 +40,18 @@ def init_tables(db):
             job_id TEXT PRIMARY KEY,
             bot_id TEXT NOT NULL,
             deliver_chat INTEGER NOT NULL DEFAULT 1,
-            auto_heal INTEGER NOT NULL DEFAULT 1
+            auto_heal INTEGER NOT NULL DEFAULT 1,
+            thread_id TEXT NOT NULL DEFAULT ''
         )"""
     )
-    try:
-        db.execute("ALTER TABLE cron_links ADD COLUMN auto_heal INTEGER NOT NULL DEFAULT 1")
-    except Exception:
-        pass
+    for col_sql in (
+        "ALTER TABLE cron_links ADD COLUMN auto_heal INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE cron_links ADD COLUMN thread_id TEXT NOT NULL DEFAULT ''",
+    ):
+        try:
+            db.execute(col_sql)
+        except Exception:
+            pass
     db.execute(
         """CREATE TABLE IF NOT EXISTS routine_deliveries(
             run_key TEXT PRIMARY KEY,
@@ -194,18 +199,19 @@ def get_links(db):
     for r in db.execute("SELECT * FROM cron_links"):
         keys = r.keys() if hasattr(r, "keys") else ()
         ah = bool(r["auto_heal"]) if "auto_heal" in keys else True
-        out[r["job_id"]] = {"bot_id": r["bot_id"], "deliver_chat": bool(r["deliver_chat"]), "auto_heal": ah}
+        tid = str(r["thread_id"] or "") if "thread_id" in keys else ""
+        out[r["job_id"]] = {"bot_id": r["bot_id"], "deliver_chat": bool(r["deliver_chat"]), "auto_heal": ah, "thread_id": tid}
     return out
 
 
-def set_link(db, job_id, bot_id, deliver_chat=True, auto_heal=True):
+def set_link(db, job_id, bot_id, deliver_chat=True, auto_heal=True, thread_id=""):
     init_tables(db)
     if not bot_id:
         db.execute("DELETE FROM cron_links WHERE job_id=?", (job_id,))
         return
     db.execute(
-        "INSERT OR REPLACE INTO cron_links(job_id, bot_id, deliver_chat, auto_heal) VALUES(?,?,?,?)",
-        (job_id, bot_id, 1 if deliver_chat else 0, 1 if auto_heal else 0),
+        "INSERT OR REPLACE INTO cron_links(job_id, bot_id, deliver_chat, auto_heal, thread_id) VALUES(?,?,?,?,?)",
+        (job_id, bot_id, 1 if deliver_chat else 0, 1 if auto_heal else 0, str(thread_id or "")[:64]),
     )
 
 
@@ -340,6 +346,7 @@ def plan_cron_recoveries(home, db, *, max_24h=MAX_AUTO_HEALS_24H, cooldown_secs=
                 "job_name": job["name"],
                 "run_key": run_key,
                 "bot_id": bot_id,
+                "thread_id": str(info.get("thread_id") or "") if info else "",
                 "attempt": attempt_num,
                 "display_prompt": f"Auto-heal ({attempt_num}/{max_24h}) · {job['name']}",
                 "agent_prompt": agent_prompt,
@@ -430,10 +437,11 @@ def sync_linked_routines(home, db):
         turn_id = dup["id"] if dup else uuid.uuid4().hex
         if not dup:
             stamp = ts or time.time()
+            tid = str(info.get("thread_id") or "")
             db.execute(
-                """INSERT INTO turns(id,bot,prompt,reply,state,started,ended,activity,phase)
-                   VALUES(?,?,?,?,'done',?,?,'{}',?)""",
-                (turn_id, bot_id, job["name"], body, stamp, stamp, "Routine · " + job["name"]),
+                """INSERT INTO turns(id,bot,prompt,reply,state,started,ended,activity,phase,thread_id)
+                   VALUES(?,?,?,?,'done',?,?,'{}',?,?)""",
+                (turn_id, bot_id, job["name"], body, stamp, stamp, "Routine · " + job["name"], tid),
             )
             delivered += 1
         db.execute(
@@ -493,6 +501,12 @@ def routines_inventory(home, db, preferred_brief_job=""):
     ]
     links = get_links(db)
     jobs = list_jobs(home)
+    threads_by_bot = {}
+    try:
+        for tr in db.execute("SELECT id, bot, title FROM bot_threads WHERE archived=0 ORDER BY created ASC"):
+            threads_by_bot.setdefault(tr["bot"], []).append({"id": tr["id"], "title": tr["title"]})
+    except Exception:
+        pass
     day_cutoff = time.time() - 24 * 3600
     out = []
     for j in jobs:
@@ -508,10 +522,11 @@ def routines_inventory(home, db, preferred_brief_job=""):
                 "bot_id": link["bot_id"] if link else "",
                 "deliver_chat": link["deliver_chat"] if link else True,
                 "auto_heal": link.get("auto_heal", True) if link else True,
+                "thread_id": link.get("thread_id", "") if link else "",
                 "recoveries_24h": int(rec_24h or 0),
                 "suggested_bot_id": suggested,
                 "is_briefing": bool(preferred_brief_job and j["id"] == preferred_brief_job) or (not preferred_brief_job and bool(BRIEF_RE.search(j["name"]))),
             }
         )
     out.sort(key=lambda r: (0 if r["bot_id"] else 1, 0 if r["enabled"] else 1, -r["last_run_ts"]))
-    return {"jobs": out, "bots": bots, "briefing_job": preferred_brief_job}
+    return {"jobs": out, "bots": bots, "bot_threads": threads_by_bot, "briefing_job": preferred_brief_job}
