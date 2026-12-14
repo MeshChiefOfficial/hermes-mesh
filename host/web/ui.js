@@ -732,10 +732,13 @@ function renderDecisionCard(d,{compact=false,onChange}={}){
   };
   if(d.status==="open"){
     const acts=el("div","decision-actions");
-    for(const [idx,opt] of (d.options||[]).entries()){
+    const opts=Array.isArray(d.options)?d.options:[];
+    for(const [idx,opt] of opts.entries()){
       acts.append(button(opt,()=>finish("answer",opt),idx===0?"primary small":"small"));
     }
-    acts.append(button("Acknowledge",()=>finish("acknowledge","Acknowledged"),d.options?.length?"small":"primary small"));
+    if(!opts.some(o=>/^acknowledge$/i.test(String(o||"").trim()))){
+      acts.append(button("Acknowledge",()=>finish("acknowledge","Acknowledged"),opts.length?"small":"primary small"));
+    }
     acts.append(button("Dismiss",()=>finish("dismiss","Dismissed"),"ghost-btn small"));
     if(!compact){
       const findBot=id=>allBots().find(b=>b.id===id)||{id,name:d.bot_name||id,kind:"project"};
@@ -1527,10 +1530,13 @@ function board(){
         await api("/api/decisions",{action:act,id:d.id,answer:ans});
         lastView="";decisionsSig="";await loadDecisions();await refresh();board();
       };
-      for(const [idx,opt] of (d.options||[]).slice(0,2).entries()){
+      const kOpts=Array.isArray(d.options)?d.options.slice(0,2):[];
+      for(const [idx,opt] of kOpts.entries()){
         foot.append(button(opt,()=>answerDec("answer",opt),idx===0?"primary small":"small"));
       }
-      foot.append(button("Acknowledge",()=>answerDec("acknowledge","Acknowledged"),d.options?.length?"small":"primary small"));
+      if(!kOpts.some(o=>/^acknowledge$/i.test(String(o||"").trim()))){
+        foot.append(button("Acknowledge",()=>answerDec("acknowledge","Acknowledged"),kOpts.length?"small":"primary small"));
+      }
       card.append(foot);
       colNeeds.append(card);
     }
@@ -1778,22 +1784,8 @@ function draw(data){
             const msg=$("#message");
             if(msg){msg.value=txt;resize();$("#compose")?.requestSubmit?.();}
           };
-          // 1. Inline 1-tap Choice Buttons (open bot decisions OR numbered options in reply)
-          const openDec=(botDecisions||[]).find(d=>d.status==="open");
-          if(openDec&&Array.isArray(openDec.options)&&openDec.options.length){
-            const cCard=el("div","ag-choices-card");
-            cCard.append(el("div","ag-choices-title","Quick choice · "+openDec.title));
-            const row=el("div","ag-choices-row");
-            openDec.options.forEach((opt,idx)=>{
-              row.append(button(opt,async()=>{
-                await api("/api/decisions",{action:"answer",id:openDec.id,answer:opt});
-                decisionsSig="";
-                sendChoice('Decision answered: "'+openDec.title+'"\n\nChoice: '+opt);
-              },(idx===0?"primary ":"")+"small ag-choice-btn"));
-            });
-            cCard.append(row);
-            group.append(cCard);
-          }else if(/\b(choose (?:an option|one|between|from|which)|which (?:option|one|would you)|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from|a number)|reply with\b|select one|would you like|asking you to choose|kick off|which should (?:we|i)|want me to)\b/i.test(bodyText)){
+          // 1. Inline 1-tap Choice Buttons from the bot's latest numbered options (never blocked by stale decision cards)
+          if(/\b(choose (?:an option|one|between|from|which)|which (?:option|one|would you)|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from|a number)|reply with\b|select one|would you like|asking you to choose|kick off|which should (?:we|i)|want me to)\b/i.test(bodyText)){
             // Scan the trailing decision section first so earlier numbered lists in a long report don't drown out the choices.
             const tailText=bodyText.length>1200?bodyText.slice(-1200):bodyText;
             const rawMatches=[...tailText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-4])[.):]\s+([^\n]{4,160})/gi)];
@@ -1808,6 +1800,7 @@ function draw(data){
               const cCard=el("div","ag-choices-card");
               cCard.append(el("div","ag-choices-title","Tap to choose"));
               const row=el("div","ag-choices-row");
+              const openCronDecs=(botDecisions||[]).filter(d=>d.status==="open"&&/^scheduled task failed:/i.test(d.title||""));
               picked.forEach((m,idx)=>{
                 const num=m[1];
                 const clean=m[2]
@@ -1817,7 +1810,13 @@ function draw(data){
                   .replace(/\s+/g," ")
                   .trim()
                   .slice(0,68);
-                row.append(button(num+". "+clean,()=>sendChoice("Go with option "+num+": "+clean),(idx===0?"primary ":"")+"small ag-choice-btn"));
+                row.append(button(num+". "+clean,async()=>{
+                  for(const od of openCronDecs){
+                    try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Option "+num+": "+clean});}catch{}
+                  }
+                  if(openCronDecs.length)decisionsSig="";
+                  sendChoice("Go with option "+num+": "+clean);
+                },(idx===0?"primary ":"")+"small ag-choice-btn"));
               });
               cCard.append(row);
               group.append(cCard);
@@ -2690,7 +2689,8 @@ function inferPlanStep(stepLines,execBody,actList,phase,turnState){
 function stripToolMarkup(text,outcomes){
   let out=String(text||"")
     .replace(/<tool_(?:call|response)>[\s\S]*?(?:<\/tool_(?:call|response)>|$)/gi,"")
-    .replace(/\n*```(?:json)?\s*\{\s*"(?:reported_outcomes|outcomes)"[\s\S]*?```\n*/gi,"\n\n")
+    .replace(/\n*```(?:json|mesh-result)?\s*\{\s*"(?:reported_outcomes|outcomes|summary)"[\s\S]*?(?:```|$)\n*/gi,"\n\n")
+    .replace(/\n*\{\s*"(?:summary|reported_outcomes|outcomes)"\s*:[\s\S]*?"(?:outcomes|reported_outcomes)"\s*:\s*\[[\s\S]*?\]\s*\}\s*\n*/gi,"\n\n")
     .replace(/\n{3,}/g,"\n\n")
     .trim();
   // Strip redundant trailing outcome summary/detail paragraphs that are already shown in the collapsible "Reported outcomes" disclosure
