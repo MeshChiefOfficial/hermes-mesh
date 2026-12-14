@@ -24,7 +24,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
