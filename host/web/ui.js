@@ -198,6 +198,10 @@ function openMessageSheet(t, text, kind){
       msgSheetDlg.close();
       openThreadDialog({mode:"branch",branchTurn:t,branchText:cleanText});
     });
+    addAct("🤝","Assign to another bot",()=>{
+      msgSheetDlg.close();
+      openHandoffDialog(cleanText||t.prompt||"");
+    });
   }
 
   if(window.speechSynthesis&&cleanText.length>15){
@@ -2278,6 +2282,36 @@ async function deliver(bot,runState){
       }
     });
   }finally{inDelivery.delete(key);drawWaiting();}
+}
+function openHandoffDialog(seedText=""){
+  const dlg=$("#handoff-dialog"), form=$("#ho-form"), botSel=$("#ho-bot"), thIn=$("#ho-thread"), taskIn=$("#ho-task");
+  if(!dlg||!form||!botSel)return;
+  const curId=state.bot?.id||"";
+  const others=(state.bots||[]).filter(b=>b.id!==curId);
+  botSel.replaceChildren(...others.map(b=>new Option(b.name,b.id)));
+  thIn.value="";
+  taskIn.value=String(seedText||"").trim().slice(0,12000);
+  form.onsubmit=ev=>{
+    ev.preventDefault();
+    const to_bot=botSel.value;
+    const task=taskIn.value.trim();
+    const thread_title=thIn.value.trim();
+    if(!to_bot||!task)return;
+    action(async()=>{
+      const res=await api("/api/handoff",{
+        to_bot,
+        from_bot:state.bot?.name||"Owner",
+        thread_title,
+        task,
+      });
+      dlg.close();
+      const targetName=res?.handoff?.to_bot_name||"bot";
+      notice(res?.started?`Assigned & started on ${targetName}.`:`Queued for ${targetName} (will run as soon as it's idle).`);
+      await refresh();
+    });
+  };
+  if(!dlg.open)dlg.showModal();
+  setTimeout(()=>botSel.focus(),40);
 }
 function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=""}={}){
   const bot=state.bot;

@@ -115,6 +115,20 @@ def database(state):
             last_activity REAL NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS bot_threads_idx ON bot_threads(bot,archived,last_activity);
+        CREATE TABLE IF NOT EXISTS bot_handoffs(
+            id TEXT PRIMARY KEY,
+            from_bot TEXT NOT NULL DEFAULT '',
+            to_bot TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            thread_title TEXT NOT NULL DEFAULT '',
+            task TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            turn_id TEXT NOT NULL DEFAULT '',
+            depth INTEGER NOT NULL DEFAULT 1,
+            created REAL NOT NULL DEFAULT 0,
+            started REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS bot_handoffs_idx ON bot_handoffs(status,created);
     """)
     bt_columns = {r["name"] for r in db.execute("PRAGMA table_info(bot_threads)")}
     if "model" not in bt_columns:
@@ -3095,10 +3109,91 @@ class Desk:
         run["task"] = asyncio.create_task(self.run(bot, run, plan["agent_prompt"], None, [], False))
         return True
 
+    async def dispatch_handoffs(self):
+        if self.closing:
+            return False
+        rows = self.db.execute(
+            "SELECT * FROM bot_handoffs WHERE status='queued' ORDER BY created ASC LIMIT 12"
+        ).fetchall()
+        dispatched = False
+        for r in rows:
+            bot_id = r["to_bot"]
+            if bot_id in self.active or self.closing:
+                continue
+            brow = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
+            if not brow:
+                self.db.execute("UPDATE bot_handoffs SET status='failed' WHERE id=?", (r["id"],))
+                continue
+            bot = dict(brow)
+            now = time.time()
+            thread_id = str(r["thread_id"] or "").strip()[:64]
+            thread_title = str(r["thread_title"] or "").strip()[:48]
+            if not thread_id and thread_title:
+                trow = self.db.execute(
+                    "SELECT id FROM bot_threads WHERE bot=? AND lower(title)=? AND archived=0 LIMIT 1",
+                    (bot_id, thread_title.lower()),
+                ).fetchone()
+                if trow:
+                    thread_id = trow["id"]
+                else:
+                    thread_id = "th-" + uuid.uuid4().hex[:10]
+                    self.db.execute(
+                        "INSERT INTO bot_threads(id,bot,title,session,model,archived,created,last_activity) VALUES(?,?,?,NULL,'',0,?,?)",
+                        (thread_id, bot_id, thread_title, now, now),
+                    )
+            from_lbl = (r["from_bot"] or "Owner").strip()
+            task_txt = (r["task"] or "").strip()
+            display_prompt = f"🤝 Assigned from {from_lbl}:\n\n{task_txt}"
+            agent_prompt = (
+                f"[Bot-to-Bot Handoff from {from_lbl} · hop {int(r['depth'] or 1)}/1]\n"
+                "Execute this assigned task directly in your workspace and Browser Home. "
+                "Do NOT delegate back to the sender bot; if you hit a human-only blocker, ask the owner cleanly with numbered options.\n\n"
+                + task_txt
+            )
+            key = uuid.uuid4().hex
+            self.db.execute(
+                """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, bot_id, display_prompt, "working", f"Assigned from {from_lbl}", now, None, "", "handoff", None, None, key, None, thread_id),
+            )
+            if thread_id:
+                self.db.execute("UPDATE bot_threads SET last_activity=? WHERE id=?", (now, thread_id))
+            self.db.execute(
+                "UPDATE bot_handoffs SET status='running', turn_id=?, thread_id=?, started=? WHERE id=?",
+                (key, thread_id, now, r["id"]),
+            )
+            run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False, "source": "handoff", "thread_id": thread_id}
+            self.active[bot_id] = run
+            run["task"] = asyncio.create_task(self.run(bot, run, agent_prompt, None, [], False))
+            dispatched = True
+        return dispatched
+
+    async def handoff_api(self, req):
+        if req.method == "GET":
+            rows = [dict(r) for r in self.db.execute("SELECT * FROM bot_handoffs ORDER BY created DESC LIMIT 30")]
+            return web.json_response({"handoffs": rows})
+        body = await request_data(req)
+        to_ref = str(body.get("to_bot") or "").strip()[:120]
+        from_bot = str(body.get("from_bot") or "Owner").strip()[:80]
+        task_txt = str(body.get("task") or "").strip()[:16000]
+        thread_id = str(body.get("thread_id") or "").strip()[:64]
+        thread_title = str(body.get("thread_title") or "").strip()[:48]
+        if not to_ref or not task_txt:
+            raise web.HTTPBadRequest(text="Provide to_bot and task.")
+        try:
+            item = enqueue_handoff(self.db, to_ref, task_txt, from_bot=from_bot, thread_id=thread_id, thread_title=thread_title, depth=1)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        started_now = await self.dispatch_handoffs()
+        self.live.notify()
+        return web.json_response({"ok": True, "handoff": item, "started": bool(started_now)})
+
     async def _routine_loop(self):
         while not self.closing:
             try:
                 changed = bool(routines.sync_linked_routines(self.home, self.db))
+                if await self.dispatch_handoffs():
+                    changed = True
                 plans = routines.plan_cron_recoveries(self.home, self.db)
                 for plan in plans:
                     if await self.trigger_cron_recovery(plan):
@@ -3229,6 +3324,8 @@ def make_app(desk, origin):
             web.post("/api/mesh18/models", desk.mesh18_models),
             web.get("/api/meshchief/fleet", desk.meshchief_fleet_api),
             web.post("/api/meshchief/fleet", desk.meshchief_fleet_api),
+            web.get("/api/handoff", desk.handoff_api),
+            web.post("/api/handoff", desk.handoff_api),
             web.get("/api/mesh18/updates/check", desk.mesh18_updates_check),
             web.post("/api/mesh18/updates/apply", desk.mesh18_updates_apply),
             web.get("/api/mesh18/assets", desk.mesh18_assets),
@@ -3297,15 +3394,64 @@ def make_app(desk, origin):
     return app
 
 
+def enqueue_handoff(db, to_bot_ref, task, from_bot="", thread_id="", thread_title="", depth=1):
+    """Validate guardrails and enqueue a bot-to-bot (or owner-to-bot) handoff."""
+    if int(depth or 1) > 1:
+        raise ValueError("Handoff hop limit reached (max 1 hop to prevent loops).")
+    ref = str(to_bot_ref or "").strip()
+    if not ref:
+        raise ValueError("Target bot name or ID is required.")
+    task_txt = str(task or "").strip()[:16000]
+    if not task_txt:
+        raise ValueError("Task instructions cannot be empty.")
+    rows = db.execute("SELECT id, name FROM bots").fetchall()
+    target = None
+    ref_low = ref.lower()
+    for r in rows:
+        if r["id"].lower() == ref_low or (r["name"] or "").strip().lower() == ref_low:
+            target = r
+            break
+    if not target:
+        for r in rows:
+            if ref_low in (r["name"] or "").strip().lower() or ref_low in r["id"].lower():
+                target = r
+                break
+    if not target:
+        avail = ", ".join((r["name"] or r["id"]) for r in rows[:12])
+        raise ValueError(f"Unknown target bot '{ref}'. Available bots: {avail}")
+    from_lbl = str(from_bot or "").strip()[:80]
+    if from_lbl and from_lbl.lower() in (target["id"].lower(), (target["name"] or "").strip().lower()):
+        raise ValueError("Cannot hand off a task to the same bot.")
+    now = time.time()
+    if from_lbl and from_lbl.lower() != "owner":
+        recent = db.execute(
+            "SELECT COUNT(*) FROM bot_handoffs WHERE lower(from_bot)=? AND created>?",
+            (from_lbl.lower(), now - 3600),
+        ).fetchone()[0]
+        if recent >= 8:
+            raise ValueError("Rate limit reached: max 8 bot-to-bot handoffs per hour per source bot.")
+    hid = "ho-" + uuid.uuid4().hex[:10]
+    db.execute(
+        """INSERT INTO bot_handoffs(id,from_bot,to_bot,thread_id,thread_title,task,status,turn_id,depth,created,started)
+           VALUES(?,?,?,?,?,?,'queued','',?,?,0)""",
+        (hid, from_lbl or "Owner", target["id"], str(thread_id or "").strip()[:64], str(thread_title or "").strip()[:48], task_txt, int(depth or 1), now),
+    )
+    return {"id": hid, "from_bot": from_lbl or "Owner", "to_bot": target["id"], "to_bot_name": target["name"], "thread_title": str(thread_title or "").strip()[:48], "status": "queued"}
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(prog="hermes-mesh")
     p.add_argument(
-        "command", choices=["serve", "pair", "devices", "revoke", "doctor", "capabilities", "version", "ext"]
+        "command", choices=["serve", "pair", "devices", "revoke", "doctor", "capabilities", "version", "ext", "assign"]
     )
     p.add_argument("device", nargs="?")
     p.add_argument("extra", nargs="*")
     p.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output where supported")
+    p.add_argument("--task", default="", help="Task instructions for assign")
+    p.add_argument("--task-file", default="", dest="task_file", help="Read task instructions from file")
+    p.add_argument("--from", default="", dest="from_bot", help="Source bot name for assign")
+    p.add_argument("--thread", default="", dest="thread_title", help="Target sub-thread name (optional)")
     args = p.parse_args()
     if args.command == "version":
         print(VERSION)
@@ -3319,6 +3465,26 @@ def main():
         .expanduser()
         .resolve()
     )
+    if args.command == "assign":
+        target_ref = (args.device or "").strip()
+        task_txt = (args.task or "").strip()
+        if not task_txt and args.task_file:
+            task_txt = Path(args.task_file).expanduser().read_text(encoding="utf-8", errors="ignore").strip()
+        if not task_txt and args.extra:
+            task_txt = " ".join(args.extra).strip()
+        if not target_ref or not task_txt:
+            p.error('Usage: hermes-mesh assign "<BotName>" --task "<instructions>" [--from "<SourceBot>"] [--thread "<ThreadName>"]')
+        with contextlib.closing(database(state)) as db:
+            try:
+                item = enqueue_handoff(db, target_ref, task_txt, from_bot=args.from_bot or "Agent", thread_title=args.thread_title)
+                db.commit()
+            except ValueError as exc:
+                raise SystemExit(f"assign failed: {exc}") from exc
+        if args.as_json:
+            print(json.dumps({"ok": True, "handoff": item}, indent=2))
+        else:
+            print(f"Assigned to {item['to_bot_name']} ({item['to_bot']}) · handoff={item['id']} (queued — bot will pick up automatically)")
+        return
     if args.command == "ext":
         mgr = extensions.ExtensionManager(state)
         sub = (args.device or "list").lower()
