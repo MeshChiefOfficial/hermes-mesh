@@ -336,26 +336,12 @@ def install(handles):
     releases.mkdir(exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix=VERSION + "-", dir=releases))
     try:
-        for f in (
-            "desk.py",
-            "companion.py",
-            "extensions.py",
-            "studio.py",
-            "receipts.py",
-            "routines.py",
-            "voice_worker.py",
-            "bridge.py",
-            "desk_io.py",
-            "meshchief_browser.py",
-            "meshchief_mcp.py",
-            "reply_media.py",
-            "requirements.txt",
-        ):
-            shutil.copy2(SRC / f, target / f)
-        shutil.copytree(SRC / "web", target / "web")
-        shutil.copytree(SRC / "plugins", target / "plugins")
-        if (SRC / "starter_extensions").is_dir():
-            shutil.copytree(SRC / "starter_extensions", target / "starter_extensions")
+        for item in SRC.iterdir():
+            if item.is_file() and (item.suffix in (".py", ".md") or item.name == "requirements.txt"):
+                shutil.copy2(item, target / item.name)
+        for dname in ("web", "plugins", "starter_extensions", "guides", "mobile-template", "extension-templates"):
+            if (SRC / dname).is_dir():
+                shutil.copytree(SRC / dname, target / dname)
         write(target / "plugins" / NAME / "mesh-host-state", str(STATE))
         import importlib.util
 
