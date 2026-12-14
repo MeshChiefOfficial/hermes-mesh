@@ -1844,7 +1844,7 @@ function draw(data){
           const isHumanOnly=/code:control_refused|code:protected_control|human-only|requires manual interaction|refused browser control/.test(low);
           const isConnectPending=/code:connect_pending|waiting for allow for/.test(low);
           const isAuthNeeded=!isHumanOnly&&!isApprovalReq&&/auth_required|not signed in|signed out|logged out|session expired|401 unauthorized|please sign in to|needs you to sign in|need(?:s)? your (?:login|password|credentials|2fa|verification)|don['’]t have (?:your |the )?(?:login|sign-?in|account )?credentials|no (?:saved )?credentials|can['’]t sign in|cannot sign in|unable to sign in|(?:sign|log) in (?:manually|first|yourself)|blocked by (?:a )?captcha|solve (?:the )?captcha|verify your account to continue/.test(low);
-          const wantsUploadsOrAuto=/enable uploads|agentuploads|uploads.*false|auto_publish|let it run|approval=ask|approval_mode/.test(low);
+          const wantsUploadsOrAuto=/enable uploads|turn on uploads|agent[_ ]?uploads['":=\s]+false|uploads\s+(?:are\s+)?(?:off|disabled|false)|upload_auto_approve['":=\s]+false|approval[_ ]?mode['":=\s]+['"]?ask\b|approval=ask\b|switch(?:ed)?\s+to\s+auto_publish/.test(low);
           const isOffline=/meshchief_unreachable|econnrefused|pc helper offline|connect_timeout|device.*offline/.test(low);
           const isProRequired=/code:pro_required|requires meshchief pro|is a meshchief pro feature/.test(low);
           const isRemoteAdminOff=/code:remote_admin_disabled|full fleet control is off/.test(low);
