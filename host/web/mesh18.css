@@ -3071,3 +3071,118 @@ dialog.m18-dialog {
   background: rgba(255, 255, 255, 0.03) !important;
   border: 1px solid rgba(148, 163, 184, 0.16) !important;
 }
+
+/* === Fix Agent tab header flex overflow (never bleed over expand/close buttons) === */
+#agent-preview .agent-preview-main {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+}
+#agent-preview #expand-agent-tab {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  padding: 2px 0 !important;
+}
+#agent-preview #expand-agent-tab > span:first-of-type {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1px !important;
+  text-align: left !important;
+}
+#agent-preview #expand-agent-tab > span:last-of-type {
+  flex: none !important;
+  display: grid !important;
+  place-items: center !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 7px !important;
+  color: var(--muted, #94a3b8) !important;
+}
+#agent-preview #expand-agent-tab:hover > span:last-of-type {
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: #f8fafc !important;
+}
+#agent-preview #agent-preview-handoff,
+#agent-preview #hide-agent-tab {
+  flex: none !important;
+}
+
+/* === Redesign SPECIAL BOTS (System / Builder) compact tiles in left sidebar === */
+#home-studio.special-bots {
+  padding: 10px !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.025) !important;
+  border: 1px solid rgba(148, 163, 184, 0.14) !important;
+}
+#home-studio .section-bar {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  margin: 0 0 8px !important;
+  padding: 0 2px !important;
+}
+#home-studio .studio-grid-2 {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+#home-studio .studio-grid-2 .bot-row-wrap {
+  min-width: 0 !important;
+}
+#home-studio .studio-grid-2 .bot-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 8px 10px !important;
+  min-height: 40px !important;
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(148, 163, 184, 0.16) !important;
+  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease !important;
+}
+#home-studio .studio-grid-2 .bot-row:hover {
+  background: rgba(139, 92, 246, 0.12) !important;
+  border-color: rgba(139, 92, 246, 0.42) !important;
+}
+#home-studio .studio-grid-2 .bot-row .avatar,
+#home-studio .studio-grid-2 .bot-row .bot-icon {
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  border-radius: 8px !important;
+  flex: none !important;
+}
+#home-studio .studio-grid-2 .bot-row .bot-copy {
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  overflow: hidden !important;
+}
+#home-studio .studio-grid-2 .bot-row .bot-name,
+#home-studio .studio-grid-2 .bot-row strong {
+  display: block !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  color: #f1f5f9 !important;
+  background: none !important;
+  border: 0 !important;
+  padding: 0 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+#home-studio .studio-grid-2 .bot-row .sub,
+#home-studio .studio-grid-2 .bot-row small,
+#home-studio .studio-grid-2 .bot-row .star-btn,
+#home-studio .studio-grid-2 .bot-row .role-tag {
+  display: none !important;
+}
