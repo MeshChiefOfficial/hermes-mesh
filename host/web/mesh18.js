@@ -109,8 +109,8 @@
           ${approvals ? `<button type="button" class="m18-bar-btn is-danger" data-act="approvals">${approvals} pending</button>` : ''}
           ${failed ? `<button type="button" class="m18-bar-btn is-danger" data-act="failed">${failed} failed</button>` : ''}
         </div>
-        <button type="button" class="m18-bar-btn m18-mc-pill ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc" title="MeshChief browser fleet">
-          <span>${mcLabel}${mcOk ? ' ✓' : ''}</span>
+        <button type="button" class="m18-bar-btn m18-mc-pill ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc" title="MeshChief Fleet &amp; Settings">
+          <span>${mcLabel}${mcOk ? ' ✓ ⚙' : ' ⚙'}</span>
         </button>
       </div>
       <div class="m18-quick-grid" role="toolbar" aria-label="Workspace shortcuts">
@@ -618,25 +618,31 @@
           <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Setup guide</a>
         </div>
       ` : `
-        <p class="m18-cron-meta"><b>MeshChief is installed and signed in.</b> Manage which paired computers Hermes Mesh can use, opt-in encrypted cookie failover sync, and default bot rights right here:</p>
-        <div id="m18-fleet-box" class="fleet-prefs-body" style="padding:10px 0 6px;border-top:1px solid var(--line,rgba(148,163,184,.16))">
-          <div id="m18-fl-hosts" class="fleet-hosts-list"><small class="note">Loading paired computers…</small></div>
-          <label class="fleet-host-row" style="margin-top:4px">
-            <input type="checkbox" id="m18-fl-cookies">
-            <span class="fleet-host-name">Encrypted cookie failover sync (Pro · opt-in)<br><small class="note" style="font-weight:400">Allows backing up &amp; injecting profile session cookies when failing over to a backup PC.</small></span>
+        <p class="m18-cron-meta">Manage paired computers, opt-in encrypted cookie failover sync, and default bot browser rights.</p>
+        <div id="m18-fleet-box" class="m18-fleet-modal-body">
+          <div class="m18-fl-sec-lbl">Paired computers</div>
+          <div id="m18-fl-hosts" class="m18-fl-hosts"><small class="note">Loading paired computers…</small></div>
+          <label class="m18-fl-toggle-row">
+            <div class="m18-fl-toggle-copy">
+              <strong>Encrypted cookie failover sync <span class="m18-pro-tag">Pro</span></strong>
+              <small>Opt-in: backs up &amp; injects profile session cookies when failing over to a backup PC.</small>
+            </div>
+            <input type="checkbox" id="m18-fl-cookies" class="m18-switch">
           </label>
-          <div class="fleet-defaults-grid">
-            <label><span>Default primary PC</span><select id="m18-fl-primary"></select></label>
-            <label><span>Default backup PC</span><select id="m18-fl-backup"></select></label>
-            <label><span>Default browser mode</span><select id="m18-fl-bmode"><option value="interactive">Interactive (MeshChief live)</option><option value="headless">Headless (Fast scrape)</option></select></label>
-            <label><span>Default approvals</span><select id="m18-fl-approval"><option value="auto_publish">Auto-publish (ask on pay/pass)</option><option value="ask">Ask before posting</option><option value="autonomous">Autonomous free reign</option></select></label>
+          <div class="m18-fl-sec-lbl">Global bot defaults</div>
+          <div class="m18-fl-grid-2">
+            <label><span>Primary computer</span><select id="m18-fl-primary"></select></label>
+            <label><span>Backup computer</span><select id="m18-fl-backup"></select></label>
+            <label><span>Browser mode</span><select id="m18-fl-bmode"><option value="interactive">Interactive (Live)</option><option value="headless">Headless (Fast scrape)</option></select></label>
+            <label><span>Action approvals</span><select id="m18-fl-approval"><option value="auto_publish">Auto-publish</option><option value="ask">Ask before posting</option><option value="autonomous">Autonomous</option></select></label>
           </div>
-          <small id="m18-fl-status" class="note" role="status"></small>
-        </div>
-        <div class="m18-cron-actions" style="margin-top:8px">
-          <button type="button" class="small primary" id="m18-open-active-browser">Open Browser &amp; Tabs</button>
-          <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Hermes + MeshChief guide</a>
-          <a class="m18-pill" href="${esc(url)}" target="_blank" rel="noopener">Downloads</a>
+          <div class="m18-fl-foot">
+            <small id="m18-fl-status" class="note" role="status"></small>
+            <div class="m18-fl-links">
+              <a href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Setup guide ↗</a>
+              <a href="${esc(url)}" target="_blank" rel="noopener">Downloads ↗</a>
+            </div>
+          </div>
         </div>
       `}
     `;
@@ -652,8 +658,10 @@
         const save = async patch => {
           if (st) st.textContent = 'Saving…';
           try {
-            const res = await fetch('/api/meshchief/fleet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }).then(r => r.json());
-            if (st) st.textContent = 'Saved' + (res.sync_notes?.length ? ' · ' + res.sync_notes.join(', ') : '.');
+            const r = await fetch('/api/meshchief/fleet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+            if (!r.ok) throw new Error(await r.text());
+            const res = await r.json();
+            if (st) st.textContent = 'Saved ✓' + (res.sync_notes?.length ? ' · ' + res.sync_notes.join(', ') : '');
           } catch (e) { if (st) st.textContent = 'Save failed: ' + (e.message || 'error'); }
         };
         if (hBox) {
@@ -661,14 +669,19 @@
           hosts.forEach(h => {
             const key = h.isLocal ? 'local' : (h.name || h.id);
             const row = document.createElement('label');
-            row.className = 'fleet-host-row';
-            const cb = document.createElement('input');
-            cb.type = 'checkbox'; cb.checked = allowed[key] !== false;
-            cb.onchange = () => { allowed[key] = cb.checked; save({ allowed_hosts: allowed }); };
+            row.className = 'm18-fl-host-row';
+            const left = document.createElement('div');
+            left.className = 'm18-fl-host-left';
             const dot = document.createElement('span'); dot.className = 'm18-desk-dot' + (h.online ? ' is-on' : '');
-            const nm = document.createElement('span'); nm.className = 'fleet-host-name'; nm.textContent = h.name + (h.isLocal ? ' (this server)' : '');
-            const bg = document.createElement('small'); bg.className = 'note'; bg.textContent = h.online ? 'Online' : 'Offline';
-            row.append(cb, dot, nm, bg);
+            const copy = document.createElement('div');
+            const nm = document.createElement('strong'); nm.textContent = h.name + (h.isLocal ? ' (this server)' : '');
+            const bg = document.createElement('small'); bg.textContent = h.online ? 'Online · Allowed' : 'Offline';
+            copy.append(nm, bg);
+            left.append(dot, copy);
+            const cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.className = 'm18-switch'; cb.checked = allowed[key] !== false;
+            cb.onchange = () => { allowed[key] = cb.checked; bg.textContent = (h.online ? 'Online' : 'Offline') + (cb.checked ? ' · Allowed' : ' · Blocked'); save({ allowed_hosts: allowed }); };
+            row.append(left, cb);
             hBox.append(row);
           });
         }

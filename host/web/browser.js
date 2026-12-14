@@ -154,6 +154,8 @@ const agentTab = (() => {
         bLive.onclick = e => {
           e.stopPropagation();
           if (!isHeadless) return;
+          botSettings = { ...(botSettings || {}), browser_mode: "interactive" };
+          renderTabsBar();
           load({action: "save_settings", browser_mode: "interactive"});
           notice("Switched to 🌐 Interactive live browser.");
         };
@@ -164,6 +166,8 @@ const agentTab = (() => {
         bHead.onclick = e => {
           e.stopPropagation();
           if (isHeadless) return;
+          botSettings = { ...(botSettings || {}), browser_mode: "headless" };
+          renderTabsBar();
           load({action: "save_settings", browser_mode: "headless"});
           notice("Switched to ⚡ Headless fast-scrape mode.");
         };

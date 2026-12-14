@@ -576,24 +576,32 @@ function makeAvatar(bot){
   return av;
 }
 function makeBotRow(b,subtitle,extraCls="",showStar=false,badgeText=""){
+  const isWorking=b.state==="working"||b.state==="running";
   const needsAttn=!!(b.unread||b.open_decisions||b.permissions);
-  const row=button("",()=>select(b),("bot-row "+extraCls+(needsAttn?" has-unread":"")).trim());
+  const row=button("",()=>select(b),("bot-row "+extraCls+(needsAttn?" has-unread":"")+(isWorking?" is-working":"")).trim());
   if(state.bot?.id===b.id)row.setAttribute("aria-current","true");
   const av=makeAvatar(b);
   const copy=el("span","row-copy");
-  copy.append(el("strong","",b.name));
+  const nameLine=el("strong","",b.name);
+  copy.append(nameLine);
   const metaParts=[];
+  if(isWorking)metaParts.push("Working…");
   if(b.permissions)metaParts.push("Needs approval");
   if(b.open_decisions)metaParts.push(b.open_decisions+" "+(b.open_decisions===1?"decision":"decisions"));
   if(b.unread)metaParts.push(b.unread+" new");
   const subText=metaParts.length?metaParts.join(" · "):subtitle;
   if(subText)copy.append(el("small","",subText));
   row.append(av,copy);
+  if(isWorking){
+    const wPill=el("span","working-pill");
+    wPill.append(el("span","wp-dot"),el("span","","Live"));
+    row.append(wPill);
+  }
   if(badgeText)row.append(el("span","special-badge",badgeText));
   const totalCount=(b.unread||0)+(b.open_decisions||0)+(b.permissions||0);
   if(totalCount)row.append(el("span","count-badge"+((b.open_decisions||b.permissions)&&!b.unread?" dec":""),String(totalCount)));
   if(!showStar)return row;
-  const wrap=el("div","bot-row-wrap");
+  const wrap=el("div","bot-row-wrap"+(isWorking?" is-working":""));
   const star=el("button","star-btn"+(b.starred?" starred":""));
   star.type="button";
   star.append(svgIcon("star"));

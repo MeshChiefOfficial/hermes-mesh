@@ -78,6 +78,8 @@ def save_app_settings(state_dir, updates, allowed_models=None):
         if theme not in ("auto", "dark", "light"):
             raise ValueError("Theme must be auto, dark, or light.")
         current["theme_default"] = theme
+    if "meshchief_fleet" in updates and isinstance(updates["meshchief_fleet"], dict):
+        current["meshchief_fleet"] = updates["meshchief_fleet"]
     if "briefing_job" in updates:
         current["briefing_job"] = str(updates["briefing_job"] or "")[:120]
     path = Path(state_dir) / "app_settings.json"
