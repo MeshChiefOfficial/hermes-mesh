@@ -847,7 +847,7 @@
 
       const strip = document.createElement('div');
       strip.id = 'm18-thread-strip';
-      strip.className = 'm18-thread-strip';
+      strip.className = 'm18-thread-strip is-collapsed';
       strip.innerHTML = `
         <input id="m18-thread-search" type="search" placeholder="Filter thread…">
         <button type="button" class="m18-pill active" data-f="all">All</button>
@@ -857,9 +857,39 @@
         <button type="button" id="m18-export-btn" class="m18-pill" title="Export thread Markdown">Export</button>
       `;
       thread.parentNode.insertBefore(strip, thread);
+      const syncFilterToggle = () => {
+        const btn = document.getElementById('m18-filter-toggle');
+        if (!btn) return;
+        const active = !!(state.threadQuery || (state.threadFilter && state.threadFilter !== 'all'));
+        btn.classList.toggle('is-active', active);
+        btn.classList.toggle('is-open', !strip.classList.contains('is-collapsed'));
+      };
+      const mountFilterBtn = () => {
+        const ts = document.getElementById('thread-strip');
+        if (!ts || document.getElementById('m18-filter-toggle')) return;
+        const btn = document.createElement('button');
+        btn.id = 'm18-filter-toggle';
+        btn.type = 'button';
+        btn.className = 'm18-filter-toggle';
+        btn.innerHTML = '🔍 <span>Filter</span>';
+        btn.title = 'Filter or export this thread';
+        btn.onclick = () => {
+          strip.classList.toggle('is-collapsed');
+          syncFilterToggle();
+          if (!strip.classList.contains('is-collapsed')) {
+            strip.querySelector('#m18-thread-search')?.focus();
+          }
+        };
+        ts.appendChild(btn);
+        syncFilterToggle();
+      };
+      mountFilterBtn();
+      const tsEl = document.getElementById('thread-strip');
+      if (tsEl) new MutationObserver(() => mountFilterBtn()).observe(tsEl, { childList: true });
       strip.querySelector('#m18-thread-search').oninput = e => {
         state.threadQuery = e.target.value.trim().toLowerCase();
         applyThreadFilter();
+        syncFilterToggle();
       };
       strip.onclick = e => {
         const f = e.target.closest('[data-f]');
@@ -867,6 +897,7 @@
           state.threadFilter = f.dataset.f;
           strip.querySelectorAll('[data-f]').forEach(b => b.classList.toggle('active', b === f));
           applyThreadFilter();
+          syncFilterToggle();
         }
         if (e.target.id === 'm18-export-btn' && state.currentBot) {
           window.open(`/api/mesh18/bots/${encodeURIComponent(state.currentBot)}/export`, '_blank');

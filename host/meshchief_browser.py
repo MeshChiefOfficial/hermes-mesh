@@ -1587,6 +1587,43 @@ class ResearchTabs:
                         row = self.row(bot)
                         if row and row["tab"] == tid:
                             self.db.execute("DELETE FROM research_tabs WHERE bot=?", (bot,))
+                elif data.get("action") == "headless_fetch" or (data.get("action") == "new_tab_on_host" and str(data.get("mode") or "").lower() == "headless"):
+                    raw_url = str(data.get("url") or "").strip()
+                    if not raw_url:
+                        raw_url = "https://www.google.com"
+                    if not re.match(r"^https?://", raw_url, re.I):
+                        raw_url = "https://" + raw_url
+                    import aiohttp as _aiohttp, html as _html
+                    from urllib.parse import urlparse as _urlparse
+                    h_store = getattr(self, "_headless_last", None)
+                    if h_store is None:
+                        h_store = {}
+                        self._headless_last = h_store
+                    try:
+                        timeout = _aiohttp.ClientTimeout(total=12)
+                        headers = {"User-Agent": "Mozilla/5.0 (compatible; MeshChief-Headless/1.0)"}
+                        async with _aiohttp.ClientSession(timeout=timeout, headers=headers) as sess:
+                            async with sess.get(raw_url, allow_redirects=True) as resp:
+                                body = await resp.text(errors="replace")
+                                final_url = str(resp.url)
+                                status_code = resp.status
+                        m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+                        title = _html.unescape(re.sub(r"\s+", " ", m_title.group(1)).strip()) if m_title else (_urlparse(final_url).netloc or final_url)
+                        cleaned = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", body, flags=re.I | re.S)
+                        cleaned = _html.unescape(re.sub(r"<[^>]+>", " ", cleaned))
+                        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+                        h_store[bot] = {
+                            "url": final_url,
+                            "host": _urlparse(final_url).netloc or final_url,
+                            "title": title[:160],
+                            "status": status_code,
+                            "snippet": cleaned[:700],
+                            "fetchedAt": time.time(),
+                        }
+                        extra["headless"] = h_store[bot]
+                        extra["headless_ok"] = True
+                    except Exception as exc:
+                        raise BrowserError(f"Headless fetch failed: {exc}") from exc
                 elif data.get("action") in ("new_tab_on_host", "move_tab"):
                     is_move = data.get("action") == "move_tab"
                     target_host = str(data.get("targetHost") or data.get("host") or "").strip()
@@ -1719,6 +1756,8 @@ class ResearchTabs:
             extra["tabs"] = await self.live_tabs(bot)
         extra["hosts"] = await self.live_hosts()
         extra["settings"] = self.get_settings(bot)
+        if "headless" not in extra:
+            extra["headless"] = getattr(self, "_headless_last", {}).get(bot)
         control = self.current_control(bot)
         details = None
         if control:

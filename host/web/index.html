@@ -81,6 +81,10 @@
         <button type="button" id="agent-new-tab-btn" class="agent-new-tab-btn" title="Open a new tab on any computer">+ Tab</button>
       </div>
       <form id="agent-new-tab-bar" class="agent-new-tab-bar" hidden>
+        <select id="agent-new-tab-mode" aria-label="Tab mode">
+          <option value="interactive">🌐 Live tab</option>
+          <option value="headless">⚡ Headless</option>
+        </select>
         <select id="agent-new-tab-host" aria-label="Computer for new tab"></select>
         <input id="agent-new-tab-url" type="text" placeholder="https://x.com or google.com…" autocomplete="off">
         <button type="submit" class="primary small">Open</button>
@@ -108,6 +112,16 @@
           <p id="agent-tab-status" class="agent-stamp" role="status"></p>
         </div>
         <div class="agent-frame-wrap">
+          <div id="agent-headless-card" class="agent-headless-card" hidden>
+            <div class="ahc-head">
+              <span class="ahc-badge">⚡ Headless scrape</span>
+              <span id="agent-headless-status" class="ahc-status"></span>
+              <button type="button" id="agent-headless-close" class="ghost-btn small">Show live tab</button>
+            </div>
+            <strong id="agent-headless-title" class="ahc-title"></strong>
+            <small id="agent-headless-url" class="ahc-url"></small>
+            <p id="agent-headless-snippet" class="ahc-snippet"></p>
+          </div>
           <img id="agent-frame" hidden alt="Current view of the agent’s MeshChief tab">
         </div>
       </section>
