@@ -3553,7 +3553,10 @@ def main():
         else:
             p.error("Usage: hermes-mesh ext <list|doctor|enable|disable|rollback|install|export-store> [args]")
         return
-    config = json.loads((state / "config.json").read_text())
+    cfg_path = state / "config.json"
+    if not cfg_path.is_file():
+        sys.exit("Hermes Mesh is not set up yet. Run `hermes mesh open` or `hermes mesh setup` first.")
+    config = json.loads(cfg_path.read_text())
     origin = config["origin"]
     if args.command == "serve":
         desk = Desk(state, Path(config["home"]), config["hermes"])
