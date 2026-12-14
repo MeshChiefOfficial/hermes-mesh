@@ -618,8 +618,22 @@
           <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Setup guide</a>
         </div>
       ` : `
-        <p class="m18-cron-meta"><b>MeshChief is installed and signed in on this host.</b> Each project bot automatically uses an isolated persistent profile (<code>Bot: &lt;name&gt;</code>) with per-bot staging uploads and failover settings.</p>
-        <div class="m18-cron-actions">
+        <p class="m18-cron-meta"><b>MeshChief is installed and signed in.</b> Manage which paired computers Hermes Mesh can use, opt-in encrypted cookie failover sync, and default bot rights right here:</p>
+        <div id="m18-fleet-box" class="fleet-prefs-body" style="padding:10px 0 6px;border-top:1px solid var(--line,rgba(148,163,184,.16))">
+          <div id="m18-fl-hosts" class="fleet-hosts-list"><small class="note">Loading paired computers…</small></div>
+          <label class="fleet-host-row" style="margin-top:4px">
+            <input type="checkbox" id="m18-fl-cookies">
+            <span class="fleet-host-name">Encrypted cookie failover sync (Pro · opt-in)<br><small class="note" style="font-weight:400">Allows backing up &amp; injecting profile session cookies when failing over to a backup PC.</small></span>
+          </label>
+          <div class="fleet-defaults-grid">
+            <label><span>Default primary PC</span><select id="m18-fl-primary"></select></label>
+            <label><span>Default backup PC</span><select id="m18-fl-backup"></select></label>
+            <label><span>Default browser mode</span><select id="m18-fl-bmode"><option value="interactive">Interactive (MeshChief live)</option><option value="headless">Headless (Fast scrape)</option></select></label>
+            <label><span>Default approvals</span><select id="m18-fl-approval"><option value="auto_publish">Auto-publish (ask on pay/pass)</option><option value="ask">Ask before posting</option><option value="autonomous">Autonomous free reign</option></select></label>
+          </div>
+          <small id="m18-fl-status" class="note" role="status"></small>
+        </div>
+        <div class="m18-cron-actions" style="margin-top:8px">
           <button type="button" class="small primary" id="m18-open-active-browser">Open Browser &amp; Tabs</button>
           <a class="m18-pill" href="https://meshchief.com/hermes/" target="_blank" rel="noopener">Hermes + MeshChief guide</a>
           <a class="m18-pill" href="${esc(url)}" target="_blank" rel="noopener">Downloads</a>
@@ -627,6 +641,61 @@
       `}
     `;
     dlg.querySelector('.dismiss').onclick = () => dlg.close();
+    if (installed && signedIn) {
+      fetch('/api/meshchief/fleet', { cache: 'no-store' }).then(r => r.json()).then(data => {
+        const fl = data.fleet || {}, hosts = data.hosts || [];
+        const hBox = dlg.querySelector('#m18-fl-hosts'), st = dlg.querySelector('#m18-fl-status');
+        const pSel = dlg.querySelector('#m18-fl-primary'), bSel = dlg.querySelector('#m18-fl-backup');
+        const bmSel = dlg.querySelector('#m18-fl-bmode'), apSel = dlg.querySelector('#m18-fl-approval');
+        const ck = dlg.querySelector('#m18-fl-cookies');
+        const allowed = fl.allowed_hosts || {};
+        const save = async patch => {
+          if (st) st.textContent = 'Saving…';
+          try {
+            const res = await fetch('/api/meshchief/fleet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }).then(r => r.json());
+            if (st) st.textContent = 'Saved' + (res.sync_notes?.length ? ' · ' + res.sync_notes.join(', ') : '.');
+          } catch (e) { if (st) st.textContent = 'Save failed: ' + (e.message || 'error'); }
+        };
+        if (hBox) {
+          hBox.innerHTML = hosts.length ? '' : '<small class="note">No paired MeshChief computers detected yet.</small>';
+          hosts.forEach(h => {
+            const key = h.isLocal ? 'local' : (h.name || h.id);
+            const row = document.createElement('label');
+            row.className = 'fleet-host-row';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.checked = allowed[key] !== false;
+            cb.onchange = () => { allowed[key] = cb.checked; save({ allowed_hosts: allowed }); };
+            const dot = document.createElement('span'); dot.className = 'm18-desk-dot' + (h.online ? ' is-on' : '');
+            const nm = document.createElement('span'); nm.className = 'fleet-host-name'; nm.textContent = h.name + (h.isLocal ? ' (this server)' : '');
+            const bg = document.createElement('small'); bg.className = 'note'; bg.textContent = h.online ? 'Online' : 'Offline';
+            row.append(cb, dot, nm, bg);
+            hBox.append(row);
+          });
+        }
+        const fill = (sel, incNone, val) => {
+          if (!sel) return;
+          sel.innerHTML = '';
+          if (incNone) sel.append(new Option('None (no failover)', ''));
+          hosts.forEach(h => sel.append(new Option(h.name + (h.isLocal ? ' (server)' : '') + (h.online ? '' : ' · offline'), h.isLocal ? '' : (h.name || h.id))));
+          sel.value = val || '';
+        };
+        fill(pSel, false, fl.default_primary_host);
+        fill(bSel, true, fl.default_backup_host);
+        if (bmSel) bmSel.value = fl.default_browser_mode || 'interactive';
+        if (apSel) apSel.value = fl.default_approval_mode || 'auto_publish';
+        if (ck) { ck.checked = !!fl.allow_cookie_sync; ck.onchange = () => save({ allow_cookie_sync: ck.checked }); }
+        const onChg = () => save({
+          default_primary_host: pSel?.value || '',
+          default_backup_host: bSel?.value || '',
+          default_browser_mode: bmSel?.value || 'interactive',
+          default_approval_mode: apSel?.value || 'auto_publish',
+        });
+        if (pSel) pSel.onchange = onChg;
+        if (bSel) bSel.onchange = onChg;
+        if (bmSel) bmSel.onchange = onChg;
+        if (apSel) apSel.onchange = onChg;
+      }).catch(() => {});
+    }
     const openBr = dlg.querySelector('#m18-open-active-browser');
     if (openBr) openBr.onclick = () => {
       dlg.close();

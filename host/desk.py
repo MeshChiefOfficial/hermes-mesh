@@ -1192,17 +1192,40 @@ class Desk:
             "allowed_hosts": fleet.get("allowed_hosts") if isinstance(fleet.get("allowed_hosts"), dict) else {},
             "default_primary_host": str(fleet.get("default_primary_host") or ""),
             "default_backup_host": str(fleet.get("default_backup_host") or ""),
+            "default_browser_mode": str(fleet.get("default_browser_mode") or "interactive"),
             "default_access_mode": str(fleet.get("default_access_mode") or "act"),
             "default_approval_mode": str(fleet.get("default_approval_mode") or "auto_publish"),
             "default_upload_policy": str(fleet.get("default_upload_policy") or "staging_auto"),
+            "allow_cookie_sync": bool(fleet.get("allow_cookie_sync", False)),
         }
+        sync_notes = []
         if req.method == "POST":
             body = await request_data(req)
             if isinstance(body.get("allowed_hosts"), dict):
                 defaults["allowed_hosts"] = {str(k)[:120]: bool(v) for k, v in body["allowed_hosts"].items()}
+            if "allow_cookie_sync" in body:
+                defaults["allow_cookie_sync"] = bool(body.get("allow_cookie_sync"))
+                # Best-effort live push of allowCookieSync to local + online paired MeshChief Desktop 0.1.265+ hosts.
+                try:
+                    await self.research.remote.tool("browser_fleet_configure", {"allowCookieSync": defaults["allow_cookie_sync"]})
+                    sync_notes.append("local:synced")
+                except Exception as exc:
+                    sync_notes.append(f"local:{str(exc)[:80]}")
+                for h in await self.research.live_hosts():
+                    if not h.get("isLocal") and h.get("online"):
+                        try:
+                            await self.research.remote.tool("browser_device_call", {
+                                "device": h.get("name") or h.get("id"),
+                                "method": "fleet_configure",
+                                "args": {"allowCookieSync": defaults["allow_cookie_sync"]},
+                            })
+                            sync_notes.append(f"{h.get('name')}:synced")
+                        except Exception as exc:
+                            sync_notes.append(f"{h.get('name')}:{str(exc)[:80]}")
             for k, allowed in (
                 ("default_primary_host", None),
                 ("default_backup_host", None),
+                ("default_browser_mode", ("interactive", "headless")),
                 ("default_access_mode", ("off", "read", "approval", "act")),
                 ("default_approval_mode", ("ask", "auto_publish", "autonomous")),
                 ("default_upload_policy", ("off", "ask", "staging_auto")),
@@ -1215,7 +1238,7 @@ class Desk:
             studio.save_app_settings(self.state, cfg)
             self.live.notify()
         hosts = await self.research.live_hosts()
-        return web.json_response({"ok": True, "fleet": defaults, "hosts": hosts})
+        return web.json_response({"ok": True, "fleet": defaults, "hosts": hosts, "sync_notes": sync_notes})
 
     async def mesh18_models(self, req):
         jobs_file = Path(self.home) / "cron" / "jobs.json"

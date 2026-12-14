@@ -478,10 +478,33 @@ class ResearchTabs:
             "SELECT * FROM research_tabs WHERE bot=?", (bot,)
         ).fetchone()
 
+    def _failover_host(self, bot):
+        """If primary_host is offline (from latest live_hosts cache) and backup_host is online, return (backup_remote_or_empty, backup_label, primary_label)."""
+        if not bot:
+            return None
+        s = self.get_settings(bot)
+        local_name = os.uname().nodename.split(".")[0]
+        ph = str(s.get("primary_host") or "").strip()
+        bh = str(s.get("backup_host") or "").strip()
+        if not ph or not bh or ph.lower() == bh.lower():
+            return None
+        online_map = getattr(self, "_host_online_map", None)
+        if not isinstance(online_map, dict) or not online_map:
+            return None
+        ph_online = online_map.get(ph.lower())
+        bh_is_local = bh.lower() in ("local", local_name.lower(), os.uname().nodename.lower())
+        bh_online = online_map.get(local_name.lower(), True) if bh_is_local else online_map.get(bh.lower())
+        if ph_online is False and bh_online is True:
+            return ("" if bh_is_local else bh, local_name if bh_is_local else bh, ph)
+        return None
+
     def _target_host(self, bot):
-        """Return remote device name/id if this bot is pinned to a non-local MeshChief computer, else ''."""
+        """Return remote device name/id if this bot is pinned to a non-local MeshChief computer (respecting live backup failover), else ''."""
         if not bot:
             return ""
+        fo = self._failover_host(bot)
+        if fo:
+            return fo[0]
         s = self.get_settings(bot)
         ph = str(s.get("primary_host") or "").strip()
         if not ph or ph.lower() in ("local", os.uname().nodename.split(".")[0].lower(), os.uname().nodename.lower()):
@@ -976,6 +999,10 @@ class ResearchTabs:
                     })
         except Exception:
             pass
+        self._host_online_map = {
+            str(h.get("name") or h.get("id") or "").strip().lower(): bool(h.get("online"))
+            for h in hosts if h.get("name") or h.get("id")
+        }
         return hosts
 
     async def live_tabs(self, bot):
@@ -1093,6 +1120,11 @@ class ResearchTabs:
             )
         else:
             parts.append("Assigned tab: none yet — open 1 tab in your assigned profile (with activate=true) and reuse it across turns.")
+        fo = self._failover_host(bot)
+        if fo:
+            parts.append(
+                f"[BACKUP FAILOVER ACTIVE: Primary PC {fo[2]} is offline — automatically running on backup PC {fo[1]}. If a site is not signed in on {fo[1]}, open the login page right now, focus the tab, release your lease, and give the owner clear 1-tap Take Control instructions to sign in on {fo[1]}.]"
+            )
         if s.get("browser_mode") == "headless":
             parts.append(
                 "Browser mode: HEADLESS / FAST SCRAPE — prefer lightweight HTTP/curl/Playwright headless scraping for public pages & data gathering without opening visible MeshChief tabs unless a site explicitly needs signed-in cookies or human takeover."
