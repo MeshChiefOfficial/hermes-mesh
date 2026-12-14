@@ -1036,6 +1036,75 @@ function renderHomeModels(data){
     list.append(el("small","note",`${data.script_crons} script-only crons run locally without an LLM.`));
   }
 }
+async function loadFleetSettings(){
+  const card=$("#prefs-fleet-card");
+  if(!card||!state.authenticated)return;
+  const cnt=$("#prefs-fleet-count"), list=$("#prefs-fleet-hosts"), st=$("#prefs-fleet-status");
+  const pSel=$("#fl-def-primary"), bSel=$("#fl-def-backup"), aSel=$("#fl-def-access"), apSel=$("#fl-def-approval");
+  try{
+    const data=await api("/api/meshchief/fleet");
+    const fleet=data.fleet||{}, hosts=data.hosts||[];
+    const online=hosts.filter(h=>h.online).length;
+    if(cnt)cnt.textContent=`${online}/${hosts.length} online`;
+    const allowed=fleet.allowed_hosts||{};
+    const saveFleet=async(patch)=>{
+      if(st)st.textContent="Saving…";
+      const next=await api("/api/meshchief/fleet",patch);
+      if(st)st.textContent="Saved fleet defaults.";
+      setTimeout(()=>{if(st&&st.textContent==="Saved fleet defaults.")st.textContent="";},2500);
+      return next;
+    };
+    if(list){
+      list.replaceChildren();
+      for(const h of hosts){
+        const key=h.isLocal?"local":(h.name||h.id);
+        const row=el("label","fleet-host-row");
+        const cb=document.createElement("input");
+        cb.type="checkbox";
+        cb.checked=allowed[key]!==false;
+        cb.onchange=()=>action(async()=>{
+          const nextMap={...allowed,[key]:cb.checked};
+          await saveFleet({allowed_hosts:nextMap});
+          allowed[key]=cb.checked;
+        });
+        const dot=el("span","m18-desk-dot"+(h.online?" is-on":""));
+        const name=el("span","fleet-host-name",h.name+(h.isLocal?" (this server)":""));
+        const badge=el("small","note",h.online?"Online":"Offline");
+        row.append(cb,dot,name,badge);
+        list.append(row);
+      }
+      if(!hosts.length)list.append(el("small","note","No paired MeshChief computers detected yet."));
+    }
+    const fillHostSel=(sel,incNone,val)=>{
+      if(!sel)return;
+      sel.replaceChildren();
+      if(incNone)sel.append(new Option("None (no failover)",""));
+      for(const h of hosts){
+        const v=h.isLocal?"":(h.name||h.id);
+        sel.append(new Option(h.name+(h.isLocal?" (this server)":"")+(h.online?"":" · offline"),v));
+      }
+      sel.value=val||"";
+    };
+    fillHostSel(pSel,false,fleet.default_primary_host);
+    fillHostSel(bSel,true,fleet.default_backup_host);
+    if(aSel)aSel.value=fleet.default_access_mode||"act";
+    if(apSel)apSel.value=fleet.default_approval_mode||"auto_publish";
+    const onDefChange=()=>action(()=>saveFleet({
+      default_primary_host:pSel?.value||"",
+      default_backup_host:bSel?.value||"",
+      default_access_mode:aSel?.value||"act",
+      default_approval_mode:apSel?.value||"auto_publish",
+    }));
+    if(pSel)pSel.onchange=onDefChange;
+    if(bSel)bSel.onchange=onDefChange;
+    if(aSel)aSel.onchange=onDefChange;
+    if(apSel)apSel.onchange=onDefChange;
+  }catch(e){
+    if(cnt)cnt.textContent="Unavailable";
+    if(st)st.textContent=e?.message||"Could not load MeshChief fleet.";
+  }
+}
+if($("#prefs-fleet-card"))$("#prefs-fleet-card").addEventListener("toggle",e=>{if(e.target.open)loadFleetSettings();});
 async function loadHomeModels(force=false){
   if(!state.authenticated)return;
   if(!force&&Date.now()-homeModelsLoadedAt<15000)return;

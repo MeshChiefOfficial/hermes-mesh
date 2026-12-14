@@ -1515,6 +1515,75 @@ class ResearchTabs:
                         row = self.row(bot)
                         if row and row["tab"] == tid:
                             self.db.execute("DELETE FROM research_tabs WHERE bot=?", (bot,))
+                elif data.get("action") in ("new_tab_on_host", "move_tab"):
+                    is_move = data.get("action") == "move_tab"
+                    target_host = str(data.get("targetHost") or data.get("host") or "").strip()
+                    local_name = os.uname().nodename.split(".")[0]
+                    is_target_local = (not target_host) or target_host.lower() in ("local", local_name.lower(), os.uname().nodename.lower())
+                    h_ov = "" if is_target_local else target_host
+                    raw_url = str(data.get("url") or "").strip()
+                    old_tid = str(data.get("tabId") or "").strip()
+                    old_host_ov = None
+                    async with self.locks[bot]:
+                        if is_move:
+                            tabs = await self.live_tabs(bot)
+                            src_tab = next((t for t in tabs if t["id"] == old_tid), None) if old_tid else None
+                            if src_tab:
+                                raw_url = raw_url or str(src_tab.get("url") or "")
+                                old_host_ov = "" if src_tab.get("isLocal") else str(src_tab.get("host") or "")
+                            elif not raw_url:
+                                row = self.row(bot)
+                                raw_url = str(row["url"] or "") if row else ""
+                        if not raw_url:
+                            raw_url = "https://www.google.com"
+                        if not re.match(r"^https?://", raw_url, re.I):
+                            raw_url = "https://" + raw_url
+                        # Resolve matching profileId on target host (exact saved pid if same host, or match by bot profile name)
+                        target_pid = ""
+                        info = self.bot_profile_info(bot)
+                        pname_low = (info.get("name") or "").strip().lower()
+                        if h_ov == self._target_host(bot):
+                            target_pid = await self.ensure_bot_profile(bot) or ""
+                        else:
+                            try:
+                                pres, _ = await self._host_tool(bot, "browser_profiles", {}, host_override=h_ov)
+                                plist = pres.get("profiles") if isinstance(pres, dict) else (pres if isinstance(pres, list) else [])
+                                for p in (plist or []):
+                                    if isinstance(p, dict) and not p.get("archived"):
+                                        pn = str(p.get("name") or "").strip().lower()
+                                        if pname_low and (pn == pname_low or pn.startswith(pname_low + " ")):
+                                            target_pid = str(p.get("id") or "")
+                                            break
+                            except Exception:
+                                pass
+                        new_args = {"url": raw_url, "activate": True, "requestId": uuid.uuid4().hex}
+                        if target_pid:
+                            new_args["profileId"] = target_pid
+                        res, _ = await self._host_tool(bot, "browser_new_tab", new_args, host_override=h_ov)
+                        new_tid = str((res.get("tabId") or res.get("id") or (res.get("tab") or {}).get("id") or "") if isinstance(res, dict) else "")
+                        if not new_tid:
+                            raise BrowserError(f"Could not open tab on {target_host or local_name}.")
+                        if is_move and old_tid and data.get("closeOld", True):
+                            try:
+                                await self._host_tool(bot, "browser_close_tab", {"tabId": old_tid, "requestId": uuid.uuid4().hex}, host_override=old_host_ov)
+                            except Exception:
+                                pass
+                        if not hasattr(self, "_view_host"):
+                            self._view_host = {}
+                        self._view_host[bot] = (new_tid, h_ov)
+                        self.db.execute(
+                            """INSERT OR REPLACE INTO research_tabs
+                               (bot,tab,turn,url,title,excerpt,changed,frame,revision,seen,note)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                            (bot, new_tid, "", raw_url, raw_url, "", time.time(), None, "", time.time(), ""),
+                        )
+                        await self.capture(bot, new_tid)
+                elif data.get("action") == "reload":
+                    async with self.locks[bot]:
+                        row = self.row(bot)
+                        if row and row["tab"] and row["url"]:
+                            await self._host_tool(bot, "browser_navigate", {"tabId": row["tab"], "url": row["url"], "requestId": uuid.uuid4().hex})
+                            await self.capture(bot, row["tab"])
                 elif data.get("action") == "save_settings":
                     extra["settings_saved"] = await self.save_settings(bot, data)
                 elif data.get("action") == "pair_request":

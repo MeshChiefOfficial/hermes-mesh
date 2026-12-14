@@ -2336,3 +2336,179 @@ dialog.m18-dialog {
   padding: 4px 8px;
   font-size: 11px;
 }
+
+/* --- Chrome-Style Wide Mini-Browser & Global MeshChief Fleet Settings (v2.0.72) --- */
+.agent-dialog.agent-dialog-wide {
+  max-width: min(940px, calc(100vw - 24px));
+  width: min(940px, calc(100vw - 24px));
+}
+.agent-mode-tabs-inline {
+  margin: 0 !important;
+  flex-shrink: 0;
+  min-width: 158px;
+}
+.agent-mode-tabs-inline .agent-mode-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.agent-new-tab-btn {
+  flex-shrink: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px dashed var(--accent, #5b5bd6);
+  background: transparent;
+  color: var(--accent, #5b5bd6);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.agent-new-tab-btn:hover {
+  background: var(--accent-soft, rgba(91, 91, 214, 0.14));
+}
+.agent-new-tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: var(--surface-2, rgba(128, 128, 160, 0.1));
+  border: 1px solid var(--line-strong, rgba(128, 128, 160, 0.25));
+}
+.agent-new-tab-bar[hidden] { display: none; }
+.agent-new-tab-bar select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, rgba(128, 128, 160, 0.28));
+  background: var(--sheet, var(--card, #1a1826));
+  color: var(--ink-strong, var(--ink, inherit));
+  font-size: 12px;
+}
+.agent-new-tab-bar input {
+  flex: 1 1 180px;
+  min-width: 140px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, rgba(128, 128, 160, 0.28));
+  background: var(--sheet, var(--card, #1a1826));
+  color: var(--ink-strong, var(--ink, inherit));
+  font-size: 12.5px;
+}
+.agent-toolbar-chrome {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.agent-chrome-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.agent-toolbar-chrome .agent-url-form {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+}
+.agent-toolbar-chrome .agent-url-row {
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+}
+.agent-go-btn {
+  border-radius: 999px !important;
+  padding: 4px 10px !important;
+}
+.agent-move-select {
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong, rgba(128, 128, 160, 0.28));
+  background: var(--surface-2, rgba(128, 128, 160, 0.1));
+  color: var(--ink-strong, var(--ink, inherit));
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 150px;
+}
+.agent-actions-foot {
+  margin-top: 8px;
+  justify-content: flex-start;
+}
+@media (max-width: 640px) {
+  .agent-dialog.agent-dialog-wide {
+    max-width: calc(100vw - 12px);
+    width: calc(100vw - 12px);
+  }
+  .agent-head { flex-wrap: wrap; gap: 6px; }
+  .agent-mode-tabs-inline { order: 3; width: 100%; }
+}
+
+/* Global MeshChief Fleet Settings card inside #prefs */
+.fleet-prefs-card {
+  margin: 10px 0;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.2));
+  border-radius: 12px;
+  background: var(--surface-2, rgba(128, 128, 160, 0.08));
+  overflow: hidden;
+}
+.fleet-prefs-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.fleet-prefs-summary::-webkit-details-marker { display: none; }
+.fleet-prefs-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--line, rgba(148, 163, 184, 0.16));
+  padding-top: 10px;
+}
+.fleet-hosts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fleet-host-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--sheet, var(--card, rgba(255, 255, 255, 0.04)));
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.18));
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.fleet-host-name { flex: 1; font-weight: 600; }
+.fleet-defaults-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+.fleet-defaults-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted, #94a3b8);
+}
+.fleet-defaults-grid select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.28));
+  background: var(--sheet, var(--card, #1a1826));
+  color: var(--ink-strong, var(--ink, inherit));
+  font-size: 12px;
+}

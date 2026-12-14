@@ -46,7 +46,8 @@ const agentTab = (() => {
       bar.append(empty);
       return;
     }
-    const multiHost = new Set(list.map(t => (t.host || "").toLowerCase()).filter(Boolean)).size > 1;
+    const onlineHosts = allHosts.filter(h => h.online);
+    const multiHost = onlineHosts.length > 1 || new Set(list.map(t => (t.host || "").toLowerCase()).filter(Boolean)).size > 1;
     for (const t of list) {
       const item = document.createElement("div");
       item.className = "agent-tab-chip" + (current?.tab === t.id ? " active" : "") + (t.asleep ? " asleep" : "");
@@ -76,6 +77,30 @@ const agentTab = (() => {
       close.onclick = e => { e.stopPropagation(); load({action: "close_tab", tabId: t.id}); };
       item.append(pick, close);
       bar.append(item);
+    }
+    const newHostSel = $("#agent-new-tab-host");
+    if (newHostSel && document.activeElement !== newHostSel) {
+      const prev = newHostSel.value;
+      const hostList = allHosts.length ? allHosts : [{id: "", name: hostLabel || host || "This server", isLocal: true, online: true}];
+      newHostSel.replaceChildren(...hostList.map(h => {
+        const val = h.isLocal ? "" : (h.name || h.id);
+        return new Option((h.online ? "● " : "○ ") + h.name + (h.isLocal ? " (server)" : ""), val);
+      }));
+      if (prev && [...newHostSel.options].some(o => o.value === prev)) newHostSel.value = prev;
+      else if (botSettings?.primary_host && [...newHostSel.options].some(o => o.value === botSettings.primary_host)) newHostSel.value = botSettings.primary_host;
+    }
+    const moveSel = $("#agent-move-host");
+    if (moveSel) {
+      const curHostLow = (hostLabel || host || "").toLowerCase();
+      const others = onlineHosts.filter(h => (h.name || "").toLowerCase() !== curHostLow);
+      moveSel.hidden = !current?.tab || others.length === 0;
+      if (!moveSel.hidden && document.activeElement !== moveSel) {
+        moveSel.replaceChildren(
+          new Option("Move to…", ""),
+          ...others.map(h => new Option("Move → " + h.name, h.isLocal ? "local" : h.name))
+        );
+        moveSel.value = "";
+      }
     }
   }
 
@@ -174,6 +199,7 @@ const agentTab = (() => {
     }
     $("#agent-page-title").textContent = tab ? title : "";
     $("#agent-page-url").textContent = tab?.url || "";
+    if (address && document.activeElement !== address) address.value = tab?.url || "";
     $("#agent-tab-status").textContent = status;
     const mine = !!control?.mine;
     const href = publicPage(tab?.url);
@@ -363,8 +389,28 @@ const agentTab = (() => {
 
   if ($("#agent-view-tabs")) $("#agent-view-tabs").onclick = () => setModalMode("tabs");
   if ($("#agent-view-settings")) $("#agent-view-settings").onclick = () => setModalMode("settings");
-  if ($("#agent-scope-mine")) $("#agent-scope-mine").onclick = () => { showAllTabs = false; renderTabsBar(); };
-  if ($("#agent-scope-all")) $("#agent-scope-all").onclick = () => { showAllTabs = true; renderTabsBar(); };
+  if ($("#agent-reload-btn")) $("#agent-reload-btn").onclick = () => { if (current?.tab) load({action: "reload"}); };
+  if ($("#agent-new-tab-btn")) $("#agent-new-tab-btn").onclick = () => {
+    const bar = $("#agent-new-tab-bar");
+    if (!bar) return;
+    bar.hidden = !bar.hidden;
+    if (!bar.hidden) { const u = $("#agent-new-tab-url"); if (u) { u.value = ""; u.focus(); } }
+  };
+  if ($("#agent-new-tab-cancel")) $("#agent-new-tab-cancel").onclick = () => { const bar = $("#agent-new-tab-bar"); if (bar) bar.hidden = true; };
+  if ($("#agent-new-tab-bar")) $("#agent-new-tab-bar").onsubmit = e => {
+    e.preventDefault();
+    const u = ($("#agent-new-tab-url")?.value || "").trim() || "https://www.google.com";
+    const h = $("#agent-new-tab-host")?.value || "";
+    $("#agent-new-tab-bar").hidden = true;
+    load({action: "new_tab_on_host", host: h, url: u});
+  };
+  if ($("#agent-move-host")) $("#agent-move-host").onchange = e => {
+    const target = e.target.value;
+    if (!target || !current?.tab) return;
+    e.target.value = "";
+    load({action: "move_tab", tabId: current.tab, targetHost: target === "local" ? "" : target, closeOld: true});
+    notice("Moving tab to " + (target === "local" ? "server" : target) + "…");
+  };
   if ($("#agent-settings-panel")) {
     $("#agent-settings-panel").addEventListener("change", () => { settingsDirty = true; });
     $("#agent-settings-panel").querySelectorAll(".agent-preset-btn").forEach(btn => {

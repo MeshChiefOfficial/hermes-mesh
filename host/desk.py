@@ -1169,6 +1169,40 @@ class Desk:
             raise web.HTTPNotFound()
         return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
 
+    async def meshchief_fleet_api(self, req):
+        cfg = studio.load_app_settings(self.state)
+        fleet = cfg.get("meshchief_fleet")
+        if not isinstance(fleet, dict):
+            fleet = {}
+        defaults = {
+            "allowed_hosts": fleet.get("allowed_hosts") if isinstance(fleet.get("allowed_hosts"), dict) else {},
+            "default_primary_host": str(fleet.get("default_primary_host") or ""),
+            "default_backup_host": str(fleet.get("default_backup_host") or ""),
+            "default_access_mode": str(fleet.get("default_access_mode") or "act"),
+            "default_approval_mode": str(fleet.get("default_approval_mode") or "auto_publish"),
+            "default_upload_policy": str(fleet.get("default_upload_policy") or "staging_auto"),
+        }
+        if req.method == "POST":
+            body = await request_data(req)
+            if isinstance(body.get("allowed_hosts"), dict):
+                defaults["allowed_hosts"] = {str(k)[:120]: bool(v) for k, v in body["allowed_hosts"].items()}
+            for k, allowed in (
+                ("default_primary_host", None),
+                ("default_backup_host", None),
+                ("default_access_mode", ("off", "read", "approval", "act")),
+                ("default_approval_mode", ("ask", "auto_publish", "autonomous")),
+                ("default_upload_policy", ("off", "ask", "staging_auto")),
+            ):
+                if k in body:
+                    val = str(body.get(k) or "").strip()[:120]
+                    if allowed is None or val in allowed:
+                        defaults[k] = val
+            cfg["meshchief_fleet"] = defaults
+            studio.save_app_settings(self.state, cfg)
+            self.live.notify()
+        hosts = await self.research.live_hosts()
+        return web.json_response({"ok": True, "fleet": defaults, "hosts": hosts})
+
     async def mesh18_models(self, req):
         jobs_file = Path(self.home) / "cron" / "jobs.json"
         def _load_jobs():
@@ -3193,6 +3227,8 @@ def make_app(desk, origin):
             web.get("/api/mesh18/doctor", desk.mesh18_doctor),
             web.get("/api/mesh18/models", desk.mesh18_models),
             web.post("/api/mesh18/models", desk.mesh18_models),
+            web.get("/api/meshchief/fleet", desk.meshchief_fleet_api),
+            web.post("/api/meshchief/fleet", desk.meshchief_fleet_api),
             web.get("/api/mesh18/updates/check", desk.mesh18_updates_check),
             web.post("/api/mesh18/updates/apply", desk.mesh18_updates_apply),
             web.get("/api/mesh18/assets", desk.mesh18_assets),
