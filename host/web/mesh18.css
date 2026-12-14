@@ -2580,3 +2580,106 @@ dialog.m18-dialog {
   background: transparent;
   color: var(--accent, #8b5cf6);
 }
+
+/* --- Fix Smushed Settings Grid, Polish Agent Tab Card, Browser Tab Pills & Filter Bar (v2.0.67) --- */
+.agent-set-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+.agent-set-field,
+.agent-set-check {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+.agent-set-field select {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .agent-set-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+.agent-preset-btn.is-headless {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+/* Sleeker #agent-preview card & properly styled inline browser tab pills */
+#agent-preview {
+  max-width: 780px;
+  width: calc(100% - 24px);
+  margin: 6px auto 0 !important;
+  padding: 8px 10px !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.22)) !important;
+  background: var(--sheet, var(--card, rgba(24, 24, 38, 0.92))) !important;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+#agent-preview .agent-preview-tabs {
+  padding-top: 6px;
+  gap: 6px;
+}
+#agent-preview .ap-tab-pill {
+  flex: 0 0 auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  padding: 4px 10px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.26)) !important;
+  background: var(--surface-2, rgba(128, 128, 160, 0.12)) !important;
+  color: var(--ink-strong, var(--ink, #e2e8f0)) !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+}
+#agent-preview .ap-tab-pill.is-active {
+  background: var(--accent, #5b5bd6) !important;
+  border-color: var(--accent, #5b5bd6) !important;
+  color: #fff !important;
+}
+#agent-preview .ap-tab-pill.ap-tab-add {
+  border-style: dashed !important;
+  background: transparent !important;
+  color: var(--accent, #8b5cf6) !important;
+}
+#agent-preview .ap-tab-pill.ap-tab-mode {
+  margin-left: auto !important;
+  background: rgba(114, 221, 191, 0.12) !important;
+  border-color: rgba(114, 221, 191, 0.35) !important;
+  color: #72ddbf !important;
+}
+#agent-preview .ap-tab-pill.ap-tab-mode.is-headless {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border-color: rgba(245, 158, 11, 0.45) !important;
+  color: #fbbf24 !important;
+}
+
+/* Integrated, centered thread filter bar matching chat column */
+#m18-thread-strip.m18-thread-strip {
+  max-width: 780px;
+  width: calc(100% - 24px);
+  margin: 6px auto 2px;
+  padding: 5px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.16));
+  background: var(--surface-2, rgba(128, 128, 160, 0.07));
+  gap: 6px;
+}
+#m18-thread-strip #m18-thread-search {
+  background: transparent;
+  border: 0;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+#m18-thread-strip .m18-pill {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  border-radius: 999px;
+}

@@ -143,6 +143,19 @@ const agentTab = (() => {
           if (nb) { nb.hidden = false; const u = $("#agent-new-tab-url"); if (u) setTimeout(() => u.focus(), 60); }
         };
         prevTabs.append(addBtn);
+        const isHeadless = botSettings?.browser_mode === "headless";
+        const modeBtn = document.createElement("button");
+        modeBtn.type = "button";
+        modeBtn.className = "ap-tab-pill ap-tab-mode" + (isHeadless ? " is-headless" : "");
+        modeBtn.textContent = isHeadless ? "⚡ Headless" : "🌐 Live";
+        modeBtn.title = isHeadless ? "Headless fast-scrape mode (click to switch to Interactive Live)" : "Interactive live browser mode (click to switch to Headless fast-scrape)";
+        modeBtn.onclick = e => {
+          e.stopPropagation();
+          const nextMode = isHeadless ? "interactive" : "headless";
+          load({action: "save_settings", browser_mode: nextMode});
+          notice(nextMode === "headless" ? "Switched bot to ⚡ Headless fast-scrape mode." : "Switched bot to 🌐 Interactive live browser mode.");
+        };
+        prevTabs.append(modeBtn);
       }
     }
   }
@@ -479,10 +492,17 @@ const agentTab = (() => {
           $("#agent-set-auto").checked = true;
         } else if (p === "autonomous") {
           $("#agent-set-primary").value = "";
+          if ($("#agent-set-bmode")) $("#agent-set-bmode").value = "interactive";
           $("#agent-set-mode").value = "act";
           if ($("#agent-set-approval")) $("#agent-set-approval").value = "autonomous";
           $("#agent-set-upload").value = "staging_auto";
           $("#agent-set-maxmb").value = "200";
+          $("#agent-set-auto").checked = true;
+        } else if (p === "headless") {
+          if ($("#agent-set-bmode")) $("#agent-set-bmode").value = "headless";
+          $("#agent-set-mode").value = "read";
+          if ($("#agent-set-approval")) $("#agent-set-approval").value = "ask";
+          $("#agent-set-upload").value = "off";
           $("#agent-set-auto").checked = true;
         }
         settingsDirty = false;
