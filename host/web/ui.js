@@ -2085,7 +2085,17 @@ function draw(data){
     }
     history.append(group);
   }
-  const openDecs=botDecisions.filter(d=>d.status==="open");
+  const latestTurn=turns.length?turns[turns.length-1]:null;
+  const latestEnd=latestTurn?Number(latestTurn.ended||latestTurn.started||0):0;
+  const openDecs=botDecisions.filter(d=>{
+    if(d.status!=="open")return false;
+    if(/^scheduled task failed:/i.test(d.title||"")){
+      // Hide stale "Ask bot to diagnose & fix" card if the bot is already working on it or already replied after it was filed.
+      if(data.active)return false;
+      if(latestTurn&&latestTurn.state==="done"&&latestEnd>Number(d.created||0))return false;
+    }
+    return true;
+  });
   for(const d of openDecs){
     history.append(renderDecisionCard(d,{compact:true,onChange:async()=>{lastView="";await loadDecisions();await refresh();}}));
   }

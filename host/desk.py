@@ -853,14 +853,13 @@ class Desk:
     def _auto_resolve_refs(self, bot, turn_id):
         """Auto-close referenced open decisions, blocked turns, or failed crons when a fix turn finishes cleanly."""
         try:
-            row = self.db.execute("SELECT prompt, started FROM turns WHERE id=? AND bot=?", (turn_id, bot["id"])).fetchone()
+            row = self.db.execute("SELECT prompt, reply, started FROM turns WHERE id=? AND bot=?", (turn_id, bot["id"])).fetchone()
             if not row:
                 return
             prompt = row["prompt"] or ""
+            reply = row["reply"] or ""
             started = float(row["started"] or 0)
             refs = re.findall(r"\[ref:(decision|turn|cron):([A-Za-z0-9_-]{4,80})\]", prompt)
-            if not refs:
-                return
             # If the bot filed a brand-new open decision during this turn (e.g. asking for approval),
             # do not prematurely auto-close decisions or crons yet.
             new_open = self.db.execute(
@@ -870,6 +869,21 @@ class Desk:
             now = time.time()
             changed = False
             bot_name = bot.get("name") or bot["id"]
+            if not new_open:
+                # Auto-close older open "Scheduled task failed:" diagnose prompts once the bot has
+                # already diagnosed or responded with concrete next-step options.
+                combined = (prompt + "\n" + reply).lower()
+                if re.search(r"\b(diagnos|scheduled task|cron|exit[_ ]?\d|choose an option|option 1|root cause|failed|fixed|re-?enabled|cleared)\b", combined):
+                    cur = self.db.execute(
+                        "UPDATE decisions SET status='answered', answer=?, updated=? WHERE bot=? AND status='open' AND title LIKE 'Scheduled task failed:%' AND created<?",
+                        (f"Diagnosed by {bot_name} (turn {turn_id[:8]})", now, bot["id"], started),
+                    )
+                    if cur.rowcount:
+                        changed = True
+            if not refs:
+                if changed:
+                    self.live.notify()
+                return
             for kind, ref_id in refs:
                 if kind == "turn":
                     cur = self.db.execute(
