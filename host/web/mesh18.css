@@ -3186,3 +3186,21 @@ dialog.m18-dialog {
 #home-studio .studio-grid-2 .bot-row .role-tag {
   display: none !important;
 }
+
+/* === Soft top & bottom fade on chat thread (no hard text clipping under Agent tab / above composer) === */
+#thread {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 22px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 22px, #000 calc(100% - 18px), transparent 100%);
+  padding-top: 14px !important;
+  padding-bottom: 14px !important;
+}
+
+/* === Clean full-width slim rows for Special Bots (prevents "P... Builder" truncation) === */
+#home-studio .studio-grid-2 {
+  grid-template-columns: 1fr !important;
+  gap: 6px !important;
+}
+#home-studio .studio-grid-2 .bot-row {
+  padding: 7px 10px !important;
+  min-height: 36px !important;
+}
