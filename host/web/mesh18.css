@@ -2512,3 +2512,71 @@ dialog.m18-dialog {
   color: var(--ink-strong, var(--ink, inherit));
   font-size: 12px;
 }
+
+/* --- Inline Browser Tabs Strip Inside Chat Preview Bar (v2.0.66) --- */
+#agent-preview {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 6px !important;
+}
+.agent-preview-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.agent-preview-main > button:first-child {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 0.55rem;
+  border: 0;
+  background: transparent;
+  padding: 0.2rem;
+}
+.agent-preview-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-top: 4px;
+  border-top: 1px solid var(--line, rgba(148, 163, 184, 0.16));
+}
+.agent-preview-tabs::-webkit-scrollbar { display: none; }
+.agent-preview-tabs[hidden] { display: none; }
+.ap-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.24));
+  background: var(--surface-2, rgba(128, 128, 160, 0.08));
+  color: var(--muted, #94a3b8);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ap-tab-pill.is-active {
+  background: var(--accent, #5b5bd6);
+  border-color: var(--accent, #5b5bd6);
+  color: #fff;
+}
+.ap-tab-host {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  opacity: 0.92;
+}
+.ap-tab-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--accent, #8b5cf6);
+}

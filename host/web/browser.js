@@ -102,6 +102,49 @@ const agentTab = (() => {
         moveSel.value = "";
       }
     }
+    const prevTabs = $("#agent-preview-tabs");
+    if (prevTabs) {
+      prevTabs.replaceChildren();
+      if (!list.length) {
+        prevTabs.hidden = true;
+      } else {
+        prevTabs.hidden = false;
+        for (const t of list) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "ap-tab-pill" + (current?.tab === t.id ? " is-active" : "");
+          b.title = [t.host, t.url || t.title].filter(Boolean).join(" · ");
+          if (t.host) {
+            const h = document.createElement("span");
+            h.className = "ap-tab-host";
+            h.textContent = t.host;
+            b.append(h);
+          }
+          const lbl = document.createElement("span");
+          lbl.className = "ap-tab-title";
+          lbl.textContent = (t.title || t.url || "Tab").slice(0, 28);
+          b.append(lbl);
+          b.onclick = e => {
+            e.stopPropagation();
+            if (current?.tab === t.id) expand("tabs");
+            else load({action: "select_tab", tabId: t.id, allowCrossProfile: true});
+          };
+          prevTabs.append(b);
+        }
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "ap-tab-pill ap-tab-add";
+        addBtn.textContent = "+ Tab";
+        addBtn.title = "Open a new browser tab on any computer";
+        addBtn.onclick = e => {
+          e.stopPropagation();
+          expand("tabs");
+          const nb = $("#agent-new-tab-bar");
+          if (nb) { nb.hidden = false; const u = $("#agent-new-tab-url"); if (u) setTimeout(() => u.focus(), 60); }
+        };
+        prevTabs.append(addBtn);
+      }
+    }
   }
 
   function renderSettings() {
@@ -126,6 +169,7 @@ const agentTab = (() => {
     backupSel.replaceChildren(...makeOpts(true));
     primarySel.value = [...primarySel.options].some(o => o.value === prevPrimary) ? prevPrimary : "";
     backupSel.value = [...backupSel.options].some(o => o.value === prevBackup) ? prevBackup : "";
+    if ($("#agent-set-bmode")) $("#agent-set-bmode").value = cfg.browser_mode || "interactive";
     $("#agent-set-mode").value = cfg.access_mode || "act";
     if ($("#agent-set-approval")) $("#agent-set-approval").value = cfg.approval_mode || "ask";
     $("#agent-set-upload").value = cfg.upload_policy || "ask";
@@ -453,6 +497,7 @@ const agentTab = (() => {
         action: "save_settings",
         primary_host: $("#agent-set-primary").value,
         backup_host: $("#agent-set-backup").value,
+        browser_mode: $("#agent-set-bmode") ? $("#agent-set-bmode").value : "interactive",
         access_mode: $("#agent-set-mode").value,
         approval_mode: $("#agent-set-approval") ? $("#agent-set-approval").value : "ask",
         upload_policy: $("#agent-set-upload").value,

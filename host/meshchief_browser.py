@@ -367,6 +367,7 @@ class ResearchTabs:
             "ALTER TABLE bot_browser_settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'",
             "ALTER TABLE bot_browser_settings ADD COLUMN profile_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE bot_browser_settings ADD COLUMN profile_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE bot_browser_settings ADD COLUMN browser_mode TEXT NOT NULL DEFAULT 'interactive'",
         ):
             try:
                 self.db.execute(col_sql)
@@ -705,7 +706,7 @@ class ResearchTabs:
 
     def get_settings(self, bot):
         row = self.db.execute(
-            "SELECT primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name FROM bot_browser_settings WHERE bot=?",
+            "SELECT primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name,browser_mode FROM bot_browser_settings WHERE bot=?",
             (bot,),
         ).fetchone()
         folder = (row["upload_folder"] if row and row["upload_folder"] else self.ensure_staging_folder(bot))
@@ -721,9 +722,11 @@ class ResearchTabs:
                 "upload_folder": folder,
                 "profile_id": "",
                 "profile_name": "",
+                "browser_mode": "interactive",
                 "updated": 0,
             }
         am = row["approval_mode"] if "approval_mode" in row.keys() else "ask"
+        bm = row["browser_mode"] if "browser_mode" in row.keys() else "interactive"
         return {
             "primary_host": row["primary_host"] or "",
             "backup_host": row["backup_host"] or "",
@@ -735,6 +738,7 @@ class ResearchTabs:
             "upload_folder": folder,
             "profile_id": row["profile_id"] or "" if "profile_id" in row.keys() else "",
             "profile_name": row["profile_name"] or "" if "profile_name" in row.keys() else "",
+            "browser_mode": bm if bm in ("interactive", "headless") else "interactive",
             "updated": row["updated"] or 0,
         }
 
@@ -814,12 +818,15 @@ class ResearchTabs:
         host_changed = primary_host != cur["primary_host"]
         profile_id = str(data.get("profile_id", "" if host_changed else cur.get("profile_id", "")) or "").strip()[:120]
         profile_name = str(data.get("profile_name", "" if host_changed else cur.get("profile_name", "")) or "").strip()[:120]
+        browser_mode = str(data.get("browser_mode", cur.get("browser_mode", "interactive")) or "interactive").strip()
+        if browser_mode not in ("interactive", "headless"):
+            browser_mode = "interactive"
         now = time.time()
         self.db.execute(
             """INSERT OR REPLACE INTO bot_browser_settings
-               (bot,primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (bot, primary_host, backup_host, access_mode, approval_mode, auto_approve_tasks, upload_policy, upload_max_mb, folder, now, profile_id, profile_name),
+               (bot,primary_host,backup_host,access_mode,approval_mode,auto_approve_tasks,upload_policy,upload_max_mb,upload_folder,updated,profile_id,profile_name,browser_mode)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (bot, primary_host, backup_host, access_mode, approval_mode, auto_approve_tasks, upload_policy, upload_max_mb, folder, now, profile_id, profile_name, browser_mode),
         )
         if host_changed:
             self._bot_profiles.pop(bot, None)
@@ -1074,6 +1081,10 @@ class ResearchTabs:
             )
         else:
             parts.append("Assigned tab: none yet — open 1 tab in your assigned profile (with activate=true) and reuse it across turns.")
+        if s.get("browser_mode") == "headless":
+            parts.append(
+                "Browser mode: HEADLESS / FAST SCRAPE — prefer lightweight HTTP/curl/Playwright headless scraping for public pages & data gathering without opening visible MeshChief tabs unless a site explicitly needs signed-in cookies or human takeover."
+            )
         if s["upload_policy"] != "off" and s.get("upload_folder"):
             parts.append(f"Upload staging folder: {s['upload_folder']}.")
         parts.append(

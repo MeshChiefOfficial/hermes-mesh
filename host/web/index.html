@@ -30,6 +30,7 @@
 <section id="call-bar" class="call-bar" hidden aria-live="polite"><div class="voice-wave call-wave" id="call-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div><div class="call-copy"><strong id="call-state">Voice call</strong><small id="call-hint">Speak naturally — full Hermes tools enabled</small></div><button id="call-action" type="button" class="small">Send now</button><button id="call-end" type="button" class="small danger">End</button></section>
 <details id="task-status" class="pinned-status" hidden><summary><span class="ps-icon" aria-hidden="true">!</span><span class="ps-copy"><strong class="ps-head"></strong><small class="ps-sub"></small></span></summary><div class="ps-body"></div></details>
 <section id="agent-preview" hidden aria-label="MeshChief research tab">
+          <div class="agent-preview-main">
           <button type="button" id="expand-agent-tab" aria-haspopup="dialog">
             <img id="agent-thumbnail" alt="" hidden>
             <span><small id="agent-host-label">MeshChief · Agent tab</small><strong id="agent-preview-title"></strong><small id="agent-preview-status"></small></span>
@@ -37,6 +38,8 @@
           </button>
           <button id="agent-preview-handoff" type="button" hidden>Take control</button>
           <button id="hide-agent-tab" class="glyph" type="button" aria-label="Hide tab preview"><svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          </div>
+          <div id="agent-preview-tabs" class="agent-preview-tabs" hidden></div>
         </section><div id="thread" aria-live="polite"></div><div id="approvals"></div>
 <form id="compose"><div id="waiting" class="waiting-bar" hidden><span class="waiting-text" role="status"></span><div class="waiting-actions"><button type="button" id="steer-send" class="primary small" hidden>Steer now</button><button type="button" id="cancel-send" class="small">Edit</button></div></div><div id="voice-pill" class="voice-pill" hidden aria-live="polite"><span class="vp-dot" aria-hidden="true"></span><div class="voice-wave" id="dictate-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div><span id="voice-pill-label" class="vp-label">Listening…</span><span id="voice-pill-timer" class="vp-timer">0:00</span><button type="button" id="voice-cancel" class="small ghost-btn">Cancel</button><button type="button" id="voice-done" class="primary small">Done</button></div><div id="reply-source" hidden><span></span> <button type="button" id="clear-source" aria-label="Clear reply target">×</button></div><div id="attach-preview" class="attach-preview" hidden><span></span><button type="button" id="clear-attach" class="glyph" aria-label="Remove attachment">×</button></div><div id="ext-chat-tools"></div><div id="quick-prompt-chips" class="quick-prompt-chips" aria-label="Quick prompt helpers"><button type="button" class="qp-chip" data-qp="root-cause" title="Check logs, state & watchers, fix root cause, and verify">🔍 Root-cause &amp; fix</button><button type="button" class="qp-chip" data-qp="check-only" title="Read-only check before changing anything">🧪 Check only</button><button type="button" class="qp-chip" data-qp="options" title="Plain-English summary + 2–3 numbered options">📋 Plain English + options</button><button type="button" class="qp-chip" data-qp="verify" title="Run a real dry-run / verification and check logs">⚡ Dry-run &amp; verify</button></div><div class="composer-box"><label class="sr" for="message">Message your project</label><textarea rows="1" id="message" placeholder="Message…" required maxlength="32000"></textarea><input id="attach-input" type="file" hidden><div class="pill-toolbar"><button type="button" id="attach-btn" class="icon-btn" aria-label="Attach file" title="Attach file"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><button type="button" id="edit-mode-btn" class="icon-btn" aria-label="Edit permission mode" title="Approval mode: Ask before edits"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></button><button type="button" id="model-btn" class="model-pill" aria-haspopup="dialog" title="Choose model"><svg class="ico xs model-bolt" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8z"/></svg><span id="model-name">Hermes default</span><svg class="ico xs model-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><select id="model" class="sr" aria-hidden="true" tabindex="-1"><option value="">Hermes default</option></select><span id="plan-badge" class="mode-chip" hidden>Plan</span><button type="button" id="voice-btn" class="icon-btn" aria-label="Voice dictation" title="Speak message"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3M8 22h8"/></svg></button><button type="button" id="stop" class="send-circle stop" hidden aria-label="Stop" title="Stop"><svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg></button><button class="send-circle primary" id="send" aria-label="Send" title="Send"><svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></div></form></section></div>
 <p id="notice" role="status"></p><button id="retry" hidden type="button">Reconnect</button></main>
@@ -158,6 +161,13 @@
         </div>
         <div class="agent-set-grid">
           <label class="agent-set-field">
+            <span>Browser mode</span>
+            <select id="agent-set-bmode">
+              <option value="interactive">Interactive — MeshChief live browser (cookies &amp; takeover)</option>
+              <option value="headless">Headless — Fast scraping (skip visible tabs when public)</option>
+            </select>
+          </label>
+          <label class="agent-set-field">
             <span>Browser access level</span>
             <select id="agent-set-mode">
               <option value="act">Autonomous — Act (recommended for bots)</option>
@@ -213,4 +223,4 @@
       <button type="button" id="add-shared-page" class="small-button">Add to draft</button>
       <button type="button" class="small-button dismiss">Cancel</button>
     </dialog>
-<link rel="stylesheet" href="/mesh18.css?v=2.0.63"><script src="/markdown-it.min.js"></script><script src="/ui.js?v=2.0.73"></script><script src="/replies.js"></script><script src="/browser.js?v=2.0.65"></script><script src="/mesh18.js?v=2.0.54"></script><script src="/v2-features.js?v=2.0.52"></script></body></html>
+<link rel="stylesheet" href="/mesh18.css?v=2.0.64"><script src="/markdown-it.min.js"></script><script src="/ui.js?v=2.0.73"></script><script src="/replies.js"></script><script src="/browser.js?v=2.0.66"></script><script src="/mesh18.js?v=2.0.54"></script><script src="/v2-features.js?v=2.0.52"></script></body></html>
