@@ -2,13 +2,16 @@
 
 Your Hermes profile now includes the **Hermes Mesh** plugin (`/mesh` chat command, `hermes mesh` CLI, and project recall tools).
 
-## Connect in 1 step
+## Connect in 2 steps
 
-Send `/mesh open` in **any Hermes chat** (Telegram, Discord, WhatsApp, CLI, or TUI) — or run:
-
-```sh
-hermes mesh open
-```
+1. Enable the plugin:
+   ```sh
+   hermes plugins enable hermes-mesh
+   ```
+2. Send `/mesh open` in **any Hermes chat** (Telegram, Discord, WhatsApp, CLI, or TUI) — or run:
+   ```sh
+   hermes mesh open
+   ```
 
 ### Connecting from a phone to a remote server
 - **Recommended today (Free & Private):** Install **Tailscale** on your Linux server and your phone, enable HTTPS on your tailnet, then run `hermes mesh setup` (or `/mesh open`). No open firewall ports needed.

@@ -18,7 +18,10 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 
 import aiohttp
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 from aiohttp import web
 from dotenv import dotenv_values
 
@@ -107,6 +110,8 @@ class MeshChief:
         self.initialized = False
         self.lock = asyncio.Lock()
         try:
+            if yaml is None:
+                return "", ""
             config = yaml.safe_load((home / "config.yaml").read_text()) or {}
             spec = (config.get("mcp_servers") or {}).get("meshchief") or {}
             if not spec.get("enabled", True) or not spec.get("url"):
@@ -119,7 +124,7 @@ class MeshChief:
                 for k, v in spec.get("headers", {}).items()
             }
             self.url = spec["url"]
-        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        except (OSError, ValueError, AttributeError, Exception):
             pass
 
     async def rpc(self, method, params, notify=False):

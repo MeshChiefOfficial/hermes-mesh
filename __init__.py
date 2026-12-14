@@ -281,8 +281,9 @@ def _ensure_host_ready(ctx=None, auto_setup=True):
 
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip().splitlines()
-        hint = detail[-1][:220] if detail else "exit " + str(res.returncode)
-        return None, None, f"Automatic setup could not complete ({hint}). Run `hermes mesh setup` for details.", False
+        hint = detail[-1][:500] if detail else "exit " + str(res.returncode)
+        extra = " Tip: Make sure you've added your AI API key via `hermes setup` first, then run `hermes mesh setup`." if ("acp" in hint.lower() or "gateway" in hint.lower()) else ""
+        return None, None, f"Automatic setup could not complete ({hint}).{extra} Run `hermes mesh setup` for details.", False
 
     try:
         state, config, err = _load_host_state(ctx)

@@ -30,8 +30,9 @@ From GitHub (or the Hermes Plugin Catalog once admitted):
 
 ```sh
 hermes plugins install https://github.com/MeshChiefOfficial/hermes-mesh
+hermes plugins enable hermes-mesh
 # Once admitted to the Hermes Plugin Catalog:
-hermes plugins install hermes-mesh
+hermes plugins install hermes-mesh && hermes plugins enable hermes-mesh
 ```
 
 ## Quick start (1 step)
