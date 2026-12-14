@@ -1144,6 +1144,13 @@ class ResearchTabs:
         pid = s.get("profile_id") or self._bot_profiles.get(bot) or ""
         return {"id": pid, "name": s.get("profile_name") or bot_name, "active_tab": bool(self.row(bot))}
 
+    @staticmethod
+    def _norm_profile_key(name):
+        s = re.sub(r"\s+", " ", str(name or "").strip().lower())
+        # Strip common platform/role suffixes so "Acme X" / "Acme Bot" / "Acme Browser" merge into "Acme"
+        s = re.sub(r"[\s\-_]+(?:x|twitter|reddit|browser|bot|agent|profile)$", "", s).strip()
+        return re.sub(r"[^a-z0-9]+", "", s)
+
     async def ensure_bot_profile(self, bot):
         """Return a dedicated MeshChief profileId for this bot on its primary_host (auto-creating if supported)."""
         s = self.get_settings(bot)
@@ -1156,13 +1163,13 @@ class ResearchTabs:
             row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
             bot_name = (row["name"] if row else bot) or bot
             slug = re.sub(r"[^a-z0-9-]+", "-", bot.lower()).strip("-") or "bot"
+            bot_norm = self._norm_profile_key(bot_name)
             profs, _ = await self._host_tool(bot, "browser_profiles", {})
             plist = profs if isinstance(profs, list) else (profs.get("profiles") if isinstance(profs, dict) else [])
             if isinstance(plist, list):
+                active_profs = [p for p in plist if isinstance(p, dict) and not p.get("archived")]
                 # 1. Exact project/slug/name match
-                for p in plist:
-                    if not isinstance(p, dict) or p.get("archived"):
-                        continue
+                for p in active_profs:
                     proj = str(p.get("project") or "").lower()
                     pname = str(p.get("name") or "").lower()
                     if proj in (bot.lower(), slug, f"bot-{slug}", f"hermes-{slug}") or pname == bot_name.lower():
@@ -1171,7 +1178,16 @@ class ResearchTabs:
                             self._bot_profiles[bot] = pid
                             self._save_profile_pin(bot, pid, str(p.get("name") or bot_name))
                             return pid
-            # 2. Create dedicated profile for this bot via profile_create (local or remote Pro host)
+                # 2. Normalized name match (prevents "Project" + "Project X" / "Project Bot" duplicates)
+                if bot_norm:
+                    for p in active_profs:
+                        if self._norm_profile_key(p.get("name")) == bot_norm:
+                            pid = p.get("id")
+                            if isinstance(pid, str) and pid:
+                                self._bot_profiles[bot] = pid
+                                self._save_profile_pin(bot, pid, str(p.get("name") or bot_name))
+                                return pid
+            # 3. Create dedicated profile for this bot via profile_create (local or remote Pro host)
             created, _ = await self._host_tool(
                 bot,
                 "browser_profile_create",
