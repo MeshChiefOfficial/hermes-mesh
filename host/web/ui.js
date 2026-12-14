@@ -4,7 +4,7 @@ const miniVersion=/ (?:HermesMesh|FermisMesh)\/(\d+)\.(\d+)/.exec(navigator.user
 const embedded=!!miniVersion;
 const state={bot:null,bots:[],studioBots:[],extensions:{safe_mode:false,installed:[],staged:[]},appSettings:{},decisions:{open_decisions:[],resolved_decisions:[],permissions:[],attention:[],recent:[],count:0},digest:{briefing:null,since_brief:[]},transport:"local",meshchief:false,voiceLocal:false,ttsLocal:false,ready:false,authenticated:false,deskId:location.host};
 const deskBootReady=true;
-let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode="starred", activeThreadId="", botThreads=[], threadAutoLanded=false, pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
+let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode=(localStorage.getItem("hermes-mesh.roster-mode")||"latest"), activeThreadId="", botThreads=[], threadAutoLanded=false, pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
 const extRegistry={homeCards:new Map(),chatTools:new Map(),scripts:new Set(),styles:new Set()};
 window.HermesMeshExt={
   registerHomeCard(id,fn){extRegistry.homeCards.set(id,fn);if(!$("#home").hidden)mountHomeExtensions();},
@@ -1197,14 +1197,21 @@ function renderHome(){
   const q=botFilter.trim().toLowerCase();
   const starred=bots.filter(b=>b.starred);
   const needsBots=bots.filter(b=>(b.unread||0)>0||(b.open_decisions||0)>0||(b.permissions||0)>0||b.state==="blocked");
-  const effMode=q?"search":(botRosterMode==="starred"&&starred.length===0?"all":botRosterMode);
-  const usingStarred=effMode==="starred";
+  const validModes=new Set(["latest","starred","needs","all"]);
+  const curMode=validModes.has(botRosterMode)?botRosterMode:"latest";
+  const effMode=q?"search":(curMode==="starred"&&starred.length===0?"latest":curMode);
   const rawVisible=q
     ?bots.filter(b=>(b.name+" "+(b.role||"")+" "+(b.last_task||"")).toLowerCase().includes(q))
     :effMode==="needs"?needsBots
-    :effMode==="starred"?bots.filter(b=>b.starred||b.unread>0||b.open_decisions>0||b.permissions>0||b.state==="blocked")
+    :effMode==="starred"?starred
     :bots;
-  const visibleBots=[...rawVisible].sort((a,b)=>{
+  const sortedVisible=[...rawVisible].sort((a,b)=>{
+    const aWork=a.state==="working"?1:0, bWork=b.state==="working"?1:0;
+    if(aWork!==bWork)return bWork-aWork;
+    if(effMode==="latest"){
+      const aTs=Number(a.last_activity||0), bTs=Number(b.last_activity||0);
+      if(aTs!==bTs)return bTs-aTs;
+    }
     const aNeed=(a.permissions||0)+(a.open_decisions||0)>0||a.state==="blocked"?1:0;
     const bNeed=(b.permissions||0)+(b.open_decisions||0)>0||b.state==="blocked"?1:0;
     if(aNeed!==bNeed)return bNeed-aNeed;
@@ -1215,6 +1222,7 @@ function renderHome(){
     if(aTs!==bTs)return bTs-aTs;
     return (b.starred?1:0)-(a.starred?1:0);
   });
+  const visibleBots=effMode==="latest"?sortedVisible.slice(0,10):sortedVisible;
   const last=!q&&effMode==="all"?bots.find(b=>b.id===localStorage.getItem(localKey("last"))):null;
   const sig=JSON.stringify([bots,studio,last?.id,state.bot?.id,q,effMode,needsBots.length,state.ready,state.meshchief,state.extensions?.staged?.length]);
   if(sig===rosterView)return;
@@ -1222,7 +1230,7 @@ function renderHome(){
   const strip=$("#host-strip");
   if(strip)strip.textContent=(state.ready?"Hermes ready":"Hermes online")+(state.meshchief?" · MeshChief":"");
   const label=$("#roster-label"), toggle=$("#toggle-all-bots"), rfBox=$("#roster-filter-pills");
-  if(label)label.textContent=q?"Matches":effMode==="needs"?"Needs you":usingStarred?"My bots":"All bots";
+  if(label)label.textContent=q?"Matches":effMode==="latest"?"Latest":effMode==="needs"?"Needs you":effMode==="starred"?"Starred":"All bots";
   if(toggle)toggle.hidden=true;
   if(rfBox){
     rfBox.hidden=!!q||bots.length===0;
@@ -1230,7 +1238,13 @@ function renderHome(){
       const m=btn.dataset.rf;
       btn.classList.toggle("active",m===effMode);
       if(m==="all")btn.textContent=`All (${bots.length})`;
-      btn.onclick=()=>{botRosterMode=m;showAllBots=m==="all";rosterView="";renderHome();};
+      btn.onclick=()=>{
+        botRosterMode=m;
+        try{localStorage.setItem("hermes-mesh.roster-mode",m);}catch{}
+        showAllBots=m==="all";
+        rosterView="";
+        renderHome();
+      };
     });
     const nb=$("#rf-needs-count");
     if(nb){nb.textContent=String(needsBots.length);nb.hidden=needsBots.length===0;}

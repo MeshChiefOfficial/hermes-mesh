@@ -2317,3 +2317,22 @@ dialog.m18-dialog {
 .agent-tab-chip-close {
   padding: 4px 9px 4px 2px;
 }
+
+/* --- 4-Pill Roster Bar (Latest / Starred / Needs you / All) (v2.0.70) --- */
+.section-bar-roster {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.section-bar-roster .roster-filter-pills {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+  gap: 3px;
+}
+.section-bar-roster .roster-filter-pills::-webkit-scrollbar { display: none; }
+.section-bar-roster .rf-pill {
+  padding: 4px 8px;
+  font-size: 11px;
+}
