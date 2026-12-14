@@ -363,6 +363,12 @@ class ResearchTabs:
             upload_max_mb INTEGER NOT NULL DEFAULT 25,
             upload_folder TEXT NOT NULL DEFAULT '',
             updated REAL NOT NULL DEFAULT 0)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS bot_extra_tabs(
+            bot TEXT NOT NULL,
+            tab_id TEXT NOT NULL,
+            host TEXT NOT NULL DEFAULT '',
+            created REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(bot, tab_id))""")
         for col_sql in (
             "ALTER TABLE bot_browser_settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'",
             "ALTER TABLE bot_browser_settings ADD COLUMN profile_id TEXT NOT NULL DEFAULT ''",
@@ -998,6 +1004,10 @@ class ResearchTabs:
 
         info = self.bot_profile_info(bot)
         pname_low = (info.get("name") or "").strip().lower()
+        extra_ids = {r[0] for r in self.db.execute("SELECT tab_id FROM bot_extra_tabs WHERE bot=?", (bot,)).fetchall()}
+        cur_row = self.row(bot)
+        if cur_row and cur_row["tab"]:
+            extra_ids.add(cur_row["tab"])
         out = []
         for h_override, h_lbl, is_loc in targets:
             raw_tabs = []
@@ -1013,17 +1023,19 @@ class ResearchTabs:
             for t in raw_tabs:
                 if not isinstance(t, dict) or not t.get("id"):
                     continue
+                tid_str = str(t["id"])
                 tpid = str(t.get("profileId") or "")
                 tpname = str(t.get("profileName") or t.get("identity") or "").strip()
                 tpname_low = tpname.lower()
                 is_project_tab = bool(
-                    (pid and tpid == pid)
+                    tid_str in extra_ids
+                    or (pid and tpid == pid)
                     or (pname_low and tpname_low and (tpname_low == pname_low or tpname_low.startswith(pname_low + " ")))
                 )
                 if not is_project_tab:
                     continue
                 out.append({
-                    "id": str(t["id"]),
+                    "id": tid_str,
                     "title": str(t.get("title") or t.get("url") or "Tab")[:120],
                     "url": str(t.get("url") or ""),
                     "profileId": tpid,
@@ -1523,6 +1535,7 @@ class ResearchTabs:
                             await self._host_tool(bot, "browser_close_tab", {"tabId": tid, "requestId": uuid.uuid4().hex}, host_override=h_ov)
                         except MissingTab:
                             pass
+                        self.db.execute("DELETE FROM bot_extra_tabs WHERE bot=? AND tab_id=?", (bot, tid))
                         row = self.row(bot)
                         if row and row["tab"] == tid:
                             self.db.execute("DELETE FROM research_tabs WHERE bot=?", (bot,))
@@ -1549,7 +1562,7 @@ class ResearchTabs:
                             raw_url = "https://www.google.com"
                         if not re.match(r"^https?://", raw_url, re.I):
                             raw_url = "https://" + raw_url
-                        # Resolve matching profileId on target host (exact saved pid if same host, or match by bot profile name)
+                        # Resolve matching profileId on target host (exact saved pid if same host, match by name, or first agent-enabled profile)
                         target_pid = ""
                         info = self.bot_profile_info(bot)
                         pname_low = (info.get("name") or "").strip().lower()
@@ -1559,19 +1572,25 @@ class ResearchTabs:
                             try:
                                 pres, _ = await self._host_tool(bot, "browser_profiles", {}, host_override=h_ov)
                                 plist = pres.get("profiles") if isinstance(pres, dict) else (pres if isinstance(pres, list) else [])
+                                fallback_pid = ""
                                 for p in (plist or []):
                                     if isinstance(p, dict) and not p.get("archived"):
                                         pn = str(p.get("name") or "").strip().lower()
                                         if pname_low and (pn == pname_low or pn.startswith(pname_low + " ")):
                                             target_pid = str(p.get("id") or "")
                                             break
+                                        if not fallback_pid and p.get("agentsAllowed") and p.get("id"):
+                                            fallback_pid = str(p.get("id"))
+                                if not target_pid and fallback_pid:
+                                    target_pid = fallback_pid
                             except Exception:
                                 pass
                         new_args = {"url": raw_url, "activate": True, "requestId": uuid.uuid4().hex}
                         if target_pid:
                             new_args["profileId"] = target_pid
                         res, _ = await self._host_tool(bot, "browser_new_tab", new_args, host_override=h_ov)
-                        new_tid = str((res.get("tabId") or res.get("id") or (res.get("tab") or {}).get("id") or "") if isinstance(res, dict) else "")
+                        inner = res.get("result") if isinstance(res, dict) and isinstance(res.get("result"), dict) else res
+                        new_tid = str((inner.get("tabId") or inner.get("id") or (inner.get("tab") or {}).get("id") or "") if isinstance(inner, dict) else "")
                         if not new_tid:
                             raise BrowserError(f"Could not open tab on {target_host or local_name}.")
                         if is_move and old_tid and data.get("closeOld", True):
@@ -1579,6 +1598,11 @@ class ResearchTabs:
                                 await self._host_tool(bot, "browser_close_tab", {"tabId": old_tid, "requestId": uuid.uuid4().hex}, host_override=old_host_ov)
                             except Exception:
                                 pass
+                            self.db.execute("DELETE FROM bot_extra_tabs WHERE bot=? AND tab_id=?", (bot, old_tid))
+                        self.db.execute(
+                            "INSERT OR REPLACE INTO bot_extra_tabs(bot,tab_id,host,created) VALUES(?,?,?,?)",
+                            (bot, new_tid, h_ov, time.time()),
+                        )
                         if not hasattr(self, "_view_host"):
                             self._view_host = {}
                         self._view_host[bot] = (new_tid, h_ov)

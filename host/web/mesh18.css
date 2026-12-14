@@ -2683,3 +2683,36 @@ dialog.m18-dialog {
   font-size: 11.5px;
   border-radius: 999px;
 }
+
+/* --- Clear 2-Way Live | Headless Segmented Toggle in Chat Browser Bar (v2.0.68) --- */
+#agent-preview .ap-mode-seg {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-2, rgba(128, 128, 160, 0.14));
+  border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.25));
+  flex-shrink: 0;
+}
+#agent-preview .ap-mode-opt {
+  flex: 0 0 auto !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--muted, #94a3b8) !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  padding: 3px 8px !important;
+  border-radius: 999px !important;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#agent-preview .ap-mode-opt.is-on {
+  background: rgba(114, 221, 191, 0.2) !important;
+  color: #72ddbf !important;
+}
+#agent-preview .ap-mode-opt.is-on.is-headless {
+  background: rgba(245, 158, 11, 0.22) !important;
+  color: #fbbf24 !important;
+}

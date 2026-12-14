@@ -144,18 +144,31 @@ const agentTab = (() => {
         };
         prevTabs.append(addBtn);
         const isHeadless = botSettings?.browser_mode === "headless";
-        const modeBtn = document.createElement("button");
-        modeBtn.type = "button";
-        modeBtn.className = "ap-tab-pill ap-tab-mode" + (isHeadless ? " is-headless" : "");
-        modeBtn.textContent = isHeadless ? "⚡ Headless" : "🌐 Live";
-        modeBtn.title = isHeadless ? "Headless fast-scrape mode (click to switch to Interactive Live)" : "Interactive live browser mode (click to switch to Headless fast-scrape)";
-        modeBtn.onclick = e => {
+        const seg = document.createElement("div");
+        seg.className = "ap-mode-seg";
+        seg.title = "Switch between Interactive MeshChief browser and Headless fast-scrape mode";
+        const bLive = document.createElement("button");
+        bLive.type = "button";
+        bLive.className = "ap-mode-opt" + (!isHeadless ? " is-on" : "");
+        bLive.textContent = "🌐 Live";
+        bLive.onclick = e => {
           e.stopPropagation();
-          const nextMode = isHeadless ? "interactive" : "headless";
-          load({action: "save_settings", browser_mode: nextMode});
-          notice(nextMode === "headless" ? "Switched bot to ⚡ Headless fast-scrape mode." : "Switched bot to 🌐 Interactive live browser mode.");
+          if (!isHeadless) return;
+          load({action: "save_settings", browser_mode: "interactive"});
+          notice("Switched to 🌐 Interactive live browser.");
         };
-        prevTabs.append(modeBtn);
+        const bHead = document.createElement("button");
+        bHead.type = "button";
+        bHead.className = "ap-mode-opt" + (isHeadless ? " is-on is-headless" : "");
+        bHead.textContent = "⚡ Headless";
+        bHead.onclick = e => {
+          e.stopPropagation();
+          if (isHeadless) return;
+          load({action: "save_settings", browser_mode: "headless"});
+          notice("Switched to ⚡ Headless fast-scrape mode.");
+        };
+        seg.append(bLive, bHead);
+        prevTabs.append(seg);
       }
     }
   }
