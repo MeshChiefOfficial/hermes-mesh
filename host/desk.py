@@ -131,8 +131,18 @@ def database(state):
         CREATE INDEX IF NOT EXISTS bot_handoffs_idx ON bot_handoffs(status,created);
     """)
     bt_columns = {r["name"] for r in db.execute("PRAGMA table_info(bot_threads)")}
-    if "model" not in bt_columns:
-        db.execute("ALTER TABLE bot_threads ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+    for col_name, col_def in (
+        ("model", "TEXT NOT NULL DEFAULT ''"),
+        ("role", "TEXT NOT NULL DEFAULT ''"),
+        ("role_prompt", "TEXT NOT NULL DEFAULT ''"),
+        ("strict", "INTEGER NOT NULL DEFAULT 0"),
+        ("tasks_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("schedule_mins", "INTEGER NOT NULL DEFAULT 0"),
+        ("schedule_mode", "TEXT NOT NULL DEFAULT 'review'"),
+        ("schedule_last_run", "REAL NOT NULL DEFAULT 0"),
+    ):
+        if col_name not in bt_columns:
+            db.execute(f"ALTER TABLE bot_threads ADD COLUMN {col_name} {col_def}")
     columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
     for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
                             ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
@@ -562,6 +572,289 @@ class TTSPool:
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
+
+
+
+THREAD_ROLE_PRESETS = [
+    {
+        "id": "",
+        "name": "Blank",
+        "icon": "💬",
+        "default_title": "",
+        "default_strict": False,
+        "browser_mode": "",
+        "role_prompt": "",
+        "tasks": [],
+    },
+    {
+        "id": "social",
+        "name": "Social Posting",
+        "icon": "📣",
+        "default_title": "Social Posting",
+        "default_strict": True,
+        "browser_mode": "interactive",
+        "default_schedule_mins": 0,
+        "default_schedule_mode": "review",
+        "role_prompt": "You are the Social Posting operator for this project. Read `guides/social-playbooks.md` and `state/social-learned-notes.md` before acting. Always use modern UI (`www.reddit.com` — NEVER `old.reddit.com`) on a paired residential PC, verify existing logged-in signals (`Create post`, `Open inbox`, `Account menu`) before EVER asking the owner to sign in, run one pre-flight check for required profile approvals up front, warm-browse + check notifications before posting, use natural pauses, and verify every live post.",
+        "tasks": [
+            "Pre-flight: verify residential host, existing auth & profile approvals",
+            "Check notifications & reply naturally to unread mentions (Reddit / X)",
+            "Warm-browse target feed/subreddits & draft 3 on-brand posts with hooks",
+            "Publish approved post via modern UI & verify live card / persistence",
+        ],
+    },
+    {
+        "id": "dev",
+        "name": "Design & Code",
+        "icon": "🎨",
+        "default_title": "Design & Code",
+        "default_strict": True,
+        "browser_mode": "",
+        "default_schedule_mins": 0,
+        "default_schedule_mode": "review",
+        "role_prompt": "You are the Design & Code Engineer for this project. Focus strictly on UI/UX polish, responsive Light/Dark CSS, architecture, and implementing new features cleanly. Read existing code before editing, back up live files first, run real syntax/build/unit checks, and verify visually before reporting done.",
+        "tasks": [
+            "Inspect current code, theme tokens & UX layout",
+            "Implement clean design & feature changes with minimal diff",
+            "Run syntax checks, tests & live visual verification",
+        ],
+    },
+    {
+        "id": "marketing",
+        "name": "Marketing & Growth",
+        "icon": "🚀",
+        "default_title": "Marketing & Growth",
+        "default_strict": True,
+        "browser_mode": "interactive",
+        "default_schedule_mins": 1440,
+        "default_schedule_mode": "decisions",
+        "role_prompt": "You are the Marketing & Growth Strategist for this project. Focus strictly on positioning, launch campaigns, conversion funnels, landing-page hooks, ad/promo ideas, and measurable growth experiments. Review past thread results and always end strategic recommendations with 2–3 crisp 1-tap `Choose an option:` decisions.",
+        "tasks": [
+            "Audit homepage & funnel conversion hooks",
+            "Design 3 high-leverage launch/growth campaigns",
+            "Review campaign results & propose next 1-tap implementation decisions",
+        ],
+    },
+    {
+        "id": "scraper",
+        "name": "Web Scraper & Intel",
+        "icon": "🕸️",
+        "default_title": "Web Scraper & Intel",
+        "default_strict": True,
+        "browser_mode": "headless",
+        "default_schedule_mins": 240,
+        "default_schedule_mode": "scrape",
+        "role_prompt": "You are the Web Scraper & Intelligence Gatherer for this project. Prefer MeshChief headless browsing or clean read-only fetches to collect structured data (competitor changes, pricing, trending posts, leads, releases). Never make production edits; summarize deltas clearly and end with 2–3 actionable `Choose an option:` decisions for what to build or post next.",
+        "tasks": [
+            "Define target URLs, queries & structured fields to track",
+            "Run headless scrape pass & extract clean structured summary",
+            "Compare against previous run & propose 1-tap next-step decisions",
+        ],
+    },
+    {
+        "id": "bugfix",
+        "name": "Bug Fixer",
+        "icon": "🛠️",
+        "default_title": "Bug Fixer",
+        "default_strict": True,
+        "browser_mode": "",
+        "role_prompt": "You are the Bug Fixer for this project. Focus strictly on reproducing the reported issue, inspecting logs/state to find the root cause, applying the minimal safe fix, running tests/verification, and reporting the exact diff and test results. Avoid unrelated refactors.",
+        "tasks": [
+            "Check recent logs & reproduce the exact failure",
+            "Trace root cause & apply the minimal safe patch",
+            "Run tests & verify the fix live",
+        ],
+    },
+    {
+        "id": "seo",
+        "name": "SEO & Content",
+        "icon": "📈",
+        "default_title": "SEO & Content",
+        "default_strict": True,
+        "browser_mode": "headless",
+        "role_prompt": "You are the SEO & Content Specialist for this project. Focus strictly on keyword research, landing-page copy, meta/OpenGraph/JSON-LD schema, comparison pages, and clear documentation that ranks in search and AI answers.",
+        "tasks": [
+            "Audit page titles, H1s, meta descriptions & schema",
+            "Draft high-intent landing copy & FAQ answers",
+            "Verify sitemap, canonicals & internal links",
+        ],
+    },
+    {
+        "id": "research",
+        "name": "Research Scout",
+        "icon": "🔍",
+        "default_title": "Research Scout",
+        "default_strict": True,
+        "browser_mode": "headless",
+        "role_prompt": "You are the Research Scout for this project. Focus strictly on read-only web and codebase research (prefer headless browsing when scraping), comparing competitors, spotting growth opportunities, and synthesizing concise options with sources. Do not make production edits unless handed off.",
+        "tasks": [
+            "Survey top competitors, pricing & positioning",
+            "Summarize top 3 actionable opportunities with sources",
+            "Prepare handoff brief for the target execution thread",
+        ],
+    },
+    {
+        "id": "qa",
+        "name": "QA & Verifier",
+        "icon": "✅",
+        "default_title": "QA & Verifier",
+        "default_strict": True,
+        "browser_mode": "interactive",
+        "role_prompt": "You are the QA & Release Verifier for this project. Focus strictly on testing flows end-to-end, checking logs/console/HTTP status, catching visual or privacy regressions, and outputting a clear pass/fail checklist before anything ships.",
+        "tasks": [
+            "Run core user flow end-to-end & capture proof",
+            "Check error logs, status codes & responsive layout",
+            "Deliver pass/fail release readiness checklist",
+        ],
+    },
+    {
+        "id": "ops",
+        "name": "Ops & Crons",
+        "icon": "⚙️",
+        "default_title": "Ops & Crons",
+        "default_strict": True,
+        "browser_mode": "",
+        "role_prompt": "You are the Ops & Cron Monitor for this project. Focus strictly on systemd services, scheduled routines, disk/RAM health, backups, and reliability. Do not modify product features or UI.",
+        "tasks": [
+            "Check systemd services & recent cron run statuses",
+            "Inspect disk, memory & error logs for anomalies",
+            "Verify backups & restart/heal paths",
+        ],
+    },
+    {
+        "id": "custom",
+        "name": "Custom Role",
+        "icon": "✨",
+        "default_title": "",
+        "default_strict": True,
+        "browser_mode": "",
+        "role_prompt": "",
+        "tasks": [],
+    },
+]
+THREAD_ROLE_MAP = {p["id"]: p for p in THREAD_ROLE_PRESETS}
+
+
+def _normalize_thread_tasks(raw):
+    out = []
+    if isinstance(raw, str):
+        raw = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not isinstance(raw, list):
+        return out
+    for i, item in enumerate(raw[:20]):
+        if isinstance(item, str):
+            text = item.strip()[:240]
+            if text:
+                out.append({"id": f"tk-{uuid.uuid4().hex[:8]}", "text": text, "done": False})
+        elif isinstance(item, dict):
+            text = str(item.get("text") or "").strip()[:240]
+            if text:
+                tid = str(item.get("id") or f"tk-{uuid.uuid4().hex[:8]}")[:32]
+                out.append({"id": tid, "text": text, "done": bool(item.get("done"))})
+    return out
+
+
+def _draft_custom_role(goal: str, bot_name: str = ""):
+    """Synthesize a crisp, guardrailed role prompt, starter tasks, and schedule from a plain-English goal."""
+    raw = re.sub(r"\s+", " ", (goal or "").strip())
+    low = raw.lower()
+    # Infer domain flavor to tailor guardrails, browser mode, and starter tasks
+    if any(k in low for k in ("reddit", "twitter", "x.com", "social", "post", "reply", "linkedin", "community", "engagement")):
+        title = "Social Specialist"
+        if "reddit" in low:
+            title = "Reddit Growth"
+        elif "x.com" in low or "twitter" in low:
+            title = "X Publisher"
+        elif "linkedin" in low:
+            title = "LinkedIn Growth"
+        sched_mins, sched_mode = 240, "review"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Read `guides/social-playbooks.md` and `state/social-learned-notes.md` first. "
+            "Use modern UI (`www.reddit.com`, never `old.reddit.com`) on a paired residential PC, verify existing sign-in signals before asking the owner, "
+            "warm-browse and check notifications with natural pauses, respect profile approvals, and verify every live post."
+        )
+        tasks = [
+            "Pre-flight: verify residential host, existing auth & profile approvals",
+            f"Warm-browse & check notifications relevant to: {raw[:90]}",
+            "Draft 3 tailored posts/replies and verify alignment with community rules",
+            "Publish approved item on modern UI & confirm live persistence",
+        ]
+    elif any(k in low for k in ("scrape", "monitor", "track", "competitor", "price", "lead", "intel", "watch", "news", "trend")):
+        title = "Intel & Scraper"
+        sched_mins, sched_mode = 240, "scrape"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Prefer MeshChief headless browsing or clean read-only fetches to collect structured findings. "
+            "Never make production edits directly; compare deltas against previous runs, keep outputs concise and sourced, "
+            "and end every update with 2–3 crisp 1-tap `Choose an option:` decisions for next steps."
+        )
+        tasks = [
+            f"Map exact target URLs, queries & data fields for: {raw[:90]}",
+            "Run first headless scrape pass & output clean structured summary",
+            "Highlight key deltas/opportunities & propose 1-tap next-step decisions",
+        ]
+    elif any(k in low for k in ("market", "campaign", "funnel", "landing", "ad", "growth", "seo", "convert", "launch")):
+        title = "Growth & Marketing"
+        sched_mins, sched_mode = 1440, "decisions"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Focus strictly on high-leverage messaging, conversion hooks, SEO/positioning, and measurable experiments. "
+            "Always tie recommendations to real product proof and end with 2–3 crisp 1-tap `Choose an option:` implementation choices."
+        )
+        tasks = [
+            f"Audit current assets & funnel gaps for: {raw[:90]}",
+            "Propose 3 concrete campaign/copy experiments with expected impact",
+            "Deliver 1-tap implementation options ready for approval",
+        ]
+    elif any(k in low for k in ("bug", "fix", "error", "crash", "test", "qa", "audit", "debug", "log", "cron", "uptime")):
+        title = "Reliability & QA"
+        sched_mins, sched_mode = 60, "review"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Inspect real logs/state first, back up before edits, apply minimal safe fixes, verify with real tests or dry-runs, "
+            "and never touch unrelated features. If human approval is needed, end with `Choose an option:`."
+        )
+        tasks = [
+            f"Inspect logs, state & baseline health for: {raw[:90]}",
+            "Identify root cause or regressions & propose minimal safe fix",
+            "Run verification checks & report pass/fail status",
+        ]
+    else:
+        words = [w.capitalize() for w in re.findall(r"[A-Za-z0-9]+", raw)[:3]]
+        title = (" ".join(words) or "Custom Specialist")[:40]
+        sched_mins, sched_mode = 0, "review"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Stay focused strictly on this objective, verify assumptions before making changes, keep updates concise and plain-English, "
+            "and end with 2–3 crisp 1-tap `Choose an option:` decisions whenever owner input or approval is needed."
+        )
+        tasks = [
+            f"Clarify scope, target files/sites & success criteria for: {raw[:85]}",
+            "Execute first bounded step & verify results",
+            "Summarize progress & propose next 1-tap options",
+        ]
+    return {
+        "title": title[:48],
+        "role_prompt": prompt[:2000],
+        "tasks": tasks,
+        "strict": True,
+        "schedule_mins": sched_mins,
+        "schedule_mode": sched_mode,
+    }
+
+
+def _parse_tasks_json(raw):
+    try:
+        data = json.loads(raw or "[]")
+        return _normalize_thread_tasks(data)
+    except Exception:
+        return []
 
 
 class Desk:
@@ -1892,7 +2185,9 @@ class Desk:
 
     def _list_threads(self, bot):
         rows = self.db.execute(
-            "SELECT id, title, model, created, last_activity FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+            """SELECT id, title, model, role, role_prompt, strict, tasks_json,
+                      schedule_mins, schedule_mode, schedule_last_run, created, last_activity
+               FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC""",
             (bot,),
         ).fetchall()
         active_run = self.active.get(bot) or {}
@@ -1911,6 +2206,15 @@ class Desk:
             "id": "",
             "title": "General",
             "model": "",
+            "role": "",
+            "role_name": "",
+            "role_icon": "",
+            "role_prompt": "",
+            "strict": False,
+            "tasks": [],
+            "schedule_mins": 0,
+            "schedule_mode": "review",
+            "schedule_last_run": 0,
             "count": counts.get("", {}).get("count", 0),
             "blocked": bool(counts.get("", {}).get("blocked", 0)),
             "working": bool(active_run and active_tid == ""),
@@ -1918,10 +2222,21 @@ class Desk:
         }]
         for r in rows:
             st = counts.get(r["id"], {})
+            role_id = (r["role"] or "").strip()
+            preset = THREAD_ROLE_MAP.get(role_id) or {}
             out.append({
                 "id": r["id"],
                 "title": r["title"],
                 "model": r["model"] or "",
+                "role": role_id,
+                "role_name": preset.get("name", "Custom Role" if role_id else ""),
+                "role_icon": preset.get("icon", "✨" if role_id else ""),
+                "role_prompt": r["role_prompt"] or "",
+                "strict": bool(r["strict"]),
+                "tasks": _parse_tasks_json(r["tasks_json"]),
+                "schedule_mins": int(r["schedule_mins"] or 0),
+                "schedule_mode": (r["schedule_mode"] or "review"),
+                "schedule_last_run": float(r["schedule_last_run"] or 0),
                 "count": st.get("count", 0),
                 "blocked": bool(st.get("blocked", 0)),
                 "working": bool(active_run and active_tid == r["id"]),
@@ -1935,15 +2250,41 @@ class Desk:
             body = await request_data(req)
             act = str(body.get("action") or "").strip()
             if act in ("create", "branch"):
-                title = str(body.get("title") or "").strip()[:48]
+                role = str(body.get("role") or "").strip()[:32]
+                preset = THREAD_ROLE_MAP.get(role) or {}
+                title = str(body.get("title") or preset.get("default_title") or "").strip()[:48]
                 if not title:
                     raise web.HTTPBadRequest(text="Enter a thread name.")
                 model = str(body.get("model") or "").strip()[:120]
+                if "role_prompt" in body and str(body.get("role_prompt") or "").strip():
+                    role_prompt = str(body.get("role_prompt") or "").strip()[:2000]
+                else:
+                    role_prompt = str(preset.get("role_prompt") or "")[:2000]
+                if "strict" in body:
+                    strict = 1 if bool(body.get("strict")) else 0
+                else:
+                    strict = 1 if preset.get("default_strict") else 0
+                if "tasks" in body and body.get("tasks") is not None:
+                    tasks = _normalize_thread_tasks(body.get("tasks"))
+                else:
+                    tasks = _normalize_thread_tasks(preset.get("tasks") or [])
+                valid_sched = (0, 15, 30, 60, 240, 720, 1440, 10080)
+                try:
+                    s_mins = int(body.get("schedule_mins", preset.get("default_schedule_mins", 0)))
+                except (TypeError, ValueError):
+                    s_mins = 0
+                if s_mins not in valid_sched:
+                    s_mins = 0
+                s_mode = str(body.get("schedule_mode") or preset.get("default_schedule_mode") or "review").strip()
+                if s_mode not in ("review", "scrape", "decisions"):
+                    s_mode = "review"
                 tid = "th-" + uuid.uuid4().hex[:10]
                 now = time.time()
                 self.db.execute(
-                    "INSERT INTO bot_threads(id,bot,title,session,model,archived,created,last_activity) VALUES(?,?,?,NULL,?,0,?,?)",
-                    (tid, bot, title, model, now, now),
+                    """INSERT INTO bot_threads(id,bot,title,session,model,role,role_prompt,strict,tasks_json,
+                                               schedule_mins,schedule_mode,schedule_last_run,archived,created,last_activity)
+                       VALUES(?,?,?,NULL,?,?,?,?,?,?,?,?,0,?,?)""",
+                    (tid, bot, title, model, role, role_prompt, strict, json.dumps(tasks), s_mins, s_mode, now, now, now),
                 )
                 if act == "branch":
                     turn_id = str(body.get("turn_id") or "").strip()[:64]
@@ -1971,8 +2312,9 @@ class Desk:
                 return web.json_response({
                     "ok": True,
                     "thread_id": tid,
-                    "thread": {"id": tid, "title": title, "model": model},
+                    "thread": {"id": tid, "title": title, "model": model, "role": role, "role_prompt": role_prompt, "strict": bool(strict), "tasks": tasks},
                     "threads": self._list_threads(bot),
+                    "role_presets": THREAD_ROLE_PRESETS,
                 })
             if act in ("rename", "update"):
                 tid = field(body, "thread_id", 64)
@@ -1984,6 +2326,128 @@ class Desk:
                 if "model" in body:
                     model = str(body.get("model") or "").strip()[:120]
                     self.db.execute("UPDATE bot_threads SET model=? WHERE id=? AND bot=?", (model, tid, bot))
+                if "role" in body:
+                    role = str(body.get("role") or "").strip()[:32]
+                    self.db.execute("UPDATE bot_threads SET role=? WHERE id=? AND bot=?", (role, tid, bot))
+                if "role_prompt" in body:
+                    rp = str(body.get("role_prompt") or "").strip()[:2000]
+                    self.db.execute("UPDATE bot_threads SET role_prompt=? WHERE id=? AND bot=?", (rp, tid, bot))
+                if "strict" in body:
+                    st = 1 if bool(body.get("strict")) else 0
+                    self.db.execute("UPDATE bot_threads SET strict=? WHERE id=? AND bot=?", (st, tid, bot))
+                if "tasks" in body:
+                    tasks = _normalize_thread_tasks(body.get("tasks"))
+                    self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks), tid, bot))
+                if "schedule_mins" in body:
+                    valid_sched = (0, 15, 30, 60, 240, 720, 1440, 10080)
+                    try:
+                        s_mins = int(body.get("schedule_mins") or 0)
+                    except (TypeError, ValueError):
+                        s_mins = 0
+                    if s_mins not in valid_sched:
+                        s_mins = 0
+                    self.db.execute("UPDATE bot_threads SET schedule_mins=? WHERE id=? AND bot=?", (s_mins, tid, bot))
+                if "schedule_mode" in body:
+                    s_mode = str(body.get("schedule_mode") or "review").strip()
+                    if s_mode in ("review", "scrape", "decisions"):
+                        self.db.execute("UPDATE bot_threads SET schedule_mode=? WHERE id=? AND bot=?", (s_mode, tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "toggle_task":
+                tid = field(body, "thread_id", 64)
+                task_id = field(body, "task_id", 64)
+                row = self.db.execute("SELECT tasks_json FROM bot_threads WHERE id=? AND bot=?", (tid, bot)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Thread not found.")
+                tasks = _parse_tasks_json(row["tasks_json"])
+                for tk in tasks:
+                    if tk["id"] == task_id:
+                        tk["done"] = not bool(tk.get("done"))
+                self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks), tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "add_task":
+                tid = field(body, "thread_id", 64)
+                text = str(body.get("text") or "").strip()[:240]
+                if not text:
+                    raise web.HTTPBadRequest(text="Enter a task.")
+                row = self.db.execute("SELECT tasks_json FROM bot_threads WHERE id=? AND bot=?", (tid, bot)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Thread not found.")
+                tasks = _parse_tasks_json(row["tasks_json"])
+                tasks.append({"id": f"tk-{uuid.uuid4().hex[:8]}", "text": text, "done": False})
+                self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks[:20]), tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "remove_task":
+                tid = field(body, "thread_id", 64)
+                task_id = field(body, "task_id", 64)
+                row = self.db.execute("SELECT tasks_json FROM bot_threads WHERE id=? AND bot=?", (tid, bot)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Thread not found.")
+                tasks = [tk for tk in _parse_tasks_json(row["tasks_json"]) if tk["id"] != task_id]
+                self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks), tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "draft_role":
+                goal = str(body.get("goal") or "").strip()[:500]
+                if not goal:
+                    raise web.HTTPBadRequest(text="Describe what you want this thread to do.")
+                bot_row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
+                draft = _draft_custom_role(goal, bot_row["name"] if bot_row else "")
+                return web.json_response({"ok": True, "draft": draft})
+            if act == "plan_role":
+                goal = str(body.get("goal") or "").strip()[:800]
+                title = str(body.get("title") or "").strip()[:48]
+                model = str(body.get("model") or "").strip()[:120]
+                bot_row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot,)).fetchone()
+                if not bot_row:
+                    raise web.HTTPNotFound(text="Bot not found.")
+                draft = _draft_custom_role(goal or title or "Custom role planning", bot_row["name"])
+                if not title:
+                    title = draft["title"]
+                tid = "th-" + uuid.uuid4().hex[:10]
+                now = time.time()
+                init_tasks = _normalize_thread_tasks([
+                    "Answer the role-planning interview questions",
+                    "Lock in final role instructions, guardrails & schedule",
+                    "Run first real task in this role",
+                ])
+                self.db.execute(
+                    """INSERT INTO bot_threads(id,bot,title,session,model,role,role_prompt,strict,tasks_json,
+                                               schedule_mins,schedule_mode,schedule_last_run,archived,created,last_activity)
+                       VALUES(?,?,?,NULL,?,?,?,?,?,?,?,?,0,?,?)""",
+                    (tid, bot, title, model, "custom", draft["role_prompt"], 1, json.dumps(init_tasks),
+                     draft["schedule_mins"], draft["schedule_mode"], now, now, now),
+                )
+                display_prompt = f"🎯 Plan & grill my custom role: {goal or title}"
+                agent_prompt = (
+                    f"[Interactive Custom Role Designer · Grill Me Mode]\n"
+                    f"The owner wants to design a custom guided thread named **{title}**.\n"
+                    f"Owner's initial idea: {goal or '(not specified yet)'}\n\n"
+                    "Your job right now (DO NOT execute actions yet):\n"
+                    "1. Briefly propose a sharp 2-sentence role definition based on their idea.\n"
+                    "2. Ask **3–4 crisp, targeted interview questions** to dial in:\n"
+                    "   - Exact scope (which sites, subreddits, files, or tools are IN vs OUT of bounds)\n"
+                    "   - Approval & strictness rules (what needs owner OK vs autonomous)\n"
+                    "   - Recurring schedule (manual only, every 4h, daily, etc.) & desired output (actions vs 1-tap decisions)\n"
+                    "3. End with `Choose an option:` giving 3 fast ways to proceed (e.g., accept the proposed role as-is, answer the questions above, or switch to a preset)."
+                )
+                key = uuid.uuid4().hex
+                self.db.execute(
+                    """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (key, bot, display_prompt, "working", "Designing custom role", now, None, "", "role_plan", None, None, key, None, tid),
+                )
+                if bot not in self.active:
+                    run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": True, "voice_mode": False, "source": "role_plan", "thread_id": tid}
+                    self.active[bot] = run
+                    run["task"] = asyncio.create_task(self.run(dict(bot_row), run, agent_prompt, None, [], False))
+                self.live.notify()
+                return web.json_response({"ok": True, "thread_id": tid, "threads": self._list_threads(bot)})
+            if act == "reset_session":
+                tid = field(body, "thread_id", 64)
+                self.db.execute("UPDATE bot_threads SET session=NULL WHERE id=? AND bot=?", (tid, bot))
                 self.live.notify()
                 return web.json_response({"ok": True, "threads": self._list_threads(bot)})
             if act == "archive":
@@ -1992,7 +2456,7 @@ class Desk:
                 self.live.notify()
                 return web.json_response({"ok": True, "threads": self._list_threads(bot)})
             raise web.HTTPBadRequest(text="Unknown thread action.")
-        return web.json_response({"threads": self._list_threads(bot)})
+        return web.json_response({"threads": self._list_threads(bot), "role_presets": THREAD_ROLE_PRESETS})
 
     async def thread(self, req):
         bot_row = self.bot(req)
@@ -2022,6 +2486,7 @@ class Desk:
             {
                 "thread_id": thread_id,
                 "threads": self._list_threads(bot),
+                "role_presets": THREAD_ROLE_PRESETS,
                 "turns": [{**r, "result":json.loads(r["result"]) if r["result"] else None,
                            "revision":receipts.revision(r), "activity": json.loads(r["activity"])} for r in rows],
                 "memory":self.project_note(bot),
@@ -2710,10 +3175,39 @@ class Desk:
                 status = "stopped"
                 return
             thread_model = ""
+            thread_role_block = ""
             if thread_id:
-                trow = self.db.execute("SELECT session, model FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                trow = self.db.execute(
+                    "SELECT title, session, model, role, role_prompt, strict, tasks_json FROM bot_threads WHERE id=? AND bot=?",
+                    (thread_id, bot["id"]),
+                ).fetchone()
                 saved = trow["session"] if trow else None
                 thread_model = (trow["model"] or "") if trow else ""
+                if trow and ((trow["role_prompt"] or "").strip() or (trow["role"] or "").strip()):
+                    t_title = (trow["title"] or "").strip()
+                    t_role = (trow["role"] or "").strip()
+                    t_preset = THREAD_ROLE_MAP.get(t_role) or {}
+                    role_label = t_preset.get("name") or t_title or "Guided Role"
+                    rp = (trow["role_prompt"] or "").strip()
+                    strict_on = bool(trow["strict"])
+                    tasks = _parse_tasks_json(trow["tasks_json"])
+                    lines = [f"[Guided Thread Role: {role_label} ({'STRICT LOCK ON' if strict_on else 'Flexible Guidance'})]"]
+                    if rp:
+                        lines.append(rp)
+                    if strict_on:
+                        lines.append(
+                            "STRICT MODE RULE: Stay strictly within this thread's assigned role, tools, and task scope. "
+                            "Do NOT wander into unrelated parts of the project. If the user asks for work outside this role, "
+                            "briefly flag it and suggest creating a separate thread or switching off Strict mode before acting."
+                        )
+                    if tasks:
+                        open_t = [t["text"] for t in tasks if not t.get("done")]
+                        done_t = [t["text"] for t in tasks if t.get("done")]
+                        if open_t:
+                            lines.append("Open thread tasks:\n" + "\n".join(f"- [ ] {x}" for x in open_t))
+                        if done_t:
+                            lines.append("Completed thread tasks:\n" + "\n".join(f"- [x] {x}" for x in done_t))
+                    thread_role_block = "\n".join(lines) + "\n\n"
                 worker = None
                 if not saved:
                     seed_row = self.db.execute(
@@ -2722,6 +3216,8 @@ class Desk:
                     ).fetchone()
                     if seed_row and (seed_row["reply"] or "").strip():
                         prompt = "[Branched conversation context]\n" + seed_row["reply"].strip()[:3500] + "\n\n" + prompt
+                if thread_role_block:
+                    prompt = thread_role_block + prompt
             else:
                 saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
                 worker = await self._claim_warm(bot["id"], folder, saved)
@@ -2997,6 +3493,25 @@ class Desk:
         self.live.notify()
         return web.json_response(updated)
 
+    async def social_playbooks_api(self, req):
+        guides_dir = Path(__file__).resolve().parent / "guides"
+        playbook_path = guides_dir / "social-playbooks.md"
+        learned_path = self.state / "social-learned-notes.md"
+        if req.method == "POST":
+            body = await request_data(req)
+            which = str(body.get("which") or "learned").strip()
+            content = str(body.get("content") or "")[:40000]
+            target = playbook_path if which == "playbook" else learned_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(tmp, target)
+            return web.json_response({"ok": True, "which": which})
+        return web.json_response({
+            "playbook": playbook_path.read_text(encoding="utf-8", errors="ignore") if playbook_path.is_file() else "",
+            "learned": learned_path.read_text(encoding="utf-8", errors="ignore") if learned_path.is_file() else "",
+        })
+
     async def studio_snapshots(self, req):
         body = await request_data(req)
         action = str(body.get("action") or "create")
@@ -3211,13 +3726,78 @@ class Desk:
         self.live.notify()
         return web.json_response({"ok": True, "handoff": item, "started": bool(started_now)})
 
+    async def dispatch_thread_schedules(self):
+        """Native recurring thread scheduler (no fragile external shell crons)."""
+        now = time.time()
+        rows = self.db.execute(
+            """SELECT id, bot, title, role, schedule_mins, schedule_mode, schedule_last_run
+               FROM bot_threads WHERE archived=0 AND schedule_mins > 0"""
+        ).fetchall()
+        dispatched = False
+        for r in rows:
+            bot_id = r["bot"]
+            if bot_id in self.active:
+                continue
+            mins = int(r["schedule_mins"] or 0)
+            last_run = float(r["schedule_last_run"] or 0)
+            if (now - last_run) < (mins * 60):
+                continue
+            bot_row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
+            if not bot_row:
+                continue
+            mode = (r["schedule_mode"] or "review").strip()
+            if mode == "scrape":
+                display_prompt = f"⏰ Scheduled scrape & intel pass ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · {r['title']} · Every {mins}m]\n"
+                    "Run a fresh scrape & intelligence gathering pass for this thread's target sources "
+                    "(prefer MeshChief headless browsing or read-only checks). Summarize what is new or changed "
+                    "since the last run, and end with `Choose an option:` (2–3 crisp 1-tap implementation/action choices)."
+                )
+            elif mode == "decisions":
+                display_prompt = f"⏰ Scheduled review & next-step decisions ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · {r['title']} · Every {mins}m]\n"
+                    "Review this thread's open tasks, recent outcomes, and current project state. "
+                    "Propose 2–3 high-leverage next implementation or growth steps and end with `Choose an option:` "
+                    "so the owner can approve in 1 tap."
+                )
+            else:
+                display_prompt = f"⏰ Scheduled thread review ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · {r['title']} · Every {mins}m]\n"
+                    "Review this thread's recent context and open starter tasks. Execute the next safe, high-value step "
+                    "(respecting strict role guardrails and approval gates), report what was done, and end with `Choose an option:` if owner input is needed."
+                )
+            key = uuid.uuid4().hex
+            tid = r["id"]
+            self.db.execute("UPDATE bot_threads SET schedule_last_run=?, last_activity=? WHERE id=?", (now, now, tid))
+            self.db.execute(
+                """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, bot_id, display_prompt, "working", f"Scheduled · {r['title']}", now, None, "", "thread_schedule", None, None, key, None, tid),
+            )
+            run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False, "source": "thread_schedule", "thread_id": tid}
+            self.active[bot_id] = run
+            run["task"] = asyncio.create_task(self.run(dict(bot_row), run, agent_prompt, None, [], False))
+            dispatched = True
+        return dispatched
+
     async def _routine_loop(self):
         while not self.closing:
             try:
                 changed = bool(routines.sync_linked_routines(self.home, self.db))
                 if await self.dispatch_handoffs():
                     changed = True
-                plans = routines.plan_cron_recoveries(self.home, self.db)
+                if await self.dispatch_thread_schedules():
+                    changed = True
+                notif = (studio.load_app_settings(self.state) or {}).get("notifications") or {}
+                cron_mins = int(notif.get("failed_cron_interval_min", 15))
+                if notif.get("enabled", True) and notif.get("failed_crons", True) and cron_mins != -1:
+                    cd_secs = 120 if cron_mins == 0 else max(120, cron_mins * 60)
+                    plans = routines.plan_cron_recoveries(self.home, self.db, cooldown_secs=cd_secs)
+                else:
+                    plans = []
                 for plan in plans:
                     if await self.trigger_cron_recovery(plan):
                         changed = True
@@ -3381,6 +3961,8 @@ def make_app(desk, origin):
             web.post("/api/mesh18/onboarding/profile", desk.mesh18_onboarding_profile),
             web.get("/api/studio/health", desk.studio_health),
             web.post("/api/studio/settings", desk.studio_settings),
+            web.get("/api/social/playbooks", desk.social_playbooks_api),
+            web.post("/api/social/playbooks", desk.social_playbooks_api),
             web.post("/api/studio/snapshots", desk.studio_snapshots),
             web.get("/api/extensions", desk.extensions_api),
             web.post("/api/extensions", desk.extensions_api),

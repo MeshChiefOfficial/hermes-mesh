@@ -43,24 +43,88 @@ def seed_studio_bots(db):
     )
 
 
+DEFAULT_NOTIFICATIONS = {
+    "enabled": True,
+    "failed_crons": True,
+    "failed_cron_interval_min": 15,
+    "approvals": True,
+    "bot_replies": True,
+    "reply_cooldown_min": 0,
+    "social_cron_jitter_min": 15,
+    "quiet_start": "",
+    "quiet_end": "",
+}
+VALID_CRON_INTERVALS = (-1, 0, 2, 5, 15, 30, 60, 240, 1440)
+VALID_REPLY_COOLDOWNS = (0, 2, 5, 15, 30, 60)
+VALID_SOCIAL_JITTERS = (0, 5, 15, 30)
+
+
+def _clean_hhmm(val):
+    s = str(val or "").strip()[:5]
+    if len(s) == 5 and s[2] == ":" and s[:2].isdigit() and s[3:].isdigit():
+        hh, mm = int(s[:2]), int(s[3:])
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return f"{hh:02d}:{mm:02d}"
+    return ""
+
+
+def _normalize_notifications(raw):
+    out = dict(DEFAULT_NOTIFICATIONS)
+    if not isinstance(raw, dict):
+        return out
+    for k in ("enabled", "failed_crons", "approvals", "bot_replies"):
+        if k in raw:
+            out[k] = bool(raw[k])
+    if "failed_cron_interval_min" in raw:
+        try:
+            v = int(raw["failed_cron_interval_min"])
+            if v in VALID_CRON_INTERVALS:
+                out["failed_cron_interval_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "reply_cooldown_min" in raw:
+        try:
+            v = int(raw["reply_cooldown_min"])
+            if v in VALID_REPLY_COOLDOWNS:
+                out["reply_cooldown_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "social_cron_jitter_min" in raw:
+        try:
+            v = int(raw["social_cron_jitter_min"])
+            if v in VALID_SOCIAL_JITTERS:
+                out["social_cron_jitter_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "quiet_start" in raw:
+        out["quiet_start"] = _clean_hhmm(raw["quiet_start"])
+    if "quiet_end" in raw:
+        out["quiet_end"] = _clean_hhmm(raw["quiet_end"])
+    return out
+
+
 def load_app_settings(state_dir):
     path = Path(state_dir) / "app_settings.json"
     if not path.is_file():
-        return dict(DEFAULT_APP_SETTINGS)
+        return {**DEFAULT_APP_SETTINGS, "notifications": dict(DEFAULT_NOTIFICATIONS)}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
-            return {
+            res = {
                 "default_model": str(raw.get("default_model") or "")[:240],
                 "default_cron_model": str(raw.get("default_cron_model") or "")[:240],
                 "default_heal_model": str(raw.get("default_heal_model") or "")[:240],
                 "plan_loop_default": bool(raw.get("plan_loop_default", False)),
                 "theme_default": raw.get("theme_default") if raw.get("theme_default") in ("auto", "dark", "light") else "auto",
                 "briefing_job": str(raw.get("briefing_job") or "")[:120],
+                "notifications": _normalize_notifications(raw.get("notifications")),
             }
+            if isinstance(raw.get("meshchief_fleet"), dict):
+                res["meshchief_fleet"] = raw["meshchief_fleet"]
+            return res
     except (OSError, ValueError):
         pass
-    return dict(DEFAULT_APP_SETTINGS)
+    return {**DEFAULT_APP_SETTINGS, "notifications": dict(DEFAULT_NOTIFICATIONS)}
 
 
 def save_app_settings(state_dir, updates, allowed_models=None):
@@ -82,6 +146,10 @@ def save_app_settings(state_dir, updates, allowed_models=None):
         current["meshchief_fleet"] = updates["meshchief_fleet"]
     if "briefing_job" in updates:
         current["briefing_job"] = str(updates["briefing_job"] or "")[:120]
+    if "notifications" in updates and isinstance(updates["notifications"], dict):
+        merged = dict(current.get("notifications") or DEFAULT_NOTIFICATIONS)
+        merged.update(updates["notifications"])
+        current["notifications"] = _normalize_notifications(merged)
     path = Path(state_dir) / "app_settings.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")

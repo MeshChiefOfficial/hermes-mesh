@@ -328,6 +328,7 @@ function goHome(){
   stopDictation(true);
   generation++;state.bot=null;active=null;activeThreadId="";botThreads=[];sessionStorage.removeItem("bot");agentTab.reset();lastView="";
   if($("#thread-strip"))$("#thread-strip").hidden=true;
+  if($("#thread-role-bar"))$("#thread-role-bar").hidden=true;
   $("#chat").hidden=true;$("#home").hidden=false;
   renderHome();
   renderDesktopWelcome();
@@ -1246,21 +1247,58 @@ function updatePwaStrip(){
   }
 }
 let prevUnreadByBot=null;
+const lastNotifAt=new Map();
+function notifConfig(){
+  const n=(state.appSettings&&state.appSettings.notifications)||{};
+  return {
+    enabled: n.enabled!==false,
+    failed_crons: n.failed_crons!==false,
+    failed_cron_interval_min: Number.isFinite(Number(n.failed_cron_interval_min))?Number(n.failed_cron_interval_min):15,
+    approvals: n.approvals!==false,
+    bot_replies: n.bot_replies!==false,
+    reply_cooldown_min: Number.isFinite(Number(n.reply_cooldown_min))?Number(n.reply_cooldown_min):0,
+    social_cron_jitter_min: Number.isFinite(Number(n.social_cron_jitter_min))?Number(n.social_cron_jitter_min):15,
+    quiet_start: String(n.quiet_start||""),
+    quiet_end: String(n.quiet_end||""),
+  };
+}
+function isQuietHoursNow(cfg){
+  if(!cfg.quiet_start||!cfg.quiet_end)return false;
+  const now=new Date();
+  const cur=now.getHours()*60+now.getMinutes();
+  const [sh,sm]=cfg.quiet_start.split(":").map(Number);
+  const [eh,em]=cfg.quiet_end.split(":").map(Number);
+  if([sh,sm,eh,em].some(Number.isNaN))return false;
+  const s=sh*60+sm, e=eh*60+em;
+  if(s===e)return false;
+  return s<e?(cur>=s&&cur<e):(cur>=s||cur<e);
+}
 function checkIncomingBotAlerts(bots){
   const cur=new Map();
   let totalUnread=0;
+  const cfg=notifConfig();
+  const quiet=isQuietHoursNow(cfg);
+  const nowMs=Date.now();
   for(const b of bots){
     const cnt=(b.unread||0)+(b.open_decisions||0)+(b.permissions||0);
     cur.set(b.id,cnt);
     totalUnread+=cnt;
     if(prevUnreadByBot&&cnt>(prevUnreadByBot.get(b.id)||0)&&state.bot?.id!==b.id){
+      const isApproval=!!(b.permissions||b.open_decisions);
       const why=b.permissions?"needs approval":b.open_decisions?"has a decision waiting":"sent a new message";
-      notice(`${b.name} ${why}`);
-      try{
-        if(document.hidden&&window.Notification&&Notification.permission==="granted"){
-          new Notification(b.name,{body:`${b.name} ${why}`,tag:"hm-"+b.id});
-        }
-      }catch{}
+      const allowed=cfg.enabled&&!quiet&&(isApproval?cfg.approvals:cfg.bot_replies);
+      const cdMin=isApproval?0:(cfg.reply_cooldown_min||0);
+      const prevTs=lastNotifAt.get(b.id)||0;
+      const cooled=(cdMin<=0)||(nowMs-prevTs>=cdMin*60*1000);
+      if(allowed&&cooled){
+        lastNotifAt.set(b.id,nowMs);
+        notice(`${b.name} ${why}`);
+        try{
+          if(document.hidden&&window.Notification&&Notification.permission==="granted"){
+            new Notification(b.name,{body:`${b.name} ${why}`,tag:"hm-"+b.id});
+          }
+        }catch{}
+      }
     }
   }
   prevUnreadByBot=cur;
@@ -1499,6 +1537,7 @@ async function select(bot){
   botThreads=[];threadAutoLanded=false;
   state.bot=bot;sessionStorage.setItem("bot",bot.id);
   if($("#thread-strip"))$("#thread-strip").hidden=true;
+  if($("#thread-role-bar"))$("#thread-role-bar").hidden=true;
   visibleTurnLimit=50;lastThreadData=null;
   if(device && bot.kind==="project")localStorage.setItem(localKey("last"),bot.id);
   probing.delete(bot.id);agentTab.reset(bot);
@@ -2321,20 +2360,93 @@ function openHandoffDialog(seedText=""){
   if(!dlg.open)dlg.showModal();
   setTimeout(()=>botSel.focus(),40);
 }
+let threadRolePresets=[
+  {id:"",name:"Blank",icon:"💬",default_title:"",default_strict:false,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"",tasks:[]},
+  {id:"social",name:"Social Posting",icon:"📣",default_title:"Social Posting",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Draft, schedule, and publish X/Reddit/LinkedIn posts in this project's isolated MeshChief profile with approvals.",tasks:["Pre-flight: verify residential host, existing auth & profile approvals","Check notifications & reply naturally to unread mentions (Reddit / X)","Warm-browse target feed/subreddits & draft 3 on-brand posts with hooks","Publish approved post via modern UI & verify live card / persistence"]},
+  {id:"dev",name:"Design & Code",icon:"🎨",default_title:"Design & Code",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"UI/UX polish, Light/Dark CSS, architecture, and shipping clean features with real tests and visual checks.",tasks:["Inspect current code, theme tokens & UX layout","Implement clean design & feature changes with minimal diff","Run syntax checks, tests & live visual verification"]},
+  {id:"marketing",name:"Marketing & Growth",icon:"🚀",default_title:"Marketing & Growth",default_strict:true,default_schedule_mins:1440,default_schedule_mode:"decisions",role_prompt:"Positioning, launch campaigns, conversion funnels, landing hooks, and growth experiments ending with 1-tap Choose an option decisions.",tasks:["Audit homepage & funnel conversion hooks","Design 3 high-leverage launch/growth campaigns","Review campaign results & propose next 1-tap implementation decisions"]},
+  {id:"scraper",name:"Web Scraper & Intel",icon:"🕸️",default_title:"Web Scraper & Intel",default_strict:true,default_schedule_mins:240,default_schedule_mode:"scrape",role_prompt:"Headless scraping & intelligence gathering (competitors, pricing, trending posts, leads). Summarize deltas and propose 1-tap next-step decisions.",tasks:["Define target URLs, queries & structured fields to track","Run headless scrape pass & extract clean structured summary","Compare against previous run & propose 1-tap next-step decisions"]},
+  {id:"bugfix",name:"Bug Fixer",icon:"🛠️",default_title:"Bug Fixer",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Diagnose root cause, apply the minimal safe patch, run tests/verification, and report the diff.",tasks:["Check recent logs & reproduce the exact failure","Trace root cause & apply the minimal safe patch","Run tests & verify the fix live"]},
+  {id:"seo",name:"SEO & Content",icon:"📈",default_title:"SEO & Content",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Keyword research, landing copy, meta/OG/schema tags, and structured guides.",tasks:["Audit page titles, H1s, meta descriptions & schema","Draft high-intent landing copy & FAQ answers","Verify sitemap, canonicals & internal links"]},
+  {id:"research",name:"Research Scout",icon:"🔍",default_title:"Research Scout",default_strict:true,default_schedule_mins:0,default_schedule_mode:"decisions",role_prompt:"Read-only web & codebase research (prefer headless browsing), synthesize options with sources.",tasks:["Survey top competitors, pricing & positioning","Summarize top 3 actionable opportunities with sources","Prepare handoff brief for the target execution thread"]},
+  {id:"qa",name:"QA & Verifier",icon:"✅",default_title:"QA & Verifier",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"End-to-end verification, log checks, and pass/fail release readiness checklist.",tasks:["Run core user flow end-to-end & capture proof","Check error logs, status codes & responsive layout","Deliver pass/fail release readiness checklist"]},
+  {id:"ops",name:"Ops & Crons",icon:"⚙️",default_title:"Ops & Crons",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Monitor systemd services, cron health, disk/RAM, and backups without touching product features.",tasks:["Check systemd services & recent cron run statuses","Inspect disk, memory & error logs for anomalies","Verify backups & restart/heal paths"]},
+  {id:"custom",name:"Custom Role",icon:"✨",default_title:"",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"",tasks:[]},
+];
+function formatSchedBadge(mins){
+  const m=Number(mins||0);
+  if(!m)return "";
+  if(m<60)return `⏰ ${m}m`;
+  if(m<1440)return `⏰ ${Math.round(m/60)}h`;
+  if(m===1440)return "⏰ Daily";
+  if(m===10080)return "⏰ Weekly";
+  return `⏰ ${Math.round(m/1440)}d`;
+}
+let roleBarCollapsed={};
 function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=""}={}){
   const bot=state.bot;
   const dlg=$("#thread-dialog");
   if(!bot||!dlg)return;
   const heading=$("#td-heading"), form=$("#td-form"), titleIn=$("#td-title"), modelSel=$("#td-model");
-  const presets=$("#td-presets"), preview=$("#td-branch-preview"), submitBtn=$("#td-submit"), archBtn=$("#td-archive");
+  const roleGrid=$("#td-role-grid"), guidedBox=$("#td-guided-fields"), customBuilder=$("#td-custom-builder");
+  const customGoalIn=$("#td-custom-goal"), draftBtn=$("#td-draft-role"), grillBtn=$("#td-grill-role"), builderStatus=$("#td-builder-status");
+  const strictIn=$("#td-strict"), promptIn=$("#td-role-prompt"), tasksIn=$("#td-tasks");
+  const schedMinsIn=$("#td-sched-mins"), schedModeIn=$("#td-sched-mode");
+  const preview=$("#td-branch-preview"), submitBtn=$("#td-submit"), archBtn=$("#td-archive"), resetBtn=$("#td-reset-ctx");
   let archArmed=false;
+  let selectedRole=mode==="edit"&&thread?(thread.role||""):"";
   fillModelSelect(modelSel,state.models||[],"Use bot model (default)",thread?.model||"");
+
+  function applyRoleSelection(roleId,{seedFields=false}={}){
+    selectedRole=roleId||"";
+    const preset=threadRolePresets.find(p=>p.id===selectedRole)||threadRolePresets[0];
+    roleGrid.querySelectorAll(".td-role-card").forEach(btn=>{
+      const on=(btn.dataset.role||"")===selectedRole;
+      btn.classList.toggle("is-selected",on);
+      btn.setAttribute("aria-checked",on?"true":"false");
+    });
+    const isGuided=!!selectedRole;
+    guidedBox.hidden=!isGuided;
+    if(customBuilder)customBuilder.hidden=(selectedRole!=="custom");
+    if(builderStatus)builderStatus.textContent="";
+    if(seedFields){
+      if(preset.default_title&&(!titleIn.value.trim()||threadRolePresets.some(p=>p.default_title===titleIn.value.trim()))){
+        titleIn.value=preset.default_title;
+      }else if(!isGuided&&threadRolePresets.some(p=>p.default_title===titleIn.value.trim())){
+        titleIn.value="";
+      }
+      strictIn.checked=!!preset.default_strict;
+      promptIn.value=preset.role_prompt||"";
+      tasksIn.value=(preset.tasks||[]).join("\n");
+      if(schedMinsIn)schedMinsIn.value=String(preset.default_schedule_mins||0);
+      if(schedModeIn)schedModeIn.value=String(preset.default_schedule_mode||"review");
+    }
+  }
+
+  roleGrid.replaceChildren();
+  for(const p of threadRolePresets){
+    const btn=el("button","td-role-card");
+    btn.type="button";
+    btn.dataset.role=p.id;
+    btn.setAttribute("role","radio");
+    btn.append(el("span","td-role-ico",p.icon||"💬"),el("span","td-role-name",p.name));
+    btn.onclick=()=>applyRoleSelection(p.id,{seedFields:true});
+    roleGrid.append(btn);
+  }
+
   if(mode==="edit"&&thread){
     heading.textContent="Edit thread";
     titleIn.value=thread.title||"";
-    presets.hidden=true;
+    strictIn.checked=!!thread.strict;
+    promptIn.value=thread.role_prompt||"";
+    tasksIn.value=(thread.tasks||[]).map(t=>t.text||"").filter(Boolean).join("\n");
+    if(schedMinsIn)schedMinsIn.value=String(thread.schedule_mins||0);
+    if(schedModeIn)schedModeIn.value=String(thread.schedule_mode||"review");
+    applyRoleSelection(thread.role||"",{seedFields:false});
+    if(thread.role_prompt||(thread.tasks&&thread.tasks.length)||Number(thread.schedule_mins||0)>0)guidedBox.hidden=false;
     preview.hidden=true;
     submitBtn.textContent="Save";
+    if(resetBtn)resetBtn.hidden=false;
     archBtn.hidden=false;
     archBtn.textContent="Archive";
     archBtn.classList.remove("is-armed");
@@ -2342,22 +2454,74 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     heading.textContent="Branch into new thread";
     const snip=String(branchText||branchTurn?.prompt||"").replace(/\s+/g," ").trim();
     titleIn.value="";
-    presets.hidden=false;
+    applyRoleSelection("",{seedFields:true});
     preview.hidden=!snip;
     preview.textContent=snip?("Context: "+snip.slice(0,140)+(snip.length>140?"…":"")):"";
     submitBtn.textContent="Branch thread";
+    if(resetBtn)resetBtn.hidden=true;
     archBtn.hidden=true;
   }else{
     heading.textContent="New thread";
     titleIn.value="";
-    presets.hidden=false;
+    applyRoleSelection("",{seedFields:true});
     preview.hidden=true;
     submitBtn.textContent="Create thread";
+    if(resetBtn)resetBtn.hidden=true;
     archBtn.hidden=true;
   }
-  presets.querySelectorAll(".td-chip").forEach(chip=>{
-    chip.onclick=()=>{titleIn.value=chip.dataset.td||"";titleIn.focus();};
-  });
+  if(draftBtn){
+    draftBtn.onclick=()=>{
+      const goal=(customGoalIn?.value||titleIn.value||"").trim();
+      if(!goal){
+        if(builderStatus)builderStatus.textContent="Type a short goal first.";
+        customGoalIn?.focus();
+        return;
+      }
+      if(builderStatus)builderStatus.textContent="Drafting…";
+      action(async()=>{
+        const res=await api(url("threads",bot),{action:"draft_role",goal});
+        const d=res?.draft;
+        if(d){
+          if(d.title)titleIn.value=d.title;
+          promptIn.value=d.role_prompt||"";
+          tasksIn.value=(d.tasks||[]).join("\n");
+          strictIn.checked=d.strict!==false;
+          if(schedMinsIn)schedMinsIn.value=String(d.schedule_mins||0);
+          if(schedModeIn)schedModeIn.value=String(d.schedule_mode||"review");
+          if(builderStatus)builderStatus.textContent="Drafted ✓ — edit below or click Grill me";
+        }
+      });
+    };
+  }
+  if(grillBtn){
+    grillBtn.onclick=()=>{
+      const goal=(customGoalIn?.value||promptIn.value||titleIn.value||"").trim();
+      const title=titleIn.value.trim();
+      const model=modelSel.value||"";
+      action(async()=>{
+        const res=await api(url("threads",bot),{action:"plan_role",goal,title,model});
+        dlg.close();
+        const tid=res?.thread_id||"";
+        if(tid){
+          activeThreadId=tid;
+          sessionStorage.setItem("thread."+bot.id,tid);
+          lastView="";visibleTurnLimit=50;
+          await sync();
+          notice("Opened role-planning interview in your new thread!");
+        }
+      });
+    };
+  }
+  if(resetBtn){
+    resetBtn.onclick=()=>{
+      if(!thread?.id)return;
+      action(async()=>{
+        await api(url("threads",bot),{action:"reset_session",thread_id:thread.id});
+        dlg.close();
+        notice(`Context reset for "${thread.title}" — next message starts fresh (role & tasks kept).`);
+      });
+    };
+  }
   archBtn.onclick=()=>{
     if(!thread?.id)return;
     if(!archArmed){
@@ -2381,16 +2545,24 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     const title=titleIn.value.trim();
     if(!title)return;
     const model=modelSel.value||"";
+    const role=selectedRole;
+    const strict=role?!!strictIn.checked:false;
+    const role_prompt=role?promptIn.value.trim():"";
+    const tasks=role?tasksIn.value.split("\n").map(s=>s.trim()).filter(Boolean):[];
+    const schedule_mins=role?Number(schedMinsIn?.value||0):0;
+    const schedule_mode=role?String(schedModeIn?.value||"review"):"review";
     action(async()=>{
       if(mode==="edit"&&thread?.id){
-        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model});
+        const existingMap=new Map((thread.tasks||[]).map(t=>[t.text,t]));
+        const mergedTasks=tasks.map(txt=>existingMap.get(txt)||{text:txt,done:false});
+        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model,role,role_prompt,strict,tasks:mergedTasks,schedule_mins,schedule_mode});
         dlg.close();
         lastView="";
         await sync();
         notice(`Saved thread "${title}".`);
       }else if(mode==="branch"){
         const res=await api(url("threads",bot),{
-          action:"branch",title,model,
+          action:"branch",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode,
           turn_id:branchTurn?.id||"",
           excerpt:branchTurn?.id?"":String(branchText||"").slice(0,3000),
         });
@@ -2404,7 +2576,7 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
           notice(`Branched into "${title}".`);
         }
       }else{
-        const res=await api(url("threads",bot),{action:"create",title,model});
+        const res=await api(url("threads",bot),{action:"create",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode});
         dlg.close();
         const tid=res?.thread_id||res?.thread?.id||"";
         if(tid){
@@ -2412,13 +2584,123 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
           sessionStorage.setItem("thread."+bot.id,tid);
           lastView="";visibleTurnLimit=50;
           await sync();
-          notice(`Created thread "${title}".`);
+          notice(`Created ${role?"guided ":""}thread "${title}".`);
         }
       }
     });
   };
   if(!dlg.open)dlg.showModal();
   setTimeout(()=>titleIn.focus(),40);
+}
+function renderThreadRoleBar(threadObj){
+  const bar=$("#thread-role-bar");
+  const bot=state.bot;
+  if(!bar||!bot||bot.kind!=="project"||!threadObj||!threadObj.id||(!threadObj.role&&!threadObj.role_prompt&&!(threadObj.tasks&&threadObj.tasks.length))){
+    if(bar){bar.hidden=true;bar.replaceChildren();}
+    return;
+  }
+  bar.hidden=false;
+  const collapsed=!!roleBarCollapsed[threadObj.id];
+  const tasks=Array.isArray(threadObj.tasks)?threadObj.tasks:[];
+  const doneCount=tasks.filter(t=>t.done).length;
+  bar.replaceChildren();
+  bar.classList.toggle("is-strict",!!threadObj.strict);
+  bar.classList.toggle("is-collapsed",collapsed);
+
+  const head=el("div","trb-head");
+  const left=el("div","trb-left");
+  left.append(
+    el("span","trb-ico",threadObj.role_icon||"✨"),
+    el("span","trb-title",threadObj.role_name||threadObj.title||"Guided role"),
+  );
+  const strictBtn=el("button","trb-strict-pill"+(threadObj.strict?" is-on":""),threadObj.strict?"🔒 Strict":"✦ Flexible");
+  strictBtn.type="button";
+  strictBtn.title=threadObj.strict?"Strict lock ON: bot stays strictly within this role. Click to switch to Flexible.":"Flexible guidance: click to lock bot strictly to this role.";
+  strictBtn.onclick=()=>action(async()=>{
+    await api(url("threads",bot),{action:"update",thread_id:threadObj.id,strict:!threadObj.strict});
+    lastView="";
+    await sync();
+    notice(threadObj.strict?"Switched thread to Flexible guidance.":"Strict guided lock enabled.");
+  });
+  left.append(strictBtn);
+  const schedLbl=formatSchedBadge(threadObj.schedule_mins);
+  if(schedLbl){
+    const sb=el("span","trb-sched-pill",schedLbl);
+    sb.title=`Recurring thread schedule (${threadObj.schedule_mode||"review"})`;
+    left.append(sb);
+  }
+  if(tasks.length){
+    left.append(el("span","trb-progress",`${doneCount}/${tasks.length} done`));
+  }
+
+  const right=el("div","trb-right");
+  const editBtn=el("button","trb-btn","Edit");
+  editBtn.type="button";
+  editBtn.onclick=()=>openThreadDialog({mode:"edit",thread:threadObj});
+  const togBtn=el("button","trb-btn trb-chev",collapsed?"▸":"▾");
+  togBtn.type="button";
+  togBtn.title=collapsed?"Expand role & tasks":"Collapse role & tasks";
+  togBtn.onclick=()=>{roleBarCollapsed[threadObj.id]=!collapsed;renderThreadRoleBar(threadObj);};
+  right.append(editBtn,togBtn);
+  head.append(left,right);
+  bar.append(head);
+
+  if(collapsed)return;
+  const body=el("div","trb-body");
+  if(threadObj.role_prompt){
+    body.append(el("p","trb-prompt",threadObj.role_prompt));
+  }
+  const list=el("div","trb-tasks");
+  for(const tk of tasks){
+    const row=el("div","trb-task"+(tk.done?" is-done":""));
+    const cb=el("input","trb-cb");
+    cb.type="checkbox";cb.checked=!!tk.done;
+    cb.onchange=()=>action(async()=>{
+      await api(url("threads",bot),{action:"toggle_task",thread_id:threadObj.id,task_id:tk.id});
+      lastView="";await sync();
+    });
+    const lbl=el("span","trb-task-text",tk.text);
+    const runBtn=el("button","trb-run-btn","Run ▶");
+    runBtn.type="button";
+    runBtn.title="Send this starter task to the bot";
+    runBtn.onclick=()=>{
+      const box=$("#message");
+      if(box){
+        box.value=tk.text;
+        box.dispatchEvent(new Event("input"));
+        $("#compose")?.requestSubmit();
+      }
+    };
+    const rmBtn=el("button","trb-rm-btn","×");
+    rmBtn.type="button";rmBtn.title="Remove task";
+    rmBtn.onclick=()=>action(async()=>{
+      await api(url("threads",bot),{action:"remove_task",thread_id:threadObj.id,task_id:tk.id});
+      lastView="";await sync();
+    });
+    row.append(cb,lbl,runBtn,rmBtn);
+    list.append(row);
+  }
+  body.append(list);
+
+  const addForm=el("form","trb-add-form");
+  const addIn=el("input","trb-add-input");
+  addIn.placeholder="+ Add a guided task for this thread…";
+  addIn.maxLength=240;
+  const addBtn=el("button","trb-btn","Add");
+  addBtn.type="submit";
+  addForm.onsubmit=ev=>{
+    ev.preventDefault();
+    const txt=addIn.value.trim();
+    if(!txt)return;
+    addIn.value="";
+    action(async()=>{
+      await api(url("threads",bot),{action:"add_task",thread_id:threadObj.id,text:txt});
+      lastView="";await sync();
+    });
+  };
+  addForm.append(addIn,addBtn);
+  body.append(addForm);
+  bar.append(body);
 }
 function renderThreadStrip(threads){
   const strip=$("#thread-strip");
@@ -2437,7 +2719,17 @@ function renderThreadStrip(threads){
     pill.type="button";
     pill.setAttribute("role","tab");
     pill.setAttribute("aria-selected",isAct?"true":"false");
+    if(t.role_icon){
+      const ico=el("span","thread-role-ico",t.role_icon);
+      ico.title=(t.role_name||"Guided role")+(t.strict?" (Strict lock)":"");
+      pill.append(ico);
+    }
     pill.append(el("span","thread-pill-label",t.title||"General"));
+    if(t.strict){
+      const lk=el("span","thread-lock-dot","🔒");
+      lk.title="Strict guided lock enabled";
+      pill.append(lk);
+    }
     if(t.model){
       const bolt=el("span","thread-model-dot","⚡");
       bolt.title="Custom model: "+t.model;
@@ -2550,8 +2842,10 @@ async function refresh(){
     }
     activeThreadId=data.thread_id||"";
     botThreads=data.threads||[];
+    if(Array.isArray(data.role_presets)&&data.role_presets.length)threadRolePresets=data.role_presets;
     renderThreadStrip(botThreads);
     const activeThreadObj=botThreads.find(t=>(t.id||"")===activeThreadId);
+    renderThreadRoleBar(activeThreadObj);
     const msgBox=$("#message");
     if(msgBox&&!msgBox.value){
       const tName=activeThreadId&&activeThreadObj?(" · "+activeThreadObj.title):"";
@@ -2605,7 +2899,111 @@ if($("#bot-search"))$("#bot-search").oninput=e=>{botFilter=e.target.value||"";re
 $("#new").onclick=()=>$("#create").showModal();
 $("#new-form").onsubmit=e=>{e.preventDefault();action(async()=>{const name=$("#name").value.trim(),role=($("#new-role")?.value||"").trim(),color=$("#new-color")?.value||"iris",r=await api("/api/bots",{name,role,color});$("#create").close();$("#name").value="";if($("#new-role"))$("#new-role").value="";await select({id:r.id,name,role,color,kind:"project"});});};
 $("#pair").onsubmit=e=>{e.preventDefault();action(async()=>{await api("/api/pair",{key:$("#code").value.trim(),label:$("#device").value});$("#code").value="";$("#open-app").removeAttribute("href");$("#open-app").hidden=true;await refresh();});};
-$("#settings").onclick=()=>{$("#server").textContent=location.origin;renderTransportCard();if($("#pair-link-box"))$("#pair-link-box").hidden=true;if($("#handoff-app"))$("#handoff-app").hidden=embedded||!/Android/i.test(navigator.userAgent||"");$("#prefs").showModal();};
+function renderNotifPrefs(){
+  const cfg=notifConfig();
+  const en=$("#nf-enabled"), fc=$("#nf-failed-crons"), ap=$("#nf-approvals"), br=$("#nf-bot-replies");
+  const ci=$("#nf-cron-interval"), rc=$("#nf-reply-cooldown"), sj=$("#nf-social-jitter"), qs=$("#nf-quiet-start"), qe=$("#nf-quiet-end");
+  const sum=$("#prefs-notif-summary"), permBtn=$("#nf-perm-btn");
+  if(!en)return;
+  en.checked=cfg.enabled;
+  if(fc)fc.checked=cfg.failed_crons;
+  if(ap)ap.checked=cfg.approvals;
+  if(br)br.checked=cfg.bot_replies;
+  if(ci)ci.value=String(cfg.failed_cron_interval_min);
+  if(rc)rc.value=String(cfg.reply_cooldown_min);
+  if(sj)sj.value=String(cfg.social_cron_jitter_min);
+  if(qs)qs.value=cfg.quiet_start;
+  if(qe)qe.value=cfg.quiet_end;
+  if(sum){
+    if(!cfg.enabled)sum.textContent="Muted";
+    else{
+      const lbl=ci&&ci.selectedOptions[0]?ci.selectedOptions[0].textContent:`${cfg.failed_cron_interval_min}m`;
+      sum.textContent=`Crons: ${lbl}`;
+    }
+  }
+  if(permBtn){
+    if(!window.Notification){permBtn.hidden=true;}
+    else if(Notification.permission==="granted"){permBtn.textContent="Browser alerts active ✓";permBtn.disabled=true;}
+    else{permBtn.textContent="Enable browser alerts";permBtn.disabled=false;}
+  }
+}
+async function saveNotifPrefs(){
+  const st=$("#prefs-notif-status");
+  const payload={
+    notifications:{
+      enabled: !!$("#nf-enabled")?.checked,
+      failed_crons: !!$("#nf-failed-crons")?.checked,
+      approvals: !!$("#nf-approvals")?.checked,
+      bot_replies: !!$("#nf-bot-replies")?.checked,
+      failed_cron_interval_min: Number($("#nf-cron-interval")?.value ?? 15),
+      reply_cooldown_min: Number($("#nf-reply-cooldown")?.value ?? 0),
+      social_cron_jitter_min: Number($("#nf-social-jitter")?.value ?? 15),
+      quiet_start: String($("#nf-quiet-start")?.value || ""),
+      quiet_end: String($("#nf-quiet-end")?.value || ""),
+    }
+  };
+  try{
+    const updated=await api("/api/studio/settings",payload);
+    if(updated)state.appSettings=updated;
+    renderNotifPrefs();
+    if(st){st.textContent="Saved";setTimeout(()=>{if(st.textContent==="Saved")st.textContent="";},1800);}
+  }catch(e){
+    if(st)st.textContent=e.message||"Could not save";
+  }
+}
+for(const id of ["#nf-enabled","#nf-failed-crons","#nf-approvals","#nf-bot-replies","#nf-cron-interval","#nf-reply-cooldown","#nf-social-jitter","#nf-quiet-start","#nf-quiet-end"]){
+  if($(id))$(id).onchange=()=>saveNotifPrefs();
+}
+let spData={learned:"",playbook:""}, spWhich="learned";
+async function openSocialPlaybooksDialog(){
+  const dlg=$("#social-playbooks-dialog"), ed=$("#sp-editor"), st=$("#sp-status");
+  if(!dlg||!ed)return;
+  if(st)st.textContent="Loading…";
+  try{
+    spData=await api("/api/social/playbooks");
+    spWhich="learned";
+    $("#sp-tab-learned")?.classList.add("is-selected");
+    $("#sp-tab-playbook")?.classList.remove("is-selected");
+    ed.value=spData.learned||"";
+    if(st)st.textContent="";
+  }catch(e){
+    if(st)st.textContent=e.message||"Could not load";
+  }
+  if(!dlg.open)dlg.showModal();
+}
+if($("#prefs-social-playbooks"))$("#prefs-social-playbooks").onclick=()=>openSocialPlaybooksDialog();
+if($("#sp-tab-learned"))$("#sp-tab-learned").onclick=()=>{
+  spData[spWhich]=$("#sp-editor").value;
+  spWhich="learned";
+  $("#sp-tab-learned").classList.add("is-selected");
+  $("#sp-tab-playbook").classList.remove("is-selected");
+  $("#sp-editor").value=spData.learned||"";
+};
+if($("#sp-tab-playbook"))$("#sp-tab-playbook").onclick=()=>{
+  spData[spWhich]=$("#sp-editor").value;
+  spWhich="playbook";
+  $("#sp-tab-playbook").classList.add("is-selected");
+  $("#sp-tab-learned").classList.remove("is-selected");
+  $("#sp-editor").value=spData.playbook||"";
+};
+if($("#sp-save"))$("#sp-save").onclick=async()=>{
+  const st=$("#sp-status"), ed=$("#sp-editor");
+  if(!ed)return;
+  spData[spWhich]=ed.value;
+  if(st)st.textContent="Saving…";
+  try{
+    await api("/api/social/playbooks",{which:spWhich,content:ed.value});
+    if(st){st.textContent="Saved ✓";setTimeout(()=>{if(st.textContent==="Saved ✓")st.textContent="";},1800);}
+  }catch(e){
+    if(st)st.textContent=e.message||"Save failed";
+  }
+};
+if($("#nf-perm-btn"))$("#nf-perm-btn").onclick=async()=>{
+  if(!window.Notification)return;
+  try{await Notification.requestPermission();}catch{}
+  renderNotifPrefs();
+};
+$("#settings").onclick=()=>{$("#server").textContent=location.origin;renderTransportCard();renderNotifPrefs();if($("#pair-link-box"))$("#pair-link-box").hidden=true;if($("#handoff-app"))$("#handoff-app").hidden=embedded||!/Android/i.test(navigator.userAgent||"");$("#prefs").showModal();};
 if($("#handoff-app"))$("#handoff-app").onclick=()=>action(async()=>{const r=await api("/api/pair-handoff",{});$("#prefs").close();location.href=r.intent;});
 if($("#pair-another"))$("#pair-another").onclick=()=>action(async()=>{
   const r=await api("/api/pair-handoff",{});
