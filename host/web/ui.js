@@ -804,7 +804,7 @@ function renderDecisionCard(d,{compact=false,onChange}={}){
   }
   return card;
 }
-let inboxData={total:0,projects:[],items:[]}, inboxProjectFilter="all", inboxMultiCount=0;
+let inboxData={total:0,projects:[],type_counts:{},items:[]}, inboxProjectFilter="all", inboxTypeFilter="all", inboxMultiCount=0;
 let inboxSubTab="needs", resultsData={hours:24,summary:{},projects:[],items:[]}, resultsProjectFilter="all";
 const NOOP_OPTION_RE=/\b(all good|leave as[- ]?is|done for today|no changes?( needed| now)?|keep monitoring|keep as[- ]?is|do nothing|skip for now|dismiss|hold off|wait until|none of the above|stay paused|no action)\b/i;
 function isNoOpOption(label){return NOOP_OPTION_RE.test(String(label||""));}
@@ -822,8 +822,9 @@ function parseInboxOptions(replyText){
 }
 function inboxSummary(replyText){
   const text=String(replyText||"");
-  const idx=text.toLowerCase().lastIndexOf("choose an option:");
-  const pre=(idx>0?text.slice(0,idx):text).trim();
+  const cleaned=text.replace(/^\s*ACTION_NEEDED\s*:.*$/gim,"").trim();
+  const idx=cleaned.toLowerCase().lastIndexOf("choose an option:");
+  const pre=(idx>0?cleaned.slice(0,idx):cleaned).trim();
   const paras=pre.split(/\n\s*\n/).map(p=>p.replace(/\s+/g," ").trim()).filter(Boolean);
   const last=paras[paras.length-1]||pre.replace(/\s+/g," ").trim();
   return last.slice(0,220)+(last.length>220?"…":"");
@@ -878,10 +879,35 @@ function syncPauseAutoButtons(){
 }
 function renderInbox(){
   inboxMultiCount=0;
-  const pills=$("#inbox-proj-pills"), bulk=$("#inbox-bulk-bar"), list=$("#inbox-list");
+  const typePills=$("#inbox-type-pills"), pills=$("#inbox-proj-pills"), bulk=$("#inbox-bulk-bar"), list=$("#inbox-list");
   if(!pills||!list)return;
   const projects=inboxData.projects||[];
   const allItems=inboxData.items||[];
+  const tc=inboxData.type_counts||{};
+  const typeMeta=[
+    ["sign_in","🔑 Sign-in"],
+    ["verify","🧩 Verify / 2FA"],
+    ["input","✋ Needs input"],
+    ["config","⚙️ Setup / key"],
+    ["error","⚠️ Errors"],
+    ["decision","✅ Decisions"]
+  ];
+  const presentTypes=typeMeta.filter(([k])=>(tc[k]||0)>0);
+  if(inboxTypeFilter!=="all"&&!(tc[inboxTypeFilter]>0))inboxTypeFilter="all";
+  if(typePills){
+    typePills.replaceChildren();
+    if(presentTypes.length>1||(presentTypes.length===1&&presentTypes[0][0]!=="decision")){
+      typePills.hidden=false;
+      const mkType=(id,lbl,cnt)=>{
+        const b=el("button","inbox-type-pill"+(inboxTypeFilter===id?" is-active":""),`${lbl} (${cnt})`);
+        b.type="button";
+        b.onclick=()=>{inboxTypeFilter=id;renderInbox();};
+        return b;
+      };
+      typePills.append(mkType("all","All types",allItems.length));
+      for(const [k,lbl] of presentTypes)typePills.append(mkType(k,lbl,tc[k]||0));
+    }else typePills.hidden=true;
+  }
   if(inboxProjectFilter!=="all"&&!projects.some(p=>p.bot_id===inboxProjectFilter))inboxProjectFilter="all";
   pills.replaceChildren();
   const makePill=(id,label,count)=>{
@@ -892,7 +918,11 @@ function renderInbox(){
   };
   pills.append(makePill("all","All",allItems.length));
   for(const p of projects)pills.append(makePill(p.bot_id,p.bot_name,p.count));
-  const shown=inboxProjectFilter==="all"?allItems:allItems.filter(i=>i.bot_id===inboxProjectFilter);
+  const shown=allItems.filter(i=>{
+    if(inboxProjectFilter!=="all"&&i.bot_id!==inboxProjectFilter)return false;
+    if(inboxTypeFilter!=="all"&&((i.action&&i.action.type)||"decision")!==inboxTypeFilter)return false;
+    return true;
+  });
   if(bulk){
     bulk.replaceChildren();
     if(inboxProjectFilter!=="all"&&shown.length>=1){
@@ -933,16 +963,24 @@ function renderInbox(){
     return;
   }
   for(const it of shown){
-    const card=el("article","inbox-card"+(it.state==="blocked"||it.state==="failed"?" is-blocked":""));
+    const act=it.action||{type:"decision",icon:"✅",label:"Decision ready",instruction:"",cta:"Open thread →",urgent:false};
+    const card=el("article","inbox-card"+(act.urgent||it.state==="blocked"||it.state==="failed"?" is-blocked":"")+(" is-type-"+act.type));
     const head=el("div","inbox-card-head");
     const who=el("div","inbox-card-who");
     who.append(el("span","inbox-bot-dot "+String(it.bot_color||"iris")),el("strong","",it.bot_name),el("span","inbox-th-badge",(it.role_icon?it.role_icon+" ":"")+(it.thread_title||"General")));
     const meta=el("div","inbox-card-meta");
-    const stLbl=it.state==="blocked"?"⚠️ Blocked":it.state==="failed"?"⚠️ Failed":"? Waiting";
-    meta.append(el("span","inbox-st-tag",stLbl));
+    const stLbl=`${act.icon||""} ${act.label||(it.state==="blocked"?"Blocked":it.state==="failed"?"Failed":"Waiting")}`.trim();
+    meta.append(el("span","inbox-st-tag is-"+act.type,stLbl));
     if(it.ended)meta.append(el("small","",relTime(it.ended)));
     head.append(who,meta);
     card.append(head);
+    if(act.urgent&&act.instruction){
+      const banner=el("div","inbox-action-banner is-"+act.type);
+      const bTxt=el("div","inbox-action-copy");
+      bTxt.append(el("strong","",`${act.icon||""} ${act.label}`),el("span","",act.instruction));
+      banner.append(bTxt);
+      card.append(banner);
+    }
     const sum=inboxSummary(it.reply);
     if(sum)card.append(el("p","inbox-summary",sum));
     const opts=parseInboxOptions(it.reply);
@@ -1036,7 +1074,7 @@ function renderInbox(){
       });
       foot.append(retryBtn);
     }
-    const openBtn=el("button","small","Open thread →");
+    const openBtn=el("button",act.urgent?"primary small":"small",act.cta||"Open thread →");
     openBtn.type="button";
     openBtn.onclick=()=>action(async()=>{
       const targetBot=(state.bots||[]).find(b=>b.id===it.bot_id);

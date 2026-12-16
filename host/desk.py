@@ -3321,6 +3321,11 @@ class Desk:
                             if dont_items:
                                 lines.append("🚫 DON'T (hard rules — never violate):\n" + "\n".join(f"- {x}" for x in dont_items))
                         lines.append("Briefly acknowledge the relevant Do's/Don'ts before acting and strictly obey every rule above.")
+                    lines.append(
+                        "If you are blocked waiting on the human (e.g. site login, CAPTCHA/2FA, missing API key, or manual approval), "
+                        "include a single short line starting with `ACTION_NEEDED: <sign_in|verify|config|input> | <exact plain-English instruction>` "
+                        "so the Action Inbox shows them exactly what to do."
+                    )
                     if tasks:
                         open_t = [t["text"] for t in tasks if not t.get("done")]
                         done_t = [t["text"] for t in tasks if t.get("done")]
@@ -3824,6 +3829,144 @@ class Desk:
             for r in rows
         ]
 
+    @staticmethod
+    def _classify_inbox_action(state, reply, phase, bot_name):
+        rep = (reply or "").strip()
+        low = (rep + "\n" + (phase or "")).lower()
+        # 1. Explicit bot-provided ACTION_NEEDED: <type> | <instruction>
+        m = re.search(r"(?im)^\s*ACTION_NEEDED\s*:\s*([a-z0-9_-]+)\s*\|\s*(.+)$", rep)
+        if m:
+            raw_t = m.group(1).strip().lower()
+            instr = m.group(2).strip().rstrip(".") + "."
+            meta = {
+                "sign_in": ("sign_in", "🔑", "Sign-in required", "Open thread & browser →", True),
+                "signin": ("sign_in", "🔑", "Sign-in required", "Open thread & browser →", True),
+                "login": ("sign_in", "🔑", "Sign-in required", "Open thread & browser →", True),
+                "verify": ("verify", "🧩", "Verification / 2FA needed", "Open thread & browser →", True),
+                "captcha": ("verify", "🧩", "Verification / 2FA needed", "Open thread & browser →", True),
+                "2fa": ("verify", "🧩", "Verification / 2FA needed", "Open thread & browser →", True),
+                "config": ("config", "⚙️", "Setup / key needed", "Open thread to fix →", True),
+                "setup": ("config", "⚙️", "Setup / key needed", "Open thread to fix →", True),
+                "input": ("input", "✋", "Needs your input", "Open thread to reply →", True),
+                "approval": ("input", "✋", "Needs your approval", "Open thread to reply →", True),
+            }.get(raw_t, ("input", "✋", "Needs your input", "Open thread →", True))
+            return {
+                "type": meta[0], "icon": meta[1], "label": meta[2],
+                "instruction": instr, "cta": meta[3], "urgent": meta[4],
+            }
+
+        # Helper: detect site/platform mentioned in reply
+        site = ""
+        for pat, label in (
+            (r"\b(x\.com|twitter\.com|twitter)\b", "X.com"),
+            (r"\breddit\b", "Reddit"),
+            (r"\blinkedin\b", "LinkedIn"),
+            (r"\bgoogle\b|\bgmail\b", "Google"),
+            (r"\bgithub\b", "GitHub"),
+            (r"\btiktok\b", "TikTok"),
+            (r"\binstagram\b", "Instagram"),
+            (r"\byoutube\b", "YouTube"),
+            (r"\bfacebook\b", "Facebook"),
+            (r"\bdiscord\b", "Discord"),
+            (r"\bstripe\b", "Stripe"),
+            (r"\bcloudflare\b", "Cloudflare"),
+            (r"\bvercel\b", "Vercel"),
+        ):
+            if re.search(pat, low):
+                site = label
+                break
+
+        has_opts = "choose an option:" in low
+        is_blocked_or_failed = state in ("blocked", "failed")
+
+        # 2. Sign-in / expired session detection
+        signin_pat = (
+            r"sign\s*in|signed\s*out|log\s*in|logged\s*out|login\s*(wall|required|page|screen|expired)|"
+            r"session\s*expired|re-?authenticate|not\s*logged\s*in|cookies?\s*expired|open\s*browser\s*and\s*sign"
+        )
+        if re.search(signin_pat, low) and (is_blocked_or_failed or not has_opts):
+            where = f"to {site} " if site else ""
+            return {
+                "type": "sign_in",
+                "icon": "🔑",
+                "label": "Sign-in required",
+                "instruction": f"Sign in {where}in MeshChief ({bot_name} profile), then tap Retry.",
+                "cta": "Open thread & browser →",
+                "urgent": True,
+            }
+
+        # 3. CAPTCHA / human verification / 2FA
+        verify_pat = (
+            r"captcha|recaptcha|hcaptcha|turnstile|verify\s*you\s*are\s*human|human\s*verification|"
+            r"\b2fa\b|two-?factor|verification\s*code|\botp\b|security\s*check|cloudflare\s*challenge"
+        )
+        if re.search(verify_pat, low) and (is_blocked_or_failed or not has_opts):
+            where = f"{site} " if site else ""
+            return {
+                "type": "verify",
+                "icon": "🧩",
+                "label": "Verification / 2FA needed",
+                "instruction": f"Complete the {where}human check or 2FA in MeshChief, then tap Retry.",
+                "cta": "Open thread & browser →",
+                "urgent": True,
+            }
+
+        # 4. Missing API key / backend / MCP / config
+        config_pat = (
+            r"api[_\s-]?key|credential|missing\s*(env|token|secret)|not\s*configured|"
+            r"web\.extract_backend|search-?only|mcp\s*(bridge|server|disconnected)|"
+            r"401\s*unauthorized|403\s*(forbidden|host_denied)|permission\s*denied"
+        )
+        if is_blocked_or_failed and re.search(config_pat, low):
+            return {
+                "type": "config",
+                "icon": "⚙️",
+                "label": "Setup / key needed",
+                "instruction": "Needs an API key, tool setting, or connection fix — open thread for details.",
+                "cta": "Open thread to fix →",
+                "urgent": True,
+            }
+
+        # 5. Failed / rate-limit / generic blocked
+        if state == "failed":
+            if re.search(r"429|rate\s*limit|quota|overloaded|too\s*many\s*requests|internal\s*error", low):
+                return {
+                    "type": "error",
+                    "icon": "⚠️",
+                    "label": "Temporary error",
+                    "instruction": "Hit a temporary model/tool error — tap Retry or open thread to inspect.",
+                    "cta": "Open thread →",
+                    "urgent": True,
+                }
+            return {
+                "type": "error",
+                "icon": "⚠️",
+                "label": "Run failed",
+                "instruction": "Run stopped with an error — tap Retry or open thread to inspect.",
+                "cta": "Open thread →",
+                "urgent": True,
+            }
+
+        if state == "blocked" and not has_opts:
+            return {
+                "type": "input",
+                "icon": "✋",
+                "label": "Needs your input",
+                "instruction": "Bot is paused waiting on your reply — open thread to view & respond.",
+                "cta": "Open thread to reply →",
+                "urgent": True,
+            }
+
+        # 6. Decision / options ready
+        return {
+            "type": "decision",
+            "icon": "✅",
+            "label": "Decision ready",
+            "instruction": "Pick one or more options below to queue the next step.",
+            "cta": "Open thread →",
+            "urgent": False,
+        }
+
     async def get_inbox(self, req):
         now = time.time()
         snoozed = {
@@ -3881,6 +4024,7 @@ class Desk:
                 if tid:
                     sub_waiting.add(tid)
                 preset = THREAD_ROLE_MAP.get(trole) or {}
+                act = self._classify_inbox_action(st, rep, latest["phase"] or "", b["name"])
                 bot_items.append({
                     "bot_id": bid,
                     "bot_name": b["name"],
@@ -3895,6 +4039,7 @@ class Desk:
                     "reply": rep[-3200:],
                     "bot_working": bid in self.active,
                     "bot_queue_count": q_counts.get(bid, 0),
+                    "action": act,
                 })
             if bot_items:
                 items.extend(bot_items)
@@ -3907,9 +4052,14 @@ class Desk:
                     "queue_count": q_counts.get(bid, 0),
                     "automations_paused": bool(b["automations_paused"]),
                 }
-        items.sort(key=lambda x: (0 if x["state"] in ("blocked", "failed") else 1, -(x["ended"] or 0)))
+        _prio = {"sign_in": 0, "verify": 1, "input": 2, "config": 3, "error": 4, "decision": 5}
+        items.sort(key=lambda x: (_prio.get((x.get("action") or {}).get("type", "decision"), 5), -(x["ended"] or 0)))
+        type_counts = {}
+        for it in items:
+            t = (it.get("action") or {}).get("type", "decision")
+            type_counts[t] = type_counts.get(t, 0) + 1
         projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
-        return web.json_response({"total": len(items), "projects": projects, "items": items})
+        return web.json_response({"total": len(items), "projects": projects, "type_counts": type_counts, "items": items})
 
     def _max_concurrent(self):
         try:
