@@ -158,9 +158,14 @@ def database(state):
         ("schedule_mode", "TEXT NOT NULL DEFAULT 'review'"),
         ("schedule_last_run", "REAL NOT NULL DEFAULT 0"),
         ("last_escalated", "REAL NOT NULL DEFAULT 0"),
+        ("dos", "TEXT NOT NULL DEFAULT ''"),
+        ("donts", "TEXT NOT NULL DEFAULT ''"),
     ):
         if col_name not in bt_columns:
             db.execute(f"ALTER TABLE bot_threads ADD COLUMN {col_name} {col_def}")
+    bot_cols = {r["name"] for r in db.execute("PRAGMA table_info(bots)")}
+    if "automations_paused" not in bot_cols:
+        db.execute("ALTER TABLE bots ADD COLUMN automations_paused INTEGER NOT NULL DEFAULT 0")
     columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
     for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
                             ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
@@ -2205,7 +2210,7 @@ class Desk:
     def _list_threads(self, bot, device=""):
         rows = self.db.execute(
             """SELECT id, title, model, role, role_prompt, strict, tasks_json,
-                      schedule_mins, schedule_mode, schedule_last_run, created, last_activity
+                      schedule_mins, schedule_mode, schedule_last_run, created, last_activity, dos, donts
                FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC""",
             (bot,),
         ).fetchall()
@@ -2261,6 +2266,8 @@ class Desk:
             "role_name": "",
             "role_icon": "",
             "role_prompt": "",
+            "dos": "",
+            "donts": "",
             "strict": False,
             "tasks": [],
             "schedule_mins": 0,
@@ -2285,6 +2292,8 @@ class Desk:
                 "role_name": preset.get("name", "Custom Role" if role_id else ""),
                 "role_icon": preset.get("icon", "✨" if role_id else ""),
                 "role_prompt": r["role_prompt"] or "",
+                "dos": r["dos"] or "",
+                "donts": r["donts"] or "",
                 "strict": bool(r["strict"]),
                 "tasks": _parse_tasks_json(r["tasks_json"]),
                 "schedule_mins": int(r["schedule_mins"] or 0),
@@ -2333,13 +2342,15 @@ class Desk:
                 s_mode = str(body.get("schedule_mode") or preset.get("default_schedule_mode") or "review").strip()
                 if s_mode not in ("review", "scrape", "decisions", "autopilot"):
                     s_mode = "review"
+                dos_txt = str(body.get("dos") or "").strip()[:2000]
+                donts_txt = str(body.get("donts") or "").strip()[:2000]
                 tid = "th-" + uuid.uuid4().hex[:10]
                 now = time.time()
                 self.db.execute(
                     """INSERT INTO bot_threads(id,bot,title,session,model,role,role_prompt,strict,tasks_json,
-                                               schedule_mins,schedule_mode,schedule_last_run,archived,created,last_activity)
-                       VALUES(?,?,?,NULL,?,?,?,?,?,?,?,?,0,?,?)""",
-                    (tid, bot, title, model, role, role_prompt, strict, json.dumps(tasks), s_mins, s_mode, now, now, now),
+                                               schedule_mins,schedule_mode,schedule_last_run,dos,donts,archived,created,last_activity)
+                       VALUES(?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,0,?,?)""",
+                    (tid, bot, title, model, role, role_prompt, strict, json.dumps(tasks), s_mins, s_mode, now, dos_txt, donts_txt, now, now),
                 )
                 if act == "branch":
                     turn_id = str(body.get("turn_id") or "").strip()[:64]
@@ -2387,6 +2398,12 @@ class Desk:
                 if "role_prompt" in body:
                     rp = str(body.get("role_prompt") or "").strip()[:2000]
                     self.db.execute("UPDATE bot_threads SET role_prompt=? WHERE id=? AND bot=?", (rp, tid, bot))
+                if "dos" in body:
+                    ds = str(body.get("dos") or "").strip()[:2000]
+                    self.db.execute("UPDATE bot_threads SET dos=? WHERE id=? AND bot=?", (ds, tid, bot))
+                if "donts" in body:
+                    dn = str(body.get("donts") or "").strip()[:2000]
+                    self.db.execute("UPDATE bot_threads SET donts=? WHERE id=? AND bot=?", (dn, tid, bot))
                 if "strict" in body:
                     st = 1 if bool(body.get("strict")) else 0
                     self.db.execute("UPDATE bot_threads SET strict=? WHERE id=? AND bot=?", (st, tid, bot))
@@ -2554,6 +2571,7 @@ class Desk:
                 "readiness":self.readiness(bot),
                 "edit_mode": bot_row["edit_mode"] or "default",
                 "starred": bool(bot_row["starred"]),
+                "automations_paused": bool(bot_row["automations_paused"]),
                 "decisions": [self._serialize_decision(d, bot_map) for d in dec_rows],
                 "board": [{"id":r["id"],"title":r["title"],"prompt":r["prompt"],"state":r["state"],"phase":r["phase"],
                            "reply":r["reply"][-900:],"result":json.loads(r["result"]) if r["result"] else None,
@@ -3261,12 +3279,14 @@ class Desk:
             thread_role_block = ""
             if thread_id:
                 trow = self.db.execute(
-                    "SELECT title, session, model, role, role_prompt, strict, tasks_json FROM bot_threads WHERE id=? AND bot=?",
+                    "SELECT title, session, model, role, role_prompt, strict, tasks_json, dos, donts FROM bot_threads WHERE id=? AND bot=?",
                     (thread_id, bot["id"]),
                 ).fetchone()
                 saved = trow["session"] if trow else None
                 thread_model = (trow["model"] or "") if trow else ""
-                if trow and ((trow["role_prompt"] or "").strip() or (trow["role"] or "").strip()):
+                t_dos = (trow["dos"] or "").strip() if trow else ""
+                t_donts = (trow["donts"] or "").strip() if trow else ""
+                if trow and ((trow["role_prompt"] or "").strip() or (trow["role"] or "").strip() or t_dos or t_donts):
                     t_title = (trow["title"] or "").strip()
                     t_role = (trow["role"] or "").strip()
                     t_preset = THREAD_ROLE_MAP.get(t_role) or {}
@@ -3283,6 +3303,17 @@ class Desk:
                             "Do NOT wander into unrelated parts of the project. If the user asks for work outside this role, "
                             "briefly flag it and suggest creating a separate thread or switching off Strict mode before acting."
                         )
+                    if t_dos or t_donts:
+                        lines.append("[THREAD GUARDRAILS — MUST ACKNOWLEDGE & STRICTLY OBEY]")
+                        if t_dos:
+                            do_items = [ln.lstrip("-•* ").strip() for ln in t_dos.splitlines() if ln.strip()]
+                            if do_items:
+                                lines.append("✅ DO (always follow):\n" + "\n".join(f"- {x}" for x in do_items))
+                        if t_donts:
+                            dont_items = [ln.lstrip("-•* ").strip() for ln in t_donts.splitlines() if ln.strip()]
+                            if dont_items:
+                                lines.append("🚫 DON'T (hard rules — never violate):\n" + "\n".join(f"- {x}" for x in dont_items))
+                        lines.append("Briefly acknowledge the relevant Do's/Don'ts before acting and strictly obey every rule above.")
                     if tasks:
                         open_t = [t["text"] for t in tasks if not t.get("done")]
                         done_t = [t["text"] for t in tasks if t.get("done")]
@@ -3791,7 +3822,7 @@ class Desk:
         for r in self.db.execute("SELECT bot, COUNT(*) AS c FROM queued_messages GROUP BY bot"):
             q_counts[r["bot"]] = int(r["c"])
         bots = self.db.execute(
-            "SELECT id, name, color, kind FROM bots ORDER BY name COLLATE NOCASE ASC"
+            "SELECT id, name, color, kind, automations_paused FROM bots ORDER BY name COLLATE NOCASE ASC"
         ).fetchall()
         items = []
         proj_counts = {}
@@ -3858,10 +3889,19 @@ class Desk:
                     "count": len(bot_items),
                     "working": bid in self.active,
                     "queue_count": q_counts.get(bid, 0),
+                    "automations_paused": bool(b["automations_paused"]),
                 }
         items.sort(key=lambda x: (0 if x["state"] in ("blocked", "failed") else 1, -(x["ended"] or 0)))
         projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
         return web.json_response({"total": len(items), "projects": projects, "items": items})
+
+    async def set_automations_paused(self, req):
+        bot = self.bot(req)["id"]
+        body = await request_data(req)
+        paused = 1 if bool(body.get("paused")) else 0
+        self.db.execute("UPDATE bots SET automations_paused=? WHERE id=?", (paused, bot))
+        self.live.notify()
+        return web.json_response({"ok": True, "bot": bot, "automations_paused": bool(paused)})
 
     async def snooze_inbox(self, req):
         body = await request_data(req)
@@ -4106,7 +4146,7 @@ class Desk:
             if latest_t and latest_t["state"] in ("blocked", "failed"):
                 continue
             bot_row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
-            if not bot_row:
+            if not bot_row or bot_row["automations_paused"]:
                 continue
             mode = (r["schedule_mode"] or "review").strip()
             if mode == "autopilot":
@@ -4400,6 +4440,7 @@ def make_app(desk, origin):
             web.post(b + "/steer", desk.steer),
             web.delete(b + "/queue/{item}", desk.delete_queue_item),
             web.post(b + "/queue/{item}/steer", desk.steer_queue_item),
+            web.post(b + "/automations", desk.set_automations_paused),
             web.get(b + "/turns/{turn}", desk.lookup),
             web.post(b + "/turns/{turn}/dismiss", desk.dismiss_turn),
             web.post(b + "/turns/{turn}/delete", desk.delete_turn),

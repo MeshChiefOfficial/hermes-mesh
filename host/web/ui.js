@@ -843,6 +843,38 @@ async function loadInbox(silent=false){
     if(activeTab==="inbox"&&(!silent||inboxMultiCount===0))renderInbox();
   }catch(e){if(!silent)throw e;}
 }
+async function toggleBotAutomations(botId, nextPaused){
+  await api("/api/bots/"+encodeURIComponent(botId)+"/automations",{paused:!!nextPaused});
+  if(state.bot?.id===botId)state.automationsPaused=!!nextPaused;
+  notice(nextPaused?"Paused thread automations for this project.":"Resumed thread automations for this project.");
+  if(activeTab==="inbox")await loadInbox();
+  else if(state.bot?.id===botId)await sync();
+}
+function syncPauseAutoButtons(){
+  const paused=!!state.automationsPaused;
+  const chatBtn=$("#chat-pause-auto");
+  if(chatBtn){
+    const lbl=chatBtn.querySelector(".tool-label");
+    const ico=chatBtn.querySelector(".tool-ico");
+    if(lbl)lbl.textContent=paused?"Resume thread automations":"Pause thread automations";
+    if(ico)ico.textContent=paused?"▶":"⏸";
+    chatBtn.onclick=()=>{
+      $("#chat-tools-dialog")?.close?.();
+      if(state.bot)action(()=>toggleBotAutomations(state.bot.id,!state.automationsPaused));
+    };
+  }
+  const tdrBtn=$("#tdr-pause-auto");
+  if(tdrBtn){
+    tdrBtn.textContent=paused?"▶ Resume automations":"⏸ Pause automations";
+    tdrBtn.classList.toggle("is-paused",paused);
+    tdrBtn.onclick=()=>{
+      if(state.bot)action(async()=>{
+        await toggleBotAutomations(state.bot.id,!state.automationsPaused);
+        syncPauseAutoButtons();
+      });
+    };
+  }
+}
 function renderInbox(){
   inboxMultiCount=0;
   const pills=$("#inbox-proj-pills"), bulk=$("#inbox-bulk-bar"), list=$("#inbox-list");
@@ -862,13 +894,19 @@ function renderInbox(){
   const shown=inboxProjectFilter==="all"?allItems:allItems.filter(i=>i.bot_id===inboxProjectFilter);
   if(bulk){
     bulk.replaceChildren();
-    if(inboxProjectFilter!=="all"&&shown.length>1){
+    if(inboxProjectFilter!=="all"&&shown.length>=1){
       const proj=projects.find(p=>p.bot_id===inboxProjectFilter);
       const actionable=shown.filter(it=>parseInboxOptions(it.reply).length>0);
+      bulk.hidden=false;
+      const isPaused=!!proj?.automations_paused;
+      const info=el("span","inbox-bulk-note",`${proj?.bot_name||"Project"} · ${shown.length} item${shown.length===1?"":"s"}${isPaused?" · ⏸ Automations paused":""}`);
+      const btnsWrap=el("div","inbox-bulk-actions");
+      const pauseBtn=el("button","small"+(isPaused?" is-paused":""),isPaused?"▶ Resume automations":"⏸ Pause automations");
+      pauseBtn.type="button";
+      pauseBtn.onclick=()=>action(()=>toggleBotAutomations(inboxProjectFilter,!isPaused));
+      btnsWrap.append(pauseBtn);
       if(actionable.length>1){
-        bulk.hidden=false;
-        const info=el("span","inbox-bulk-note",`${proj?.bot_name||"Project"} · ${actionable.length} threads ready`);
-        const runAll=el("button","primary small",`⚡ Queue all #1 for ${proj?.bot_name||"project"} (${actionable.length})`);
+        const runAll=el("button","primary small",`⚡ Queue all #1 (${actionable.length})`);
         runAll.type="button";
         runAll.onclick=()=>action(async()=>{
           runAll.disabled=true;
@@ -883,8 +921,9 @@ function renderInbox(){
           notice(`Queued ${sent} tasks for ${proj?.bot_name||"project"}.`);
           await loadInbox();
         });
-        bulk.append(info,runAll);
-      }else bulk.hidden=true;
+        btnsWrap.append(runAll);
+      }
+      bulk.append(info,btnsWrap);
     }else bulk.hidden=true;
   }
   list.replaceChildren();
@@ -2555,6 +2594,8 @@ function draw(data){
   for(const p of data.permissions){const row=el("div","permission");row.append(el("strong","",p.title));
     for(const o of p.options)row.append(button(o.name,async()=>{await api(url("permission"),{turn:data.active,id:p.id,option:o.optionId});await refresh();}));approvals.append(row);}
   state.queue=Array.isArray(data.queue)?data.queue:[];
+  state.automationsPaused=!!data.automations_paused;
+  syncPauseAutoButtons();
   drawWaiting();$("#stop").hidden=!data.active;$("#send").hidden=false;
   $("#send").title=data.active?"Queue message":"Send";
   $("#stop").onclick=()=>action(async()=>{await api(url("stop"),{turn:data.active});await refresh();});
@@ -2708,6 +2749,7 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
   const roleGrid=$("#td-role-grid"), guidedBox=$("#td-guided-fields"), customBuilder=$("#td-custom-builder");
   const customGoalIn=$("#td-custom-goal"), draftBtn=$("#td-draft-role"), grillBtn=$("#td-grill-role"), builderStatus=$("#td-builder-status");
   const strictIn=$("#td-strict"), promptIn=$("#td-role-prompt"), tasksIn=$("#td-tasks");
+  const dosIn=$("#td-dos"), dontsIn=$("#td-donts");
   const schedMinsIn=$("#td-sched-mins"), schedModeIn=$("#td-sched-mode");
   const preview=$("#td-branch-preview"), submitBtn=$("#td-submit"), archBtn=$("#td-archive"), resetBtn=$("#td-reset-ctx");
   let archArmed=false;
@@ -2757,6 +2799,8 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     strictIn.checked=!!thread.strict;
     promptIn.value=thread.role_prompt||"";
     tasksIn.value=(thread.tasks||[]).map(t=>t.text||"").filter(Boolean).join("\n");
+    if(dosIn)dosIn.value=thread.dos||"";
+    if(dontsIn)dontsIn.value=thread.donts||"";
     if(schedMinsIn)schedMinsIn.value=String(thread.schedule_mins||0);
     if(schedModeIn)schedModeIn.value=String(thread.schedule_mode||"review");
     applyRoleSelection(thread.role||"",{seedFields:false});
@@ -2771,6 +2815,8 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     heading.textContent="Branch into new thread";
     const snip=String(branchText||branchTurn?.prompt||"").replace(/\s+/g," ").trim();
     titleIn.value="";
+    if(dosIn)dosIn.value="";
+    if(dontsIn)dontsIn.value="";
     applyRoleSelection("",{seedFields:true});
     preview.hidden=!snip;
     preview.textContent=snip?("Context: "+snip.slice(0,140)+(snip.length>140?"…":"")):"";
@@ -2780,6 +2826,8 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
   }else{
     heading.textContent="New thread";
     titleIn.value="";
+    if(dosIn)dosIn.value="";
+    if(dontsIn)dontsIn.value="";
     applyRoleSelection("",{seedFields:true});
     preview.hidden=true;
     submitBtn.textContent="Create thread";
@@ -2868,18 +2916,20 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     const tasks=role?tasksIn.value.split("\n").map(s=>s.trim()).filter(Boolean):[];
     const schedule_mins=role?Number(schedMinsIn?.value||0):0;
     const schedule_mode=role?String(schedModeIn?.value||"review"):"review";
+    const dos=(dosIn?.value||"").trim();
+    const donts=(dontsIn?.value||"").trim();
     action(async()=>{
       if(mode==="edit"&&thread?.id){
         const existingMap=new Map((thread.tasks||[]).map(t=>[t.text,t]));
         const mergedTasks=tasks.map(txt=>existingMap.get(txt)||{text:txt,done:false});
-        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model,role,role_prompt,strict,tasks:mergedTasks,schedule_mins,schedule_mode});
+        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model,role,role_prompt,strict,tasks:mergedTasks,schedule_mins,schedule_mode,dos,donts});
         dlg.close();
         lastView="";
         await sync();
         notice(`Saved thread "${title}".`);
       }else if(mode==="branch"){
         const res=await api(url("threads",bot),{
-          action:"branch",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode,
+          action:"branch",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode,dos,donts,
           turn_id:branchTurn?.id||"",
           excerpt:branchTurn?.id?"":String(branchText||"").slice(0,3000),
         });
@@ -2893,7 +2943,7 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
           notice(`Branched into "${title}".`);
         }
       }else{
-        const res=await api(url("threads",bot),{action:"create",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode});
+        const res=await api(url("threads",bot),{action:"create",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode,dos,donts});
         dlg.close();
         const tid=res?.thread_id||res?.thread?.id||"";
         if(tid){
@@ -2912,7 +2962,7 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
 function renderThreadRoleBar(threadObj){
   const bar=$("#thread-role-bar");
   const bot=state.bot;
-  if(!bar||!bot||bot.kind!=="project"||!threadObj||!threadObj.id||(!threadObj.role&&!threadObj.role_prompt&&!(threadObj.tasks&&threadObj.tasks.length))){
+  if(!bar||!bot||bot.kind!=="project"||!threadObj||!threadObj.id||(!threadObj.role&&!threadObj.role_prompt&&!(threadObj.tasks&&threadObj.tasks.length)&&!threadObj.dos&&!threadObj.donts)){
     if(bar){bar.hidden=true;bar.replaceChildren();}
     return;
   }
@@ -2948,6 +2998,24 @@ function renderThreadRoleBar(threadObj){
   }
   if(tasks.length){
     left.append(el("span","trb-progress",`${doneCount}/${tasks.length} done`));
+  }
+  const doLines=String(threadObj.dos||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const dontLines=String(threadObj.donts||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(doLines.length){
+    const dp=el("span","trb-guard-pill is-do",`✅ ${doLines.length} Do${doLines.length===1?"":"'s"}`);
+    dp.title="Do's:\n"+doLines.join("\n");
+    left.append(dp);
+  }
+  if(dontLines.length){
+    const dnp=el("span","trb-guard-pill is-dont",`🚫 ${dontLines.length} Don't${dontLines.length===1?"":"s"}`);
+    dnp.title="Don'ts:\n"+dontLines.join("\n");
+    left.append(dnp);
+  }
+  if(state.automationsPaused){
+    const pp=el("button","trb-paused-pill","⏸ Paused");
+    pp.type="button";pp.title="Thread automations are paused for this project — tap to resume";
+    pp.onclick=()=>action(()=>toggleBotAutomations(bot.id,false));
+    left.append(pp);
   }
 
   const right=el("div","trb-right");
@@ -3024,6 +3092,7 @@ function openThreadsDrawer(sorted){
   const bot=state.bot;
   if(!dlg||!list||!bot)return;
   if(ttl)ttl.textContent=`${bot.name} · Threads (${sorted.length})`;
+  syncPauseAutoButtons();
   if(newBtn)newBtn.onclick=()=>{dlg.close();openThreadDialog({mode:"create"});};
   list.replaceChildren();
   for(const t of sorted){
