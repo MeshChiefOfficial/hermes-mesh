@@ -804,7 +804,10 @@ function renderDecisionCard(d,{compact=false,onChange}={}){
   }
   return card;
 }
-let inboxData={total:0,projects:[],items:[]}, inboxProjectFilter="all";
+let inboxData={total:0,projects:[],items:[]}, inboxProjectFilter="all", inboxMultiCount=0;
+const NOOP_OPTION_RE=/\b(all good|leave as[- ]?is|done for today|no changes?( needed| now)?|keep monitoring|keep as[- ]?is|do nothing|skip for now|dismiss|hold off|wait until|none of the above|stay paused|no action)\b/i;
+function isNoOpOption(label){return NOOP_OPTION_RE.test(String(label||""));}
+function actionableOptions(opts){const list=(opts||[]).filter(o=>!isNoOpOption(o.label));return list.length?list:(opts||[]);}
 function parseInboxOptions(replyText){
   const text=String(replyText||"");
   const idx=text.toLowerCase().lastIndexOf("choose an option:");
@@ -837,10 +840,11 @@ async function loadInbox(silent=false){
     inboxData=await api("/api/inbox");
     const badge=$("#inbox-badge");
     if(badge){badge.textContent=String(inboxData.total||0);badge.hidden=!(inboxData.total>0);}
-    if(activeTab==="inbox")renderInbox();
+    if(activeTab==="inbox"&&(!silent||inboxMultiCount===0))renderInbox();
   }catch(e){if(!silent)throw e;}
 }
 function renderInbox(){
+  inboxMultiCount=0;
   const pills=$("#inbox-proj-pills"), bulk=$("#inbox-bulk-bar"), list=$("#inbox-list");
   if(!pills||!list)return;
   const projects=inboxData.projects||[];
@@ -903,29 +907,45 @@ function renderInbox(){
     if(sum)card.append(el("p","inbox-summary",sum));
     const opts=parseInboxOptions(it.reply);
     if(opts.length){
+      const actionable=actionableOptions(opts);
       const optsWrap=el("div","inbox-opts");
       let multi=false;
       const picked=new Set();
       const topRow=el("div","inbox-opts-head");
-      topRow.append(el("small","","Tap to choose"));
+      const hintLbl=el("small","","Tap to choose");
+      topRow.append(hintLbl);
       const multiBtn=el("button","small inbox-multi-btn","☑ Multi-select");
       multiBtn.type="button";
-      const sendSelBtn=el("button","primary small","Send selected (0)");
+      const sendSelBtn=el("button","primary small inbox-send-sel","Queue selected (0)");
       sendSelBtn.type="button";sendSelBtn.hidden=true;
       const optBtns=[];
       const refreshMulti=()=>{
         multiBtn.classList.toggle("is-on",multi);
+        multiBtn.textContent=multi?"✕ Cancel multi":"☑ Multi-select";
+        hintLbl.textContent=multi?"Tap options to check them, then tap Queue selected":"Tap to choose";
         sendSelBtn.hidden=!multi||picked.size===0;
-        sendSelBtn.textContent=`Queue selected (${picked.size})`;
-        optBtns.forEach(({btn,o})=>btn.classList.toggle("is-picked",multi&&picked.has(o.num)));
+        sendSelBtn.textContent=`⚡ Queue selected (${picked.size})`;
+        optBtns.forEach(({btn,o,idx})=>{
+          const isPicked=multi&&picked.has(o.num);
+          btn.classList.toggle("is-primary",!multi&&idx===0);
+          btn.classList.toggle("is-picked",isPicked);
+          btn.textContent=(multi?(isPicked?"☑ ":"☐ "):"")+`${o.num}. ${o.label}`;
+        });
       };
-      multiBtn.onclick=()=>{multi=!multi;if(!multi)picked.clear();refreshMulti();};
+      multiBtn.onclick=()=>{
+        multi=!multi;
+        inboxMultiCount=Math.max(0,inboxMultiCount+(multi?1:-1));
+        if(!multi)picked.clear();
+        refreshMulti();
+      };
       sendSelBtn.onclick=()=>action(async()=>{
         const chosen=opts.filter(o=>picked.has(o.num));
         if(!chosen.length)return;
+        sendSelBtn.disabled=true;
+        inboxMultiCount=0;
         const msg=chosen.length===1?`Go with option ${chosen[0].num}: ${chosen[0].label}`:"Do the following in order:\n"+chosen.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
         await sendInboxReply(it,msg);
-        notice(`Queued for ${it.bot_name} · ${it.thread_title}`);
+        notice(`Queued ${chosen.length} option${chosen.length===1?"":"s"} for ${it.bot_name} · ${it.thread_title}`);
         await loadInbox();
       });
       topRow.append(multiBtn);
@@ -942,21 +962,26 @@ function renderInbox(){
             await loadInbox();
           });
         };
-        optBtns.push({btn:b,o});
+        optBtns.push({btn:b,o,idx});
         optsWrap.append(b);
       }
-      if(opts.length>=2){
-        const doAll=el("button","inbox-doall-btn",`⚡ Do all (${opts.length})`);
+      const actionsRow=el("div","inbox-opt-actions");
+      actionsRow.append(sendSelBtn);
+      if(actionable.length>=2){
+        const doAll=el("button","inbox-doall-btn",`⚡ Do all (${actionable.length})`);
         doAll.type="button";
+        if(actionable.length<opts.length)doAll.title="Skips 'leave as-is / all good' options automatically";
         doAll.onclick=()=>action(async()=>{
           doAll.disabled=true;
-          const msg="Do all of the above in order:\n"+opts.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
+          inboxMultiCount=0;
+          const msg="Do all of the above in order:\n"+actionable.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
           await sendInboxReply(it,msg);
-          notice(`Queued all ${opts.length} options for ${it.bot_name} · ${it.thread_title}`);
+          notice(`Queued ${actionable.length} actionable options for ${it.bot_name} · ${it.thread_title}`);
           await loadInbox();
         });
-        optsWrap.append(sendSelBtn,doAll);
+        actionsRow.append(doAll);
       }
+      optsWrap.append(actionsRow);
       card.append(optsWrap);
     }
     const foot=el("div","inbox-card-foot");
