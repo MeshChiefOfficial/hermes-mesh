@@ -896,7 +896,7 @@ function renderInbox(){
     const meta=el("div","inbox-card-meta");
     const stLbl=it.state==="blocked"?"⚠️ Blocked":it.state==="failed"?"⚠️ Failed":"? Waiting";
     meta.append(el("span","inbox-st-tag",stLbl));
-    if(it.ended)meta.append(el("small","",ago(it.ended)));
+    if(it.ended)meta.append(el("small","",relTime(it.ended)));
     head.append(who,meta);
     card.append(head);
     const sum=inboxSummary(it.reply);
