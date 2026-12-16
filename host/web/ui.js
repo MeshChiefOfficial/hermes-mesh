@@ -908,16 +908,103 @@ function renderInbox(){
       for(const [k,lbl] of presentTypes)typePills.append(mkType(k,lbl,tc[k]||0));
     }else typePills.hidden=true;
   }
-  if(inboxProjectFilter!=="all"&&!projects.some(p=>p.bot_id===inboxProjectFilter))inboxProjectFilter="all";
+  const silenced=inboxData.silenced||[];
+  if(inboxProjectFilter!=="all"&&inboxProjectFilter!=="__silenced__"&&!projects.some(p=>p.bot_id===inboxProjectFilter))inboxProjectFilter="all";
+  if(inboxProjectFilter==="__silenced__"&&!silenced.length)inboxProjectFilter="all";
   pills.replaceChildren();
-  const makePill=(id,label,count)=>{
-    const b=el("button","inbox-pill"+(inboxProjectFilter===id?" is-active":""),`${label} (${count})`);
+  const makePill=(id,label,count,extraCls="")=>{
+    const b=el("button","inbox-pill"+(inboxProjectFilter===id?" is-active":"")+(extraCls?" "+extraCls:""),`${label} (${count})`);
     b.type="button";
     b.onclick=()=>{inboxProjectFilter=id;renderInbox();};
     return b;
   };
   pills.append(makePill("all","All",allItems.length));
-  for(const p of projects)pills.append(makePill(p.bot_id,p.bot_name,p.count));
+  for(const p of projects)pills.append(makePill(p.bot_id,(p.automations_paused?"⏸ ":"")+p.bot_name,p.count));
+  if(silenced.length)pills.append(makePill("__silenced__","🔇 Silenced",silenced.length,"is-silenced-pill"));
+  const fmtUntil=(ts,indef)=>{
+    if(indef||!ts)return "Until you return";
+    const left=Math.max(0,ts-Date.now()/1000);
+    if(left<3600)return `${Math.max(1,Math.round(left/60))}m left`;
+    if(left<86400)return `${Math.round(left/3600)}h left`;
+    return `${Math.round(left/86400)}d left`;
+  };
+  const makeSilenceSelect=(placeholder,onPick,includeProjectPause=false)=>{
+    const sel=document.createElement("select");
+    sel.className="small inbox-silence-sel";
+    const opts=[
+      ["",placeholder],
+      ["4","4 hours"],
+      ["12","12 hours"],
+      ["24","24 hours (1 day)"],
+      ["72","3 days"],
+      ["168","7 days"],
+      ["indefinite","Until I return"],
+    ];
+    if(includeProjectPause)opts.push(["pause_project","⏸ Silence project & pause automations"]);
+    for(const [v,lbl] of opts){
+      const o=document.createElement("option");o.value=v;o.textContent=lbl;sel.append(o);
+    }
+    sel.onchange=()=>{
+      const val=sel.value;sel.value="";
+      if(val)onPick(val);
+    };
+    return sel;
+  };
+  if(inboxProjectFilter==="__silenced__"){
+    if(bulk)bulk.hidden=true;
+    if(typePills)typePills.hidden=true;
+    list.replaceChildren();
+    if(!silenced.length){
+      list.append(el("p","empty-card","No silenced projects or threads."));
+      return;
+    }
+    for(const s of silenced){
+      const card=el("article","inbox-card is-silenced-card");
+      const head=el("div","inbox-card-head");
+      const who=el("div","inbox-card-who");
+      who.append(el("span","inbox-bot-dot "+String(s.bot_color||"iris")),el("strong","",s.bot_name),el("span","inbox-th-badge",s.thread_title));
+      const meta=el("div","inbox-card-meta");
+      const lbl=s.scope==="paused_only"?"⏸ Automations paused":("🔇 "+fmtUntil(s.until,s.indefinite));
+      meta.append(el("span","inbox-st-tag",lbl));
+      head.append(who,meta);
+      card.append(head);
+      const foot=el("div","inbox-card-foot");
+      if(s.scope==="paused_only"){
+        const resBtn=el("button","primary small","▶ Resume automations");
+        resBtn.type="button";
+        resBtn.onclick=()=>action(()=>toggleBotAutomations(s.bot_id,false));
+        foot.append(resBtn);
+      }else{
+        const unBtn=el("button","primary small",s.automations_paused&&s.scope==="project"?"🔊 Unsilence & Resume":"🔊 Unsilence");
+        unBtn.type="button";
+        unBtn.onclick=()=>action(async()=>{
+          await api("/api/inbox/snooze",{
+            bot_id:s.bot_id,
+            scope:s.scope,
+            thread_id:s.thread_id||"",
+            unsnooze:true,
+            resume_automations:s.scope==="project"&&s.automations_paused
+          });
+          notice(`Restored ${s.bot_name}${s.scope==="thread"?" · "+s.thread_title:""}.`);
+          await loadInbox();
+        });
+        foot.append(unBtn);
+        if(s.scope==="project"&&s.automations_paused){
+          const onlyUn=el("button","small","Unsilence only (keep paused)");
+          onlyUn.type="button";
+          onlyUn.onclick=()=>action(async()=>{
+            await api("/api/inbox/snooze",{bot_id:s.bot_id,scope:"project",unsnooze:true,resume_automations:false});
+            notice(`Unsilenced ${s.bot_name} (automations still paused).`);
+            await loadInbox();
+          });
+          foot.append(onlyUn);
+        }
+      }
+      card.append(foot);
+      list.append(card);
+    }
+    return;
+  }
   const shown=allItems.filter(i=>{
     if(inboxProjectFilter!=="all"&&i.bot_id!==inboxProjectFilter)return false;
     if(inboxTypeFilter!=="all"&&((i.action&&i.action.type)||"decision")!==inboxTypeFilter)return false;
@@ -932,6 +1019,21 @@ function renderInbox(){
       const isPaused=!!proj?.automations_paused;
       const info=el("span","inbox-bulk-note",`${proj?.bot_name||"Project"} · ${shown.length} item${shown.length===1?"":"s"}${isPaused?" · ⏸ Automations paused":""}`);
       const btnsWrap=el("div","inbox-bulk-actions");
+      const silProj=makeSilenceSelect("🔇 Silence project…",(val)=>action(async()=>{
+        const pauseToo=val==="pause_project";
+        const indef=val==="indefinite"||pauseToo;
+        await api("/api/inbox/snooze",{
+          bot_id:inboxProjectFilter,
+          scope:"project",
+          hours:indef?0:Number(val),
+          indefinite:indef,
+          pause_automations:pauseToo
+        });
+        notice(pauseToo?`Silenced ${proj?.bot_name||"project"} & paused automations until you return.`:`Silenced ${proj?.bot_name||"project"} (${indef?"until you return":val+"h"}).`);
+        inboxProjectFilter="all";
+        await loadInbox();
+      }),true);
+      btnsWrap.append(silProj);
       const pauseBtn=el("button","small"+(isPaused?" is-paused":""),isPaused?"▶ Resume automations":"⏸ Pause automations");
       pauseBtn.type="button";
       pauseBtn.onclick=()=>action(()=>toggleBotAutomations(inboxProjectFilter,!isPaused));
@@ -1084,14 +1186,23 @@ function renderInbox(){
       setRailTab("bots");
       await select(targetBot);
     });
-    const snoozeBtn=el("button","small ghost-btn","Snooze 4h");
-    snoozeBtn.type="button";
-    snoozeBtn.onclick=()=>action(async()=>{
-      await api("/api/inbox/snooze",{bot_id:it.bot_id,thread_id:it.thread_id||"",hours:4});
-      notice(`Snoozed ${it.bot_name} · ${it.thread_title} for 4h.`);
+    const silenceSel=makeSilenceSelect("🔇 Silence…",(val)=>action(async()=>{
+      const pauseToo=val==="pause_project";
+      const indef=val==="indefinite"||pauseToo;
+      await api("/api/inbox/snooze",{
+        bot_id:it.bot_id,
+        scope:pauseToo?"project":"thread",
+        thread_id:pauseToo?"*":(it.thread_id||""),
+        hours:indef?0:Number(val),
+        indefinite:indef,
+        pause_automations:pauseToo
+      });
+      notice(pauseToo
+        ? `Silenced ${it.bot_name} & paused automations until you return.`
+        : `Silenced ${it.bot_name} · ${it.thread_title} (${indef?"until you return":val+"h"}).`);
       await loadInbox();
-    });
-    foot.append(openBtn,snoozeBtn);
+    }),true);
+    foot.append(openBtn,silenceSel);
     if(it.bot_working||it.bot_queue_count>0){
       foot.append(el("small","inbox-bot-state",(it.bot_working?"Working":"Idle")+(it.bot_queue_count>0?` · ${it.bot_queue_count} queued`:"")));
     }

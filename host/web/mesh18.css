@@ -3452,3 +3452,23 @@ dialog.m18-dialog {
 .inbox-st-tag.is-config { color: #d97706; }
 .inbox-st-tag.is-error { color: #ef4444; }
 .inbox-st-tag.is-decision { color: var(--accent, #5b6ef5); }
+
+/* Action Inbox: Silence Duration Select & Silenced Pill Tab */
+.inbox-silence-sel {
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(148,163,184,.32));
+  background: var(--surface, rgba(255,255,255,.04));
+  color: var(--ink, inherit);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 175px;
+}
+.inbox-pill.is-silenced-pill {
+  border-style: dashed;
+  opacity: 0.9;
+}
+.inbox-card.is-silenced-card {
+  border-style: dashed;
+}

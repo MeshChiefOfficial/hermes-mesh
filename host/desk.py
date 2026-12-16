@@ -3985,10 +3985,11 @@ class Desk:
 
     async def get_inbox(self, req):
         now = time.time()
-        snoozed = {
-            (r["bot"], r["thread_id"] or "")
-            for r in self.db.execute("SELECT bot, thread_id FROM inbox_snoozes WHERE until>?", (now,))
-        }
+        snooze_rows = self.db.execute(
+            "SELECT bot, thread_id, until FROM inbox_snoozes WHERE until>?", (now,)
+        ).fetchall()
+        snoozed = {(r["bot"], r["thread_id"] or "") for r in snooze_rows}
+        snooze_map = {(r["bot"], r["thread_id"] or ""): float(r["until"] or 0) for r in snooze_rows}
         queued_pairs = {
             (r["bot"], r["thread_id"] or "")
             for r in self.db.execute("SELECT bot, thread_id FROM queued_messages")
@@ -4019,7 +4020,7 @@ class Desk:
             for tid, ttitle, trole in threads_to_check:
                 if active_tid is not None and active_tid == tid:
                     continue
-                if (bid, tid) in queued_pairs or (bid, tid) in snoozed:
+                if (bid, tid) in queued_pairs or (bid, tid) in snoozed or (bid, "*") in snoozed:
                     continue
                 latest = self.db.execute(
                     """SELECT id, prompt, state, phase, ended, started, reply, source
@@ -4075,7 +4076,53 @@ class Desk:
             t = (it.get("action") or {}).get("type", "decision")
             type_counts[t] = type_counts.get(t, 0) + 1
         projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
-        return web.json_response({"total": len(items), "projects": projects, "type_counts": type_counts, "items": items})
+        bot_by_id = {b["id"]: b for b in bots}
+        thread_titles = {}
+        for tr in self.db.execute("SELECT bot, id, title FROM bot_threads WHERE archived=0"):
+            thread_titles[(tr["bot"], tr["id"])] = tr["title"] or "Thread"
+        silenced = []
+        seen_sil = set()
+        for (s_bid, s_tid), until_ts in snooze_map.items():
+            b = bot_by_id.get(s_bid)
+            if not b or s_bid in studio.STUDIO_IDS:
+                continue
+            indef = (until_ts - now) > 365 * 86400
+            silenced.append({
+                "bot_id": s_bid,
+                "bot_name": b["name"],
+                "bot_color": b["color"] or "iris",
+                "thread_id": s_tid,
+                "thread_title": "Entire project" if s_tid == "*" else (thread_titles.get((s_bid, s_tid), "General") if s_tid else "General"),
+                "scope": "project" if s_tid == "*" else "thread",
+                "until": until_ts,
+                "indefinite": indef,
+                "automations_paused": bool(b["automations_paused"]),
+            })
+            seen_sil.add((s_bid, s_tid))
+        for b in bots:
+            bid = b["id"]
+            if bid in studio.STUDIO_IDS or not b["automations_paused"]:
+                continue
+            if (bid, "*") not in seen_sil:
+                silenced.append({
+                    "bot_id": bid,
+                    "bot_name": b["name"],
+                    "bot_color": b["color"] or "iris",
+                    "thread_id": "*",
+                    "thread_title": "Automations paused",
+                    "scope": "paused_only",
+                    "until": 0,
+                    "indefinite": True,
+                    "automations_paused": True,
+                })
+        silenced.sort(key=lambda x: (0 if x["scope"] in ("project", "paused_only") else 1, x["bot_name"].lower()))
+        return web.json_response({
+            "total": len(items),
+            "projects": projects,
+            "type_counts": type_counts,
+            "silenced": silenced,
+            "items": items,
+        })
 
     def _max_concurrent(self):
         try:
@@ -4186,18 +4233,34 @@ class Desk:
     async def snooze_inbox(self, req):
         body = await request_data(req)
         bid = str(body.get("bot_id") or "").strip()[:80]
-        tid = str(body.get("thread_id") or "").strip()[:64]
-        hours = float(body.get("hours") or 4)
-        hours = max(0.25, min(168.0, hours))
+        scope = str(body.get("scope") or "thread").strip().lower()
+        tid = "*" if scope == "project" else str(body.get("thread_id") or "").strip()[:64]
         if not bid:
             raise web.HTTPBadRequest(text="bot_id required")
-        until = time.time() + hours * 3600.0
+        if bool(body.get("unsnooze")):
+            if tid == "*":
+                self.db.execute("DELETE FROM inbox_snoozes WHERE bot=?", (bid,))
+            else:
+                self.db.execute("DELETE FROM inbox_snoozes WHERE bot=? AND thread_id=?", (bid, tid))
+            if bool(body.get("resume_automations")):
+                self.db.execute("UPDATE bots SET automations_paused=0 WHERE id=?", (bid,))
+            self.live.notify()
+            return web.json_response({"ok": True, "unsnoozed": True})
+        indef = bool(body.get("indefinite")) or str(body.get("hours") or "") in ("0", "indefinite", "forever")
+        if indef:
+            until = time.time() + 10 * 365 * 86400.0
+        else:
+            hours = float(body.get("hours") or 4)
+            hours = max(0.25, min(720.0, hours))
+            until = time.time() + hours * 3600.0
         self.db.execute(
             "INSERT OR REPLACE INTO inbox_snoozes(bot,thread_id,until) VALUES(?,?,?)",
             (bid, tid, until),
         )
+        if bool(body.get("pause_automations")):
+            self.db.execute("UPDATE bots SET automations_paused=1 WHERE id=?", (bid,))
         self.live.notify()
-        return web.json_response({"ok": True, "until": until})
+        return web.json_response({"ok": True, "until": until, "indefinite": indef, "scope": scope})
 
     async def delete_queue_item(self, req):
         bot = self.bot(req)["id"]
