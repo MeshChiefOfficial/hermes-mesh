@@ -3927,21 +3927,59 @@ class Desk:
                 "urgent": True,
             }
 
-        # 4. Missing API key / backend / MCP / config
-        config_pat = (
-            r"api[_\s-]?key|credential|missing\s*(env|token|secret)|not\s*configured|"
-            r"web\.extract_backend|search-?only|mcp\s*(bridge|server|disconnected)|"
-            r"401\s*unauthorized|403\s*(forbidden|host_denied)|permission\s*denied"
-        )
-        if is_blocked_or_failed and re.search(config_pat, low):
-            return {
-                "type": "config",
-                "icon": "⚙️",
-                "label": "Setup / key needed",
-                "instruction": "Needs an API key, tool setting, or connection fix — open thread for details.",
-                "cta": "Open thread to fix →",
-                "urgent": True,
-            }
+        # Helper: extract concise plain-English error line from reply
+        def _short_reason(text, fallback):
+            for ln in (text or "").splitlines():
+                s = re.sub(r"[`*_#>]+", "", ln).strip(" -•:")
+                if not s or len(s) < 12:
+                    continue
+                if re.search(r"error|failed|invalid|disconnected|not connected|missing|denied|rejected|blocked|timed out|400|401|403|429|500", s, re.I):
+                    return (s[:125] + "…") if len(s) > 125 else s
+            return fallback
+
+        # 4. Missing API key / backend / MCP / config (require actual failure signal, never healthy status)
+        if is_blocked_or_failed:
+            if re.search(r"invalidapikey|bing.*(invalid|errorcode\s*3|blocked by key|api\s*key)", low):
+                return {
+                    "type": "config",
+                    "icon": "⚙️",
+                    "label": "Bing API key rejected",
+                    "instruction": "Bing Webmaster API key returned InvalidApiKey — refresh the key in Bing Webmaster Tools.",
+                    "cta": "Open thread to fix →",
+                    "urgent": True,
+                }
+            if re.search(r"mcp\s*server[^.\n]{0,30}not\s*connected|meshchief\s*mcp\s*disconnected|mcp\s*bridge[^.\n]{0,25}(down|offline|disconnected|failed)", low):
+                return {
+                    "type": "config",
+                    "icon": "🔌",
+                    "label": "MeshChief MCP disconnected",
+                    "instruction": "MeshChief MCP bridge was offline during this run — tap Retry now or check MeshChief.",
+                    "cta": "Open thread →",
+                    "urgent": True,
+                }
+            if re.search(r"web\.extract_backend|search-?only", low):
+                return {
+                    "type": "config",
+                    "icon": "⚙️",
+                    "label": "Tool config needed",
+                    "instruction": "Web extract tool is set to search-only — use MeshChief browser or update web.extract_backend.",
+                    "cta": "Open thread to fix →",
+                    "urgent": True,
+                }
+            config_pat = (
+                r"api[_\s-]?key[^.\n]{0,30}(missing|invalid|expired|rejected|required|not set)|"
+                r"(missing|invalid|expired)\s*(api[_\s-]?key|credential|env|token|secret)|"
+                r"not\s*configured|401\s*unauthorized|403\s*(forbidden|host_denied)|permission\s*denied"
+            )
+            if re.search(config_pat, low):
+                return {
+                    "type": "config",
+                    "icon": "⚙️",
+                    "label": "Setup / key needed",
+                    "instruction": _short_reason(rep, "Needs an API key, tool setting, or connection fix — open thread for details."),
+                    "cta": "Open thread to fix →",
+                    "urgent": True,
+                }
 
         # 5. Failed / rate-limit / generic blocked
         if state == "failed":
@@ -3950,7 +3988,7 @@ class Desk:
                     "type": "error",
                     "icon": "⚠️",
                     "label": "Temporary error",
-                    "instruction": "Hit a temporary model/tool error — tap Retry or open thread to inspect.",
+                    "instruction": _short_reason(rep, "Hit a temporary model/tool error — tap Retry or open thread to inspect."),
                     "cta": "Open thread →",
                     "urgent": True,
                 }
@@ -3958,7 +3996,7 @@ class Desk:
                 "type": "error",
                 "icon": "⚠️",
                 "label": "Run failed",
-                "instruction": "Run stopped with an error — tap Retry or open thread to inspect.",
+                "instruction": _short_reason(rep, "Run stopped with an error — tap Retry or open thread to inspect."),
                 "cta": "Open thread →",
                 "urgent": True,
             }
