@@ -285,12 +285,14 @@ const agentTab = (() => {
     const stamp = src ? new Date(tab.seen * 1000).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"}) : "";
     const note = cleanNote(tab?.note);
     const status = message || note || (stamp ? "Captured " + stamp : "Tab is open — waiting for a live frame…");
-    stale = !lastContact || Date.now()-lastContact>35000 || !navigator.onLine || Boolean(note);
+    const viewing = dialog.open && modalMode !== "settings";
+    stale = !navigator.onLine || Boolean(note) || (viewing && (!lastContact || Date.now()-lastContact>35000));
     const ownerLabel = !tab ? "No active tab"
       : !src ? "Tab open · Tap to view"
       : stale ? (stamp ? "Last seen " + stamp : "Live frame paused")
       : control?.mine ? "You’re in control" : control ? "Another device has control"
-      : tab?.driver==="agent" ? "Hermes is browsing" : "Ready for Hermes";
+      : tab?.driver==="agent" ? "Hermes is browsing"
+      : viewing ? "Ready for Hermes" : "Tap to view live";
     const locationLabel = hostLabel || (host==="localhost" || host==="127.0.0.1" || host==="[::1]" ? "Hermes host" : host);
     const homeLabel = [locationLabel, profileName].filter(Boolean).join(" · ");
     const heading = [ownerLabel, homeLabel].filter(Boolean).join(" · ");
@@ -377,6 +379,10 @@ const agentTab = (() => {
     return bot && !document.hidden && !$("#chat").hidden && !document.body.classList.contains("roster") && state.authenticated;
   }
 
+  function liveViewing() {
+    return visible() && dialog.open && modalMode !== "settings";
+  }
+
   async function load(command, withMeta = false) {
     if (!visible()) return;
     if (!command && pending && !withMeta) return;
@@ -389,7 +395,8 @@ const agentTab = (() => {
       $("#agent-tab-status").textContent = "Contacting MeshChief…";
     }
     try {
-      const qs = command ? "" : ("?refresh=1" + (withMeta || modalMode === "settings" ? "&meta=1" : ""));
+      const wantLive = !command && liveViewing();
+      const qs = command ? "" : ((wantLive ? "?refresh=1" : "?cached=1") + (withMeta || modalMode === "settings" ? "&meta=1" : ""));
       const result = await api(url("research-tab" + qs, bot), command);
       if (pending !== token || generation !== token.gen) return;
       if (result.tab?.url !== current?.url || result.control?.id !== control?.id) clearFields();
@@ -687,8 +694,9 @@ const agentTab = (() => {
     load({action:"open", url:address.value.trim()});
   };
   const tick = () => {
+    if (!liveViewing()) return;
     if (current && !stale && Date.now()-lastContact>12000) draw(current,"Reconnecting to MeshChief…");
-    if ((dialog.open && modalMode !== "settings") || (!dialog.open && hasTab && !dismissed)) load();
+    load();
   };
   window.addEventListener("offline",()=>{lastContact=0; if(current) draw(current,"Reconnecting to MeshChief…");});
   window.addEventListener("online",tick);

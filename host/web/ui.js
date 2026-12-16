@@ -42,15 +42,49 @@ function forgetDevice(){
 }
 function drawWaiting(){
   const item=state.bot&&device&&outbox(state.bot);
+  const q=Array.isArray(state.queue)?state.queue:[];
   const busy=!!active||connection==="working";
-  $("#waiting").hidden=!item;
-  $("#cancel-send").hidden=!item||item.attempted;
-  const steerBtn=$("#steer-send");
-  if(steerBtn)steerBtn.hidden=!item||item.attempted||!busy;
+  const box=$("#waiting");
+  const hasAny=!!item||q.length>0;
+  box.hidden=!hasAny;
   $("#send").disabled=!state.bot||!!item;
+  const cancelBtn=$("#cancel-send");
+  const steerBtn=$("#steer-send");
+  let listEl=box.querySelector(".queue-list");
   if(item){
-    const label=item.attempted?"Confirming delivery":busy?"Queued next":"Waiting to send";
+    if(listEl)listEl.remove();
+    cancelBtn.hidden=item.attempted;
+    cancelBtn.textContent="Edit";
+    if(steerBtn)steerBtn.hidden=item.attempted||!busy;
+    const label=item.attempted?"Sending…":busy?"Queued next":"Waiting to send";
     $("#waiting span").textContent=label+" · "+item.payload.message.replace(/\s+/g," ").trim().slice(0,72);
+    return;
+  }
+  if(q.length>0){
+    const first=q[0];
+    const preview=String(first.message||"").replace(/\s+/g," ").trim().slice(0,68);
+    const thPrefix=first.thread_title&&first.thread_title!=="General"?`[${first.thread_title}] `:"";
+    $("#waiting span").textContent=(q.length>1?`Queued (${q.length}) · `:"Queued next · ")+thPrefix+preview;
+    if(steerBtn)steerBtn.hidden=!busy;
+    cancelBtn.hidden=false;
+    cancelBtn.textContent=q.length>1?"Remove 1st":"Cancel";
+    if(q.length>1){
+      if(!listEl){listEl=el("div","queue-list");box.append(listEl);}
+      listEl.replaceChildren(...q.map((qi,idx)=>{
+        const row=el("div","queue-row");
+        const tag=el("span","queue-tag",`${idx+1}. ${qi.thread_title||"General"}`);
+        const txt=el("span","queue-txt",String(qi.message||"").replace(/\s+/g," ").trim().slice(0,72));
+        const rm=el("button","queue-rm","×");
+        rm.type="button";rm.title="Remove from queue";
+        rm.onclick=ev=>{ev.stopPropagation();action(async()=>{await api(url("queue/"+encodeURIComponent(qi.id),state.bot),undefined,"DELETE");await sync();});};
+        row.append(tag,txt,rm);
+        return row;
+      }));
+    }else if(listEl){
+      listEl.remove();
+    }
+  }else if(listEl){
+    listEl.remove();
   }
 }
 function showConnection(value){
@@ -770,18 +804,201 @@ function renderDecisionCard(d,{compact=false,onChange}={}){
   }
   return card;
 }
+let inboxData={total:0,projects:[],items:[]}, inboxProjectFilter="all";
+function parseInboxOptions(replyText){
+  const text=String(replyText||"");
+  const idx=text.toLowerCase().lastIndexOf("choose an option:");
+  const block=idx>=0?text.slice(idx):text;
+  const opts=[];
+  for(const line of block.split(/\r?\n/)){
+    const m=line.trim().match(/^(\d+)[\.)]\s+(.+)$/);
+    if(m&&opts.length<8)opts.push({num:m[1],label:m[2].replace(/\*\*/g,"").trim()});
+  }
+  return opts;
+}
+function inboxSummary(replyText){
+  const text=String(replyText||"");
+  const idx=text.toLowerCase().lastIndexOf("choose an option:");
+  const pre=(idx>0?text.slice(0,idx):text).trim();
+  const paras=pre.split(/\n\s*\n/).map(p=>p.replace(/\s+/g," ").trim()).filter(Boolean);
+  const last=paras[paras.length-1]||pre.replace(/\s+/g," ").trim();
+  return last.slice(0,220)+(last.length>220?"…":"");
+}
+async function sendInboxReply(item, message){
+  await api("/api/bots/"+encodeURIComponent(item.bot_id)+"/thread",{
+    id:crypto.randomUUID(),
+    message,
+    thread_id:item.thread_id||""
+  });
+}
+async function loadInbox(silent=false){
+  if(!state.authenticated)return;
+  try{
+    inboxData=await api("/api/inbox");
+    const badge=$("#inbox-badge");
+    if(badge){badge.textContent=String(inboxData.total||0);badge.hidden=!(inboxData.total>0);}
+    if(activeTab==="inbox")renderInbox();
+  }catch(e){if(!silent)throw e;}
+}
+function renderInbox(){
+  const pills=$("#inbox-proj-pills"), bulk=$("#inbox-bulk-bar"), list=$("#inbox-list");
+  if(!pills||!list)return;
+  const projects=inboxData.projects||[];
+  const allItems=inboxData.items||[];
+  if(inboxProjectFilter!=="all"&&!projects.some(p=>p.bot_id===inboxProjectFilter))inboxProjectFilter="all";
+  pills.replaceChildren();
+  const makePill=(id,label,count)=>{
+    const b=el("button","inbox-pill"+(inboxProjectFilter===id?" is-active":""),`${label} (${count})`);
+    b.type="button";
+    b.onclick=()=>{inboxProjectFilter=id;renderInbox();};
+    return b;
+  };
+  pills.append(makePill("all","All",allItems.length));
+  for(const p of projects)pills.append(makePill(p.bot_id,p.bot_name,p.count));
+  const shown=inboxProjectFilter==="all"?allItems:allItems.filter(i=>i.bot_id===inboxProjectFilter);
+  if(bulk){
+    bulk.replaceChildren();
+    if(inboxProjectFilter!=="all"&&shown.length>1){
+      const proj=projects.find(p=>p.bot_id===inboxProjectFilter);
+      const actionable=shown.filter(it=>parseInboxOptions(it.reply).length>0);
+      if(actionable.length>1){
+        bulk.hidden=false;
+        const info=el("span","inbox-bulk-note",`${proj?.bot_name||"Project"} · ${actionable.length} threads ready`);
+        const runAll=el("button","primary small",`⚡ Queue all #1 for ${proj?.bot_name||"project"} (${actionable.length})`);
+        runAll.type="button";
+        runAll.onclick=()=>action(async()=>{
+          runAll.disabled=true;
+          let sent=0;
+          for(const it of actionable){
+            const opts=parseInboxOptions(it.reply);
+            if(!opts.length)continue;
+            const first=opts[0];
+            await sendInboxReply(it,`Go with option ${first.num}: ${first.label}`);
+            sent++;
+          }
+          notice(`Queued ${sent} tasks for ${proj?.bot_name||"project"}.`);
+          await loadInbox();
+        });
+        bulk.append(info,runAll);
+      }else bulk.hidden=true;
+    }else bulk.hidden=true;
+  }
+  list.replaceChildren();
+  if(!shown.length){
+    list.append(el("p","empty-card","All caught up — no threads waiting on you right now."));
+    return;
+  }
+  for(const it of shown){
+    const card=el("article","inbox-card"+(it.state==="blocked"||it.state==="failed"?" is-blocked":""));
+    const head=el("div","inbox-card-head");
+    const who=el("div","inbox-card-who");
+    who.append(el("span","inbox-bot-dot "+String(it.bot_color||"iris")),el("strong","",it.bot_name),el("span","inbox-th-badge",(it.role_icon?it.role_icon+" ":"")+(it.thread_title||"General")));
+    const meta=el("div","inbox-card-meta");
+    const stLbl=it.state==="blocked"?"⚠️ Blocked":it.state==="failed"?"⚠️ Failed":"? Waiting";
+    meta.append(el("span","inbox-st-tag",stLbl));
+    if(it.ended)meta.append(el("small","",ago(it.ended)));
+    head.append(who,meta);
+    card.append(head);
+    const sum=inboxSummary(it.reply);
+    if(sum)card.append(el("p","inbox-summary",sum));
+    const opts=parseInboxOptions(it.reply);
+    if(opts.length){
+      const optsWrap=el("div","inbox-opts");
+      let multi=false;
+      const picked=new Set();
+      const topRow=el("div","inbox-opts-head");
+      topRow.append(el("small","","Tap to choose"));
+      const multiBtn=el("button","small inbox-multi-btn","☑ Multi-select");
+      multiBtn.type="button";
+      const sendSelBtn=el("button","primary small","Send selected (0)");
+      sendSelBtn.type="button";sendSelBtn.hidden=true;
+      const optBtns=[];
+      const refreshMulti=()=>{
+        multiBtn.classList.toggle("is-on",multi);
+        sendSelBtn.hidden=!multi||picked.size===0;
+        sendSelBtn.textContent=`Queue selected (${picked.size})`;
+        optBtns.forEach(({btn,o})=>btn.classList.toggle("is-picked",multi&&picked.has(o.num)));
+      };
+      multiBtn.onclick=()=>{multi=!multi;if(!multi)picked.clear();refreshMulti();};
+      sendSelBtn.onclick=()=>action(async()=>{
+        const chosen=opts.filter(o=>picked.has(o.num));
+        if(!chosen.length)return;
+        const msg=chosen.length===1?`Go with option ${chosen[0].num}: ${chosen[0].label}`:"Do the following in order:\n"+chosen.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
+        await sendInboxReply(it,msg);
+        notice(`Queued for ${it.bot_name} · ${it.thread_title}`);
+        await loadInbox();
+      });
+      topRow.append(multiBtn);
+      optsWrap.append(topRow);
+      for(const [idx,o] of opts.entries()){
+        const b=el("button","inbox-opt-btn"+(idx===0?" is-primary":""),`${o.num}. ${o.label}`);
+        b.type="button";
+        b.onclick=()=>{
+          if(multi){if(picked.has(o.num))picked.delete(o.num);else picked.add(o.num);refreshMulti();return;}
+          action(async()=>{
+            b.disabled=true;
+            await sendInboxReply(it,`Go with option ${o.num}: ${o.label}`);
+            notice(`Queued for ${it.bot_name} · ${it.thread_title}`);
+            await loadInbox();
+          });
+        };
+        optBtns.push({btn:b,o});
+        optsWrap.append(b);
+      }
+      if(opts.length>=2){
+        const doAll=el("button","inbox-doall-btn",`⚡ Do all (${opts.length})`);
+        doAll.type="button";
+        doAll.onclick=()=>action(async()=>{
+          doAll.disabled=true;
+          const msg="Do all of the above in order:\n"+opts.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
+          await sendInboxReply(it,msg);
+          notice(`Queued all ${opts.length} options for ${it.bot_name} · ${it.thread_title}`);
+          await loadInbox();
+        });
+        optsWrap.append(sendSelBtn,doAll);
+      }
+      card.append(optsWrap);
+    }
+    const foot=el("div","inbox-card-foot");
+    const openBtn=el("button","small","Open thread →");
+    openBtn.type="button";
+    openBtn.onclick=()=>action(async()=>{
+      const targetBot=(state.bots||[]).find(b=>b.id===it.bot_id);
+      if(!targetBot)return;
+      if(it.thread_id)sessionStorage.setItem("thread."+targetBot.id,it.thread_id);
+      else sessionStorage.removeItem("thread."+targetBot.id);
+      setRailTab("bots");
+      await select(targetBot);
+    });
+    const snoozeBtn=el("button","small ghost-btn","Snooze 4h");
+    snoozeBtn.type="button";
+    snoozeBtn.onclick=()=>action(async()=>{
+      await api("/api/inbox/snooze",{bot_id:it.bot_id,thread_id:it.thread_id||"",hours:4});
+      notice(`Snoozed ${it.bot_name} · ${it.thread_title} for 4h.`);
+      await loadInbox();
+    });
+    foot.append(openBtn,snoozeBtn);
+    if(it.bot_working||it.bot_queue_count>0){
+      foot.append(el("small","inbox-bot-state",(it.bot_working?"Working":"Idle")+(it.bot_queue_count>0?` · ${it.bot_queue_count} queued`:"")));
+    }
+    card.append(foot);
+    list.append(card);
+  }
+}
+if($("#inbox-refresh-btn"))$("#inbox-refresh-btn").onclick=()=>action(()=>loadInbox());
 function setRailTab(tab){
-  activeTab=["bots","decisions","studio"].includes(tab)?tab:"bots";
+  activeTab=["bots","inbox","decisions","studio"].includes(tab)?tab:"bots";
   for(const btn of document.querySelectorAll("#rail-tabs [role='tab']")){
     btn.setAttribute("aria-selected",String(btn.dataset.tab===activeTab));
   }
-  const panels={bots:$("#tab-bots"),decisions:$("#tab-decisions"),studio:$("#tab-studio")};
+  const panels={bots:$("#tab-bots"),inbox:$("#tab-inbox"),decisions:$("#tab-decisions"),studio:$("#tab-studio")};
   if(activeTab!=="bots")ensureBackGuard();
   for(const [k,node] of Object.entries(panels))if(node)node.hidden=k!==activeTab;
   placeDecisions();
-  if(deskMQ.matches&&activeTab==="decisions"&&state.bot)goHome();
+  if(deskMQ.matches&&(activeTab==="decisions"||activeTab==="inbox")&&state.bot)goHome();
   else renderDesktopWelcome();
   if(activeTab==="decisions")action(loadDecisions);
+  if(activeTab==="inbox")action(loadInbox);
 }
 function placeDecisions(){
   const list=$("#decisions-list"), slot=$("#desk-decisions"), home=$("#tab-decisions");
@@ -935,6 +1152,7 @@ function renderDecisions(){
 }
 async function loadDecisions(){
   if(!state.authenticated)return;
+  loadInbox(true);
   try{
     state.decisions=await api("/api/decisions");
     renderDecisions();
@@ -1913,49 +2131,110 @@ function draw(data){
         decorateFileChips(reply);
         attachMessageActions(reply,t,bodyText,"reply");
         group.append(reply);
-        if(isLatestTurn){
+        const isRecentTurn = isLatestTurn || (ti >= Math.max(0, visibleTurns.length - 6));
+        if(isRecentTurn){
           const sendChoice=(txt)=>{
             const msg=$("#message");
             if(msg){msg.value=txt;resize();$("#compose")?.requestSubmit?.();}
           };
-          // 1. Inline 1-tap Choice Buttons from the bot's latest numbered options (never blocked by stale decision cards)
+          // 1. Inline 1-tap + Multi-select + "Do all" Choice Buttons (preserved on recent turns too!)
           if(/\b(choose (?:an option|one|between|from|which)|which (?:option|one|would you)|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from|a number)|reply with\b|select one|would you like|asking you to choose|kick off|which should (?:we|i)|want me to)\b/i.test(bodyText)){
-            // Scan the trailing decision section first so earlier numbered lists in a long report don't drown out the choices.
             const tailText=bodyText.length>1200?bodyText.slice(-1200):bodyText;
-            const rawMatches=[...tailText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-4])[.):]\s+([^\n]{4,160})/gi)];
-            // Keep only the last contiguous 1..N block if multiple lists appear in tailText
+            const rawMatches=[...tailText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-6])[.):]\s+([^\n]{4,160})/gi)];
             let picked=[];
             for(const m of rawMatches){
               const num=Number(m[1]);
               if(num===1)picked=[m];
               else if(picked.length&&num===picked.length+1)picked.push(m);
             }
-            if(picked.length>=2&&picked.length<=4){
-              const cCard=el("div","ag-choices-card");
-              cCard.append(el("div","ag-choices-title","Tap to choose"));
+            if(picked.length>=2&&picked.length<=6){
+              const cCard=el("div","ag-choices-card"+(isLatestTurn?"":" is-earlier"));
+              const head=el("div","ag-choices-head");
+              head.append(el("div","ag-choices-title",isLatestTurn?"Tap to choose":"Previous options (still actionable)"));
+              let multiMode=false;
+              const selected=new Set();
+              const multiBtn=el("button","ag-multi-toggle","☑ Multi-select");
+              multiBtn.type="button";
+              head.append(multiBtn);
+              cCard.append(head);
+
               const row=el("div","ag-choices-row");
               const openCronDecs=(botDecisions||[]).filter(d=>d.status==="open"&&/^scheduled task failed:/i.test(d.title||""));
-              picked.forEach((m,idx)=>{
-                const num=m[1];
-                const clean=m[2]
-                  .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
-                  .replace(/[`*_~]/g,"")
-                  .replace(/[:—–-]+\s*$/,"")
-                  .replace(/\s+/g," ")
-                  .trim()
-                  .slice(0,68);
-                row.append(button(num+". "+clean,async()=>{
-                  for(const od of openCronDecs){
-                    try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Option "+num+": "+clean});}catch{}
+              const parsedOpts=picked.map(m=>({
+                num:m[1],
+                clean:m[2].replace(/\[([^\]]+)\]\([^)]+\)/g,"$1").replace(/[`*_~]/g,"").replace(/[:—–-]+\s*$/,"").replace(/\s+/g," ").trim().slice(0,72),
+              }));
+              const nonSkipOpts=parsedOpts.filter(o=>!/^(skip|done|cancel|nothing|leave|pause|hold)\b/i.test(o.clean));
+
+              const foot=el("div","ag-choices-foot");
+              const runSelBtn=el("button","primary small ag-run-sel-btn","Run selected (0) ▶");
+              runSelBtn.type="button";
+              runSelBtn.hidden=true;
+              runSelBtn.disabled=true;
+              const doAllBtn=el("button","small ag-do-all-btn",`⚡ Do all (${nonSkipOpts.length})`);
+              doAllBtn.type="button";
+              doAllBtn.hidden=nonSkipOpts.length<2;
+
+              function updateRunSel(){
+                runSelBtn.textContent=`Run selected (${selected.size}) ▶`;
+                runSelBtn.disabled=selected.size===0;
+              }
+              function renderOptButtons(){
+                row.replaceChildren();
+                parsedOpts.forEach((o,idx)=>{
+                  if(multiMode){
+                    const lbl=el("label","ag-choice-check"+(selected.has(o.num)?" is-checked":""));
+                    const cb=el("input","");
+                    cb.type="checkbox";cb.checked=selected.has(o.num);
+                    cb.onchange=()=>{
+                      if(cb.checked)selected.add(o.num);else selected.delete(o.num);
+                      lbl.classList.toggle("is-checked",cb.checked);
+                      updateRunSel();
+                    };
+                    lbl.append(cb,el("span","",o.num+". "+o.clean));
+                    row.append(lbl);
+                  }else{
+                    row.append(button(o.num+". "+o.clean,async()=>{
+                      for(const od of openCronDecs){
+                        try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Option "+o.num+": "+o.clean});}catch{}
+                      }
+                      if(openCronDecs.length)decisionsSig="";
+                      sendChoice("Go with option "+o.num+": "+o.clean);
+                    },(idx===0&&isLatestTurn?"primary ":"")+"small ag-choice-btn"));
                   }
-                  if(openCronDecs.length)decisionsSig="";
-                  sendChoice("Go with option "+num+": "+clean);
-                },(idx===0?"primary ":"")+"small ag-choice-btn"));
-              });
-              cCard.append(row);
+                });
+                runSelBtn.hidden=!multiMode;
+                multiBtn.classList.toggle("is-on",multiMode);
+                multiBtn.textContent=multiMode?"Single-tap":"☑ Multi-select";
+              }
+              multiBtn.onclick=()=>{multiMode=!multiMode;renderOptButtons();updateRunSel();};
+              runSelBtn.onclick=async()=>{
+                const chosen=parsedOpts.filter(o=>selected.has(o.num));
+                if(!chosen.length)return;
+                const summary=chosen.map(o=>`${o.num}. ${o.clean}`).join("; ");
+                for(const od of openCronDecs){
+                  try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Selected: "+summary});}catch{}
+                }
+                if(openCronDecs.length)decisionsSig="";
+                sendChoice("Execute all selected options in order:\n"+chosen.map(o=>`- Option ${o.num}: ${o.clean}`).join("\n"));
+              };
+              doAllBtn.onclick=async()=>{
+                const targets=nonSkipOpts.length>=2?nonSkipOpts:parsedOpts;
+                const summary=targets.map(o=>`${o.num}. ${o.clean}`).join("; ");
+                for(const od of openCronDecs){
+                  try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Do all: "+summary});}catch{}
+                }
+                if(openCronDecs.length)decisionsSig="";
+                sendChoice("Do all of the above in order:\n"+targets.map(o=>`- Option ${o.num}: ${o.clean}`).join("\n"));
+              };
+              renderOptButtons();
+              foot.append(runSelBtn,doAllBtn);
+              cCard.append(row,foot);
               group.append(cCard);
             }
           }
+        }
+        if(isLatestTurn){
 
           // 2. Universal Plain-English Recovery Cards & 1-Tap Blocked Pills
           const low=bodyText.toLowerCase();
@@ -2125,7 +2404,7 @@ function draw(data){
                 button("Open Crons",()=>document.querySelector('[data-act="timeline"]')?.click(),"primary small"),
                 button("↻ Retry fix",()=>sendChoice("Please verify and re-check the scheduled task."),"small"),
               ];
-            }else{
+            }else if(!group.querySelector(".ag-choices-card")){
               title="⏸ Agent needs your help";
               copy="Take a quick action below to unblock this task.";
               acts=[
@@ -2134,11 +2413,13 @@ function draw(data){
                 button("↻ Retry",()=>sendChoice("Please retry that step now."),"small"),
               ];
             }
-            hCard.append(el("div","mc-assist-title",title),el("p","mc-assist-copy",copy));
-            const hActs=el("div","mc-assist-actions");
-            acts.forEach(a=>hActs.append(a));
-            hCard.append(hActs);
-            group.append(hCard);
+            if(title){
+              hCard.append(el("div","mc-assist-title",title),el("p","mc-assist-copy",copy));
+              const hActs=el("div","mc-assist-actions");
+              acts.forEach(a=>hActs.append(a));
+              hCard.append(hActs);
+              group.append(hCard);
+            }
           }
         }
         const foot=el("div","reply-foot ag-msg-foot");
@@ -2237,6 +2518,7 @@ function draw(data){
   const approvals=$("#approvals");approvals.replaceChildren();
   for(const p of data.permissions){const row=el("div","permission");row.append(el("strong","",p.title));
     for(const o of p.options)row.append(button(o.name,async()=>{await api(url("permission"),{turn:data.active,id:p.id,option:o.optionId});await refresh();}));approvals.append(row);}
+  state.queue=Array.isArray(data.queue)?data.queue:[];
   drawWaiting();$("#stop").hidden=!data.active;$("#send").hidden=false;
   $("#send").title=data.active?"Queue message":"Send";
   $("#stop").onclick=()=>action(async()=>{await api(url("stop"),{turn:data.active});await refresh();});
@@ -2311,9 +2593,8 @@ async function deliver(bot,runState){
         }catch(e){if(e.status!==404)throw e;}
       }
       if(runState!=="ready"&&runState!=="working")return;
-      if(runState==="working"&&!item.attempted)return;
       item.attempted=true;localStorage.setItem(key,JSON.stringify(item));drawWaiting();
-      try{await api(endpoint,payload);localStorage.removeItem(key);}
+      try{const res=await api(endpoint,payload);localStorage.removeItem(key);if(res&&res.queued)notice("Added to queue — bot will run it next.");}
       catch(e){
         if(e.status===409 && e.message==="Wait for or stop the current run."){
           item.attempted=false;localStorage.setItem(key,JSON.stringify(item));return;
@@ -2702,6 +2983,48 @@ function renderThreadRoleBar(threadObj){
   body.append(addForm);
   bar.append(body);
 }
+function openThreadsDrawer(sorted){
+  const dlg=$("#threads-drawer-dialog"), list=$("#tdr-list"), ttl=$("#tdr-title"), newBtn=$("#tdr-new");
+  const bot=state.bot;
+  if(!dlg||!list||!bot)return;
+  if(ttl)ttl.textContent=`${bot.name} · Threads (${sorted.length})`;
+  if(newBtn)newBtn.onclick=()=>{dlg.close();openThreadDialog({mode:"create"});};
+  list.replaceChildren();
+  for(const t of sorted){
+    const isAct=(t.id||"")===activeThreadId;
+    const isWait=!!(t.blocked||t.needs_reply);
+    const row=el("div","tdr-row"+(isAct?" is-active":"")+(isWait?" is-waiting":""));
+    const main=el("button","tdr-main");main.type="button";
+    const nameLine=el("div","tdr-name",(t.role_icon?t.role_icon+" ":"")+(t.title||"General"));
+    const subParts=[];
+    if(t.blocked)subParts.push("⚠️ Blocked");
+    else if(t.needs_reply)subParts.push("? Waiting on you");
+    else if(t.working)subParts.push("● Working");
+    if((t.unread||0)>0&&!isAct)subParts.push(`${t.unread} unread`);
+    if(t.schedule_mins>0)subParts.push("⏰ "+formatSchedBadge(t.schedule_mins));
+    if(t.strict)subParts.push("🔒 Strict");
+    const subLine=el("small","tdr-sub",subParts.join(" · ")||"Idle");
+    main.append(nameLine,subLine);
+    main.onclick=()=>{
+      dlg.close();
+      if((t.id||"")===activeThreadId)return;
+      activeThreadId=t.id||"";
+      if(activeThreadId)sessionStorage.setItem("thread."+bot.id,activeThreadId);
+      else sessionStorage.removeItem("thread."+bot.id);
+      lastView="";visibleTurnLimit=50;
+      action(()=>refresh(true));
+    };
+    const acts=el("div","tdr-acts");
+    if(t.id){
+      const editBtn=el("button","small ghost-btn","Edit");editBtn.type="button";
+      editBtn.onclick=ev=>{ev.stopPropagation();dlg.close();openThreadDialog({mode:"edit",thread:t});};
+      acts.append(editBtn);
+    }
+    row.append(main,acts);
+    list.append(row);
+  }
+  dlg.showModal();
+}
 function renderThreadStrip(threads){
   const strip=$("#thread-strip");
   if(!strip)return;
@@ -2713,9 +3036,26 @@ function renderThreadStrip(threads){
   }
   strip.hidden=false;
   strip.replaceChildren();
-  for(const t of threads){
+  const sorted=[...threads].sort((a,b)=>{
+    if(!a.id)return -1;
+    if(!b.id)return 1;
+    const aw=(a.blocked||a.needs_reply)?1:0, bw=(b.blocked||b.needs_reply)?1:0;
+    if(aw!==bw)return bw-aw;
+    const au=(a.unread||0)>0?1:0, bu=(b.unread||0)>0?1:0;
+    if(au!==bu)return bu-au;
+    return (b.last_activity||0)-(a.last_activity||0);
+  });
+  if(sorted.length>1){
+    const allBtn=el("button","thread-pill thread-all-btn",`☰ ${sorted.length}`);
+    allBtn.type="button";
+    allBtn.title="View all threads in a vertical list";
+    allBtn.onclick=()=>openThreadsDrawer(sorted);
+    strip.append(allBtn);
+  }
+  for(const t of sorted){
     const isAct=(t.id||"")===activeThreadId;
-    const pill=el("button","thread-pill"+(isAct?" is-active":""));
+    const isWaiting=!!(t.blocked||t.needs_reply);
+    const pill=el("button","thread-pill"+(isAct?" is-active":"")+(isWaiting&&!isAct?" is-waiting":""));
     pill.type="button";
     pill.setAttribute("role","tab");
     pill.setAttribute("aria-selected",isAct?"true":"false");
@@ -2735,8 +3075,15 @@ function renderThreadStrip(threads){
       bolt.title="Custom model: "+t.model;
       pill.append(bolt);
     }
+    if(!isAct&&(t.unread||0)>0){
+      const ub=el("span","thread-unread-badge",String(t.unread));
+      ub.title=`${t.unread} unseen ${t.unread===1?"reply":"replies"}`;
+      pill.append(ub);
+    }
     if(t.blocked){
-      const dot=el("span","thread-dot is-blocked");dot.title="Needs attention";pill.append(dot);
+      const dot=el("span","thread-dot is-blocked");dot.title="Blocked — needs attention";pill.append(dot);
+    }else if(t.needs_reply&&!isAct){
+      const wb=el("span","thread-wait-badge","?");wb.title="Waiting on your answer";pill.append(wb);
     }else if(t.working){
       const dot=el("span","thread-dot is-working");dot.title="Working";pill.append(dot);
     }
@@ -3689,47 +4036,66 @@ $("#compose").onsubmit=e=>{e.preventDefault();action(async()=>{
 });};
 $("#cancel-send").onclick=()=>action(async()=>{
   const bot=state.bot,key=localKey("send",bot.id);
-  await locked(key,()=>{
-    const item=outbox(bot);
-    if(!item||item.attempted)return;
-    const priorDraft=sessionStorage.getItem("draft."+bot.id)||"";
-    const restored=[item.payload.message,priorDraft].filter(Boolean).join("\n\n");
-    sessionStorage.setItem("draft."+bot.id,restored);
-    if(state.bot?.id===bot.id){
-      $("#message").value=restored;
-      if(!priorDraft&&item.payload.reply_to)setAnchor({id:item.payload.reply_to,revision:item.payload.revision,label:"Saved task"});
-    }
-    localStorage.removeItem(key);
-  });
-  drawWaiting();
+  const localItem=outbox(bot);
+  if(localItem){
+    await locked(key,()=>{
+      const item=outbox(bot);
+      if(!item||item.attempted)return;
+      const priorDraft=sessionStorage.getItem("draft."+bot.id)||"";
+      const restored=[item.payload.message,priorDraft].filter(Boolean).join("\n\n");
+      sessionStorage.setItem("draft."+bot.id,restored);
+      if(state.bot?.id===bot.id){
+        $("#message").value=restored;
+        if(!priorDraft&&item.payload.reply_to)setAnchor({id:item.payload.reply_to,revision:item.payload.revision,label:"Saved task"});
+      }
+      localStorage.removeItem(key);
+    });
+    drawWaiting();
+    return;
+  }
+  const first=(state.queue||[])[0];
+  if(first){
+    await api(url("queue/"+encodeURIComponent(first.id),bot),undefined,"DELETE");
+    notice("Removed from queue.");
+    await sync();
+  }
 });
 const steerSendBtn=$("#steer-send");
 if(steerSendBtn)steerSendBtn.onclick=()=>action(async()=>{
   const bot=state.bot;if(!bot||!device)return;
   const key=localKey("send",bot.id);
-  let payload=null;
-  await locked(key,()=>{
-    const item=outbox(bot);
-    if(!item||item.attempted)return;
-    item.attempted=true;
-    localStorage.setItem(key,JSON.stringify(item));
-    payload=item.payload;
-  });
-  drawWaiting();
-  if(!payload)return;
-  try{
-    await api(url("steer",bot),payload);
-    localStorage.removeItem(key);
-    drawWaiting();
-    notice("Steered active run with your update.");
-    await sync();
-  }catch(e){
+  if(outbox(bot)){
+    let payload=null;
     await locked(key,()=>{
-      const cur=outbox(bot);
-      if(cur){cur.attempted=false;localStorage.setItem(key,JSON.stringify(cur));}
+      const item=outbox(bot);
+      if(!item||item.attempted)return;
+      item.attempted=true;
+      localStorage.setItem(key,JSON.stringify(item));
+      payload=item.payload;
     });
     drawWaiting();
-    throw e;
+    if(!payload)return;
+    try{
+      await api(url("steer",bot),payload);
+      localStorage.removeItem(key);
+      drawWaiting();
+      notice("Steered active run with your update.");
+      await sync();
+    }catch(e){
+      await locked(key,()=>{
+        const cur=outbox(bot);
+        if(cur){cur.attempted=false;localStorage.setItem(key,JSON.stringify(cur));}
+      });
+      drawWaiting();
+      throw e;
+    }
+    return;
+  }
+  const first=(state.queue||[])[0];
+  if(first){
+    await api(url("queue/"+encodeURIComponent(first.id)+"/steer",bot),{});
+    notice("Steered active run with queued task.");
+    await sync();
   }
 });
 window.addEventListener("storage",e=>{if(device&&state.bot&&e.key===localKey("send",state.bot.id))drawWaiting();});

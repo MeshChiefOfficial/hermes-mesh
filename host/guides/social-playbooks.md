@@ -7,9 +7,9 @@ Read this guide **before** browsing, checking notifications, commenting, or post
 ## 0. Mandatory Pre-Flight & Anti-False-Sign-In Guardrail (NEVER Skip!)
 
 ### A. Never Ask the Owner to Sign In Until You Prove Auth Is Actually Missing
-Owners often already have an active logged-in session on their residential PC (e.g., your paired desktop PC). Asking "please open the browser and sign in" when they are already signed in is a bug.
+Owners often already have an active logged-in session on their residential PC (e.g., `omarchy`). Asking "please open the browser and sign in" when they are already signed in is a bug.
 1. **Check the right host & profile first:**
-   - For **Reddit**, ALWAYS use a paired **residential PC** (e.g., your paired desktop PC), never a datacenter VPS (VPS IPs trigger Reddit's `"blocked by network security"` or logged-out page).
+   - For **Reddit**, ALWAYS use a paired **residential PC** (e.g., `omarchy`), never a datacenter VPS (VPS IPs trigger Reddit's `"blocked by network security"` or logged-out page).
    - Confirm you are on the bot's assigned isolated profile (e.g., `MeshChief`), not `Temporary`.
 2. **Wait for SPA hydration before judging auth:**
    - Modern Reddit (`www.reddit.com`) and X (`x.com`) hydrate asynchronously. After `navigate`, wait **2–3 seconds** and call `browser_observe`.
@@ -36,6 +36,16 @@ If any required permission is missing, **ask the owner ONCE up front** with a cr
   2. Perform **1–2 natural scrolls** with a brief randomized pause (`2–6s`).
   3. Check **Notifications** for unread replies/mentions before publishing new content.
   4. Then navigate to compose/reply with natural pauses (`2–7s` between major actions).
+- **Media-First Publishing (Images & Videos):** Whenever creating a new post on X, LinkedIn, or a Reddit subreddit that allows media, **attach a relevant image or short video** (visual posts get far higher engagement).
+  - Check subreddit/platform rules first (skip media on text-only subreddits or comment replies that don't support media).
+  - Store ready-to-use high-res screenshots, product stills, or short demo clips in your project's media/assets folder and attach them whenever a platform supports media. Convert `.webp` to `.png`/`.jpg` if a platform rejects WebP.
+  - Stage media into the profile's approved `agentUploadFolder` (`chmod 0644`, under `upload_max_mb`), wait for the thumbnail/preview to render cleanly before clicking `Post`, and delete the staged copy after publishing.
+  - When proposing a draft with `Choose an option:`, always note which image or video will be attached.
+- **Anti-Shadowban & Anti-Spam Guardrails (STRICT):**
+  - **NEVER put `?utm_source=...` tracking parameters in Reddit or X comments** — tracking URLs in comments are a top automated spam-filter trigger.
+  - **Value-first link ratio:** On Reddit & X replies, default to **zero links** (let your profile bio + helpful technical answer do the work); only include a clean plain `meshchief.com` link when someone directly asks for a tool, capped at **max 1 link/day on Reddit** and **max 1–2 links/day on X**.
+  - **Light search volume:** Cap discovery runs to **3–5 targeted searches** per run (never 20–50 queries in a single burst).
+  - **Daily posting caps:** On X (`@MeshChiefHQ`), cap at **1 original post/day** (with a real image or short video from `v270/`) + **2–3 helpful replies/day** spaced naturally.
 - **Never double-post:** Always check the project's ledger / recent posts on the profile before publishing—especially after a cron retry or restart.
 - **Fail closed on challenges:** On any CAPTCHA, Arkose prompt, `STOP-X-WARNING`, rate-limit banner, or account lock, **stop immediately** (zero retry loops) and hand off to the owner for 1-tap phone takeover.
 - **Zero privacy leaks:** Never post or expose internal hostnames, Tailscale IPs, or unrelated client/personal accounts.
@@ -43,7 +53,7 @@ If any required permission is missing, **ask the owner ONCE up front** with a cr
 ---
 
 ## 2. Modern Reddit (`www.reddit.com`) Playbook
-- **Host:** Paired residential PC (your paired residential PC). Never datacenter VPS.
+- **Host:** Paired residential PC (`omarchy`). Never datacenter VPS.
 - **Checking Notifications:**
   - Click `Open inbox` or navigate to `https://www.reddit.com/notifications`.
   - Wait 2s, `observe`, triage real human replies/questions vs. AutoMod notices, and reply naturally when helpful.
