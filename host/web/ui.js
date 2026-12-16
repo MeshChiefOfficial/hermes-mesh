@@ -985,6 +985,17 @@ function renderInbox(){
       card.append(optsWrap);
     }
     const foot=el("div","inbox-card-foot");
+    if((it.state==="failed"||it.state==="blocked")&&!opts.length){
+      const retryBtn=el("button","primary small","↻ Retry");
+      retryBtn.type="button";
+      retryBtn.onclick=()=>action(async()=>{
+        retryBtn.disabled=true;
+        await sendInboxReply(it,"Retry the previous task cleanly (check what was already completed first so nothing is duplicated).");
+        notice(`Queued retry for ${it.bot_name} · ${it.thread_title}`);
+        await loadInbox();
+      });
+      foot.append(retryBtn);
+    }
     const openBtn=el("button","small","Open thread →");
     openBtn.type="button";
     openBtn.onclick=()=>action(async()=>{
