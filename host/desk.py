@@ -3326,6 +3326,20 @@ class Desk:
                         "include a single short line starting with `ACTION_NEEDED: <sign_in|verify|config|input> | <exact plain-English instruction>` "
                         "so the Action Inbox shows them exactly what to do."
                     )
+                    _social_hint = f"{t_role} {t_title}".lower()
+                    if bot["id"] != "project-growth-lab" and any(
+                        k in _social_hint for k in ("social", "market", "growth", "seo", "outreach", "reddit", "x ", "twitter", "youtube", "linkedin", "viral")
+                    ):
+                        _gp = self.state / "growth-intel.md"
+                        if _gp.is_file():
+                            _gtxt = _gp.read_text(encoding="utf-8", errors="ignore").strip()
+                            if _gtxt:
+                                lines.append(
+                                    "[GROWTH INSPIRATION & TEST CASES — OPTIONAL CREATIVE FUEL, NOT HARD RULES]\n"
+                                    "Use this as inspiration when crafting posts or campaigns — adapt to fit this specific project, "
+                                    "write like a real human (never AI-sounding templates or repeated links), and if you try a Test Case note `Tested: TC-XX`:\n"
+                                    + _gtxt[:3600]
+                                )
                     if tasks:
                         open_t = [t["text"] for t in tasks if not t.get("done")]
                         done_t = [t["text"] for t in tasks if t.get("done")]
@@ -3659,11 +3673,12 @@ class Desk:
         guides_dir = Path(__file__).resolve().parent / "guides"
         playbook_path = guides_dir / "social-playbooks.md"
         learned_path = self.state / "social-learned-notes.md"
+        growth_path = self.state / "growth-intel.md"
         if req.method == "POST":
             body = await request_data(req)
             which = str(body.get("which") or "learned").strip()
             content = str(body.get("content") or "")[:40000]
-            target = playbook_path if which == "playbook" else learned_path
+            target = playbook_path if which == "playbook" else (growth_path if which == "growth" else learned_path)
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_suffix(".tmp")
             tmp.write_text(content, encoding="utf-8")
@@ -3672,6 +3687,7 @@ class Desk:
         return web.json_response({
             "playbook": playbook_path.read_text(encoding="utf-8", errors="ignore") if playbook_path.is_file() else "",
             "learned": learned_path.read_text(encoding="utf-8", errors="ignore") if learned_path.is_file() else "",
+            "growth": growth_path.read_text(encoding="utf-8", errors="ignore") if growth_path.is_file() else "",
         })
 
     async def studio_snapshots(self, req):

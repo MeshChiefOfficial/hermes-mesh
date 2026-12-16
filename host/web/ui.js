@@ -3525,38 +3525,34 @@ async function saveNotifPrefs(){
 for(const id of ["#nf-enabled","#nf-failed-crons","#nf-approvals","#nf-bot-replies","#nf-cron-interval","#nf-reply-cooldown","#nf-social-jitter","#nf-max-concurrent","#nf-quiet-start","#nf-quiet-end"]){
   if($(id))$(id).onchange=()=>saveNotifPrefs();
 }
-let spData={learned:"",playbook:""}, spWhich="learned";
-async function openSocialPlaybooksDialog(){
+let spData={growth:"",learned:"",playbook:""}, spWhich="growth";
+function selectSpTab(which){
+  if($("#sp-editor")&&spData[spWhich]!==undefined)spData[spWhich]=$("#sp-editor").value;
+  spWhich=which;
+  for(const k of ["growth","learned","playbook"]){
+    $("#sp-tab-"+k)?.classList.toggle("is-selected",k===which);
+  }
+  if($("#sp-editor"))$("#sp-editor").value=spData[which]||"";
+}
+async function openSocialPlaybooksDialog(initialTab="growth"){
   const dlg=$("#social-playbooks-dialog"), ed=$("#sp-editor"), st=$("#sp-status");
   if(!dlg||!ed)return;
   if(st)st.textContent="Loading…";
   try{
     spData=await api("/api/social/playbooks");
-    spWhich="learned";
-    $("#sp-tab-learned")?.classList.add("is-selected");
-    $("#sp-tab-playbook")?.classList.remove("is-selected");
-    ed.value=spData.learned||"";
+    spWhich=initialTab;
+    for(const k of ["growth","learned","playbook"])$("#sp-tab-"+k)?.classList.toggle("is-selected",k===initialTab);
+    ed.value=spData[initialTab]||"";
     if(st)st.textContent="";
   }catch(e){
     if(st)st.textContent=e.message||"Could not load";
   }
   if(!dlg.open)dlg.showModal();
 }
-if($("#prefs-social-playbooks"))$("#prefs-social-playbooks").onclick=()=>openSocialPlaybooksDialog();
-if($("#sp-tab-learned"))$("#sp-tab-learned").onclick=()=>{
-  spData[spWhich]=$("#sp-editor").value;
-  spWhich="learned";
-  $("#sp-tab-learned").classList.add("is-selected");
-  $("#sp-tab-playbook").classList.remove("is-selected");
-  $("#sp-editor").value=spData.learned||"";
-};
-if($("#sp-tab-playbook"))$("#sp-tab-playbook").onclick=()=>{
-  spData[spWhich]=$("#sp-editor").value;
-  spWhich="playbook";
-  $("#sp-tab-playbook").classList.add("is-selected");
-  $("#sp-tab-learned").classList.remove("is-selected");
-  $("#sp-editor").value=spData.playbook||"";
-};
+if($("#prefs-social-playbooks"))$("#prefs-social-playbooks").onclick=()=>openSocialPlaybooksDialog("growth");
+if($("#sp-tab-growth"))$("#sp-tab-growth").onclick=()=>selectSpTab("growth");
+if($("#sp-tab-learned"))$("#sp-tab-learned").onclick=()=>selectSpTab("learned");
+if($("#sp-tab-playbook"))$("#sp-tab-playbook").onclick=()=>selectSpTab("playbook");
 if($("#sp-save"))$("#sp-save").onclick=async()=>{
   const st=$("#sp-status"), ed=$("#sp-editor");
   if(!ed)return;
