@@ -3833,7 +3833,7 @@ class Desk:
                     continue
                 if tid:
                     sub_waiting.add(tid)
-                preset = THREAD_ROLE_BY_ID.get(trole) or {}
+                preset = THREAD_ROLE_MAP.get(trole) or {}
                 bot_items.append({
                     "bot_id": bid,
                     "bot_name": b["name"],
