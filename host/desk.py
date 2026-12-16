@@ -166,6 +166,13 @@ def database(state):
     bot_cols = {r["name"] for r in db.execute("PRAGMA table_info(bots)")}
     if "automations_paused" not in bot_cols:
         db.execute("ALTER TABLE bots ADD COLUMN automations_paused INTEGER NOT NULL DEFAULT 0")
+    qm_cols = {r["name"] for r in db.execute("PRAGMA table_info(queued_messages)")}
+    for col_name, col_def in (
+        ("not_before", "REAL NOT NULL DEFAULT 0"),
+        ("retries", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col_name not in qm_cols:
+            db.execute(f"ALTER TABLE queued_messages ADD COLUMN {col_name} {col_def}")
     columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
     for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
                             ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
@@ -2860,15 +2867,15 @@ class Desk:
                        AND (subject=? OR phase IN (?,?))""",
                     (bot["id"], thread_id, f"From {t_ttl}", f"Blocker reminder · {t_ttl}"),
                 )
-            if answer is None and bot["id"] in self.active:
+            if answer is None and (bot["id"] in self.active or self._at_concurrency_cap()):
                 qcount = self.db.execute("SELECT COUNT(*) FROM queued_messages WHERE bot=?", (bot["id"],)).fetchone()[0]
                 if qcount >= 25:
                     raise web.HTTPConflict(text="Queue is full (max 25 queued tasks per bot).")
                 mode_val = str(body.get("mode") or "").strip()[:24]
                 self.db.execute(
-                    """INSERT OR IGNORE INTO queued_messages(id,bot,thread_id,prompt,mode,origin,created)
-                       VALUES(?,?,?,?,?,?,?)""",
-                    (key, bot["id"], thread_id, prompt, mode_val, req["origin"], now),
+                    """INSERT OR IGNORE INTO queued_messages(id,bot,thread_id,prompt,mode,origin,created,not_before,retries)
+                       VALUES(?,?,?,?,?,?,?,?,0)""",
+                    (key, bot["id"], thread_id, prompt, mode_val, req["origin"], now, 0.0),
                 )
                 self.live.notify()
                 return web.json_response({"id": key, "queued": True}, status=202)
@@ -3166,7 +3173,7 @@ class Desk:
             })
             self.active.pop(bot["id"], None)
             if not self.closing and not run.get("steering") and not run.get("stopping"):
-                asyncio.create_task(self.drain_queue(bot["id"]))
+                asyncio.create_task(self.drain_queue())
             saved = self.db.execute("SELECT session FROM bots WHERE id=?", (bot["id"],)).fetchone()[0]
             self.project_status[bot["id"]] = {
                 "state": "ready" if run.get("connected") and status not in ("failed", "interrupted") else "unknown",
@@ -3434,13 +3441,22 @@ class Desk:
             status = "stopped" if run.get("stopping") else "interrupted"
         except Exception as exc:
             status = "failed"
-            append(
-                "\n"
-                + (
-                    str(exc)[:500]
-                    or "Hermes could not finish this task. Check the host service."
+            err_txt = str(exc)[:500] or "Hermes could not finish this task. Check the host service."
+            is_rate_limit = bool(re.search(r"\b429\b|rate.?limit|too many requests|quota|overloaded|temporarily unavailable", err_txt, re.I))
+            cur_retries = int(run.get("retries") or 0)
+            if is_rate_limit and cur_retries < 2 and not self.closing:
+                retry_id = uuid.uuid4().hex
+                t_orig = self.db.execute("SELECT prompt, thread_id FROM turns WHERE id=?", (key,)).fetchone()
+                orig_p = (t_orig["prompt"] if t_orig else "") or prompt
+                self.db.execute(
+                    """INSERT OR IGNORE INTO queued_messages(id,bot,thread_id,prompt,mode,origin,created,not_before,retries)
+                       VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (retry_id, bot["id"], thread_id, orig_p, "", run.get("origin") or "", time.time(), time.time() + 120.0, cur_retries + 1),
                 )
-            )
+                run["rate_retry_scheduled"] = True
+                append(f"\n⚠️ Rate-limited ({err_txt[:160]}) — auto-retrying in 2 min (attempt {cur_retries + 2}/3).")
+            else:
+                append("\n" + err_txt)
         finally:
             if grant:
                 self.research.grants.pop(grant, None)
@@ -3491,7 +3507,7 @@ class Desk:
                 })
             self.active.pop(bot["id"], None)
             if not self.closing and not run.get("steering") and not run.get("stopping"):
-                asyncio.create_task(self.drain_queue(bot["id"]))
+                asyncio.create_task(self.drain_queue())
             saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
             self.project_status[bot["id"]] = {"state":"ready" if run.get("connected") and status not in ("failed","interrupted") else "unknown",
                                               "checked":time.time(),"session":saved}
@@ -3895,6 +3911,104 @@ class Desk:
         projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
         return web.json_response({"total": len(items), "projects": projects, "items": items})
 
+    def _max_concurrent(self):
+        try:
+            notif = (studio.load_app_settings(self.state) or {}).get("notifications") or {}
+            v = int(notif.get("max_concurrent_bots", 4))
+            return max(0, v)
+        except Exception:
+            return 4
+
+    def _at_concurrency_cap(self):
+        cap = self._max_concurrent()
+        return cap > 0 and len(self.active) >= cap
+
+    async def get_results(self, req):
+        try:
+            hours = int(req.query.get("hours") or 24)
+        except (TypeError, ValueError):
+            hours = 24
+        if hours not in (24, 168):
+            hours = 24
+        since = time.time() - hours * 3600.0
+        bots = {
+            r["id"]: dict(r)
+            for r in self.db.execute("SELECT id, name, color, kind FROM bots")
+        }
+        tmap = {}
+        for tr in self.db.execute("SELECT bot, id, title, role FROM bot_threads"):
+            tmap[(tr["bot"], tr["id"])] = (tr["title"] or "Thread", tr["role"] or "")
+        rows = self.db.execute(
+            """SELECT id, bot, thread_id, state, phase, started, ended, prompt, reply, source
+               FROM turns
+               WHERE ended > ? AND state IN ('done','blocked','failed')
+                 AND COALESCE(source,'') NOT IN ('thread_escalation','blocker_escalation')
+                 AND COALESCE(phase,'') != 'Board update'
+               ORDER BY ended DESC LIMIT 120""",
+            (since,),
+        ).fetchall()
+        done_items = []
+        proj_counts = {}
+        total_done = total_blocked = total_failed = 0
+        for r in rows:
+            bid = r["bot"]
+            if bid in studio.STUDIO_IDS:
+                continue
+            st = r["state"] or ""
+            if st == "done":
+                total_done += 1
+            elif st == "blocked":
+                total_blocked += 1
+            elif st == "failed":
+                total_failed += 1
+            if st != "done":
+                continue
+            b = bots.get(bid) or {"name": bid, "color": "iris"}
+            tid = r["thread_id"] or ""
+            ttitle, trole = tmap.get((bid, tid), ("General", "")) if tid else ("General", "")
+            preset = THREAD_ROLE_MAP.get(trole) or {}
+            rep = (r["reply"] or "").strip()
+            # Clean concise "what worked" summary (strip markdown headings/excess whitespace, stop before Choose an option)
+            low = rep.lower()
+            c_idx = low.rfind("choose an option:")
+            core = (rep[:c_idx] if c_idx > 40 else rep).strip()
+            lines = [ln.strip() for ln in core.splitlines() if ln.strip() and not ln.strip().startswith("---")]
+            summary_txt = " ".join(lines[:4]).replace("**", "").strip()
+            if len(summary_txt) > 260:
+                summary_txt = summary_txt[:260].rstrip() + "…"
+            done_items.append({
+                "bot_id": bid,
+                "bot_name": b["name"],
+                "bot_color": b.get("color") or "iris",
+                "thread_id": tid,
+                "thread_title": ttitle,
+                "role_icon": preset.get("icon", ""),
+                "turn_id": r["id"],
+                "ended": r["ended"] or r["started"] or 0,
+                "prompt": (r["prompt"] or "").replace("\n", " ").strip()[:120],
+                "summary": summary_txt or "Completed cleanly.",
+                "needs_call": "choose an option:" in low,
+            })
+            if bid not in proj_counts:
+                proj_counts[bid] = {"bot_id": bid, "bot_name": b["name"], "bot_color": b.get("color") or "iris", "count": 0}
+            proj_counts[bid]["count"] += 1
+        q_now = self.db.execute("SELECT COUNT(*) FROM queued_messages").fetchone()[0]
+        projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
+        return web.json_response({
+            "hours": hours,
+            "summary": {
+                "done": total_done,
+                "blocked": total_blocked,
+                "failed": total_failed,
+                "projects": len(projects),
+                "working_now": len(self.active),
+                "queued_now": int(q_now),
+                "max_concurrent": self._max_concurrent(),
+            },
+            "projects": projects,
+            "items": done_items,
+        })
+
     async def set_automations_paused(self, req):
         bot = self.bot(req)["id"]
         body = await request_data(req)
@@ -3983,19 +4097,28 @@ class Desk:
         return web.json_response({"id": key, "steered": True}, status=202)
 
     async def drain_queue(self, bot_id=None):
-        if self.closing:
+        if self.closing or self._at_concurrency_cap():
             return False
+        now = time.time()
         if bot_id:
             bot_ids = [bot_id]
         else:
-            bot_ids = [r[0] for r in self.db.execute("SELECT DISTINCT bot FROM queued_messages ORDER BY created ASC")]
+            bot_ids = [
+                r[0]
+                for r in self.db.execute(
+                    "SELECT DISTINCT bot FROM queued_messages WHERE COALESCE(not_before,0)<=? ORDER BY created ASC",
+                    (now,),
+                )
+            ]
         started_any = False
         for bid in bot_ids:
-            if self.closing or bid in self.active:
+            if self.closing or self._at_concurrency_cap():
+                break
+            if bid in self.active:
                 continue
             qrow = self.db.execute(
-                "SELECT * FROM queued_messages WHERE bot=? ORDER BY created ASC, rowid ASC LIMIT 1",
-                (bid,),
+                "SELECT * FROM queued_messages WHERE bot=? AND COALESCE(not_before,0)<=? ORDER BY created ASC, rowid ASC LIMIT 1",
+                (bid, now),
             ).fetchone()
             if not qrow:
                 continue
@@ -4005,9 +4128,9 @@ class Desk:
                 continue
             bot = dict(brow)
             self.db.execute("DELETE FROM queued_messages WHERE id=?", (qrow["id"],))
-            now = time.time()
             key = qrow["id"]
             prompt = qrow["prompt"]
+            retries = int(qrow["retries"] or 0) if "retries" in qrow.keys() else 0
             thread_id = str(qrow["thread_id"] or "").strip()[:64]
             if thread_id and not self.db.execute("SELECT 1 FROM bot_threads WHERE id=? AND bot=? AND archived=0", (thread_id, bid)).fetchone():
                 thread_id = ""
@@ -4022,7 +4145,7 @@ class Desk:
                 (key, bid, prompt, "working", "Starting queued task", now, None, "", "queue", None, None, key, None, thread_id),
             )
             run = {"id": key, "permissions": {}, "calls": {}, "origin": qrow["origin"] or "",
-                   "task_root": key, "plan_mode": plan_mode, "voice_mode": voice_mode, "thread_id": thread_id}
+                   "task_root": key, "plan_mode": plan_mode, "voice_mode": voice_mode, "thread_id": thread_id, "retries": retries}
             self.active[bid] = run
             if plan_mode:
                 run["task"] = asyncio.create_task(self.run_planned_loop(bot, run, clean_prompt, None, [], False))
@@ -4042,7 +4165,7 @@ class Desk:
         dispatched = False
         for r in rows:
             bot_id = r["to_bot"]
-            if bot_id in self.active or self.closing:
+            if bot_id in self.active or self.closing or self._at_concurrency_cap():
                 continue
             brow = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
             if not brow:
@@ -4131,7 +4254,7 @@ class Desk:
         dispatched = False
         for r in rows:
             bot_id = r["bot"]
-            if bot_id in self.active:
+            if bot_id in self.active or self._at_concurrency_cap():
                 continue
             mins = int(r["schedule_mins"] or 0)
             last_run = float(r["schedule_last_run"] or 0)
@@ -4374,6 +4497,7 @@ def make_app(desk, origin):
             web.post("/api/decisions", desk.decisions),
             web.get("/api/inbox", desk.get_inbox),
             web.post("/api/inbox/snooze", desk.snooze_inbox),
+            web.get("/api/results", desk.get_results),
             web.get("/api/briefing", desk.briefing),
             web.get("/api/voice", desk.voice_api),
             web.post("/api/voice", desk.voice_api),

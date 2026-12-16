@@ -51,12 +51,14 @@ DEFAULT_NOTIFICATIONS = {
     "bot_replies": True,
     "reply_cooldown_min": 0,
     "social_cron_jitter_min": 15,
+    "max_concurrent_bots": 4,
     "quiet_start": "",
     "quiet_end": "",
 }
 VALID_CRON_INTERVALS = (-1, 0, 2, 5, 15, 30, 60, 240, 1440)
 VALID_REPLY_COOLDOWNS = (0, 2, 5, 15, 30, 60)
 VALID_SOCIAL_JITTERS = (0, 5, 15, 30)
+VALID_CONCURRENT_BOTS = (0, 2, 3, 4, 5, 6, 8)
 
 
 def _clean_hhmm(val):
@@ -94,6 +96,13 @@ def _normalize_notifications(raw):
             v = int(raw["social_cron_jitter_min"])
             if v in VALID_SOCIAL_JITTERS:
                 out["social_cron_jitter_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "max_concurrent_bots" in raw:
+        try:
+            v = int(raw["max_concurrent_bots"])
+            if v in VALID_CONCURRENT_BOTS:
+                out["max_concurrent_bots"] = v
         except (TypeError, ValueError):
             pass
     if "quiet_start" in raw:

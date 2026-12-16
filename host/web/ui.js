@@ -805,6 +805,7 @@ function renderDecisionCard(d,{compact=false,onChange}={}){
   return card;
 }
 let inboxData={total:0,projects:[],items:[]}, inboxProjectFilter="all", inboxMultiCount=0;
+let inboxSubTab="needs", resultsData={hours:24,summary:{},projects:[],items:[]}, resultsProjectFilter="all";
 const NOOP_OPTION_RE=/\b(all good|leave as[- ]?is|done for today|no changes?( needed| now)?|keep monitoring|keep as[- ]?is|do nothing|skip for now|dismiss|hold off|wait until|none of the above|stay paused|no action)\b/i;
 function isNoOpOption(label){return NOOP_OPTION_RE.test(String(label||""));}
 function actionableOptions(opts){const list=(opts||[]).filter(o=>!isNoOpOption(o.label));return list.length?list:(opts||[]);}
@@ -1060,7 +1061,85 @@ function renderInbox(){
     list.append(card);
   }
 }
-if($("#inbox-refresh-btn"))$("#inbox-refresh-btn").onclick=()=>action(()=>loadInbox());
+function setInboxSubTab(mode){
+  inboxSubTab=mode==="results"?"results":"needs";
+  const nb=$("#inbox-mode-needs"), rb=$("#inbox-mode-results");
+  const nv=$("#inbox-needs-view"), rv=$("#inbox-results-view");
+  if(nb){nb.classList.toggle("is-active",inboxSubTab==="needs");nb.setAttribute("aria-selected",String(inboxSubTab==="needs"));}
+  if(rb){rb.classList.toggle("is-active",inboxSubTab==="results");rb.setAttribute("aria-selected",String(inboxSubTab==="results"));}
+  if(nv)nv.hidden=inboxSubTab!=="needs";
+  if(rv)rv.hidden=inboxSubTab!=="results";
+  if(inboxSubTab==="results")action(()=>loadResults());
+  else action(()=>loadInbox());
+}
+async function loadResults(){
+  if(!state.authenticated)return;
+  const hrs=Number($("#results-hours")?.value||24);
+  resultsData=await api("/api/results?hours="+encodeURIComponent(hrs));
+  renderResults();
+}
+function renderResults(){
+  const kpi=$("#results-kpi-bar"), pills=$("#results-proj-pills"), list=$("#results-list");
+  if(!kpi||!pills||!list)return;
+  const s=resultsData.summary||{};
+  const capTxt=s.max_concurrent>0?` · cap ${s.max_concurrent}`:"";
+  kpi.replaceChildren(
+    el("div","kpi-chip is-good",`✅ ${s.done||0} worked`),
+    el("div","kpi-chip",`🤖 ${s.projects||0} projects`),
+    el("div","kpi-chip"+((s.working_now||0)>0?" is-live":""),`⚡ ${s.working_now||0} live / ${s.queued_now||0} queued${capTxt}`),
+    ...(s.failed>0?[el("div","kpi-chip is-warn",`⚠️ ${s.failed} failed`)]:[])
+  );
+  const projects=resultsData.projects||[];
+  const allItems=resultsData.items||[];
+  if(resultsProjectFilter!=="all"&&!projects.some(p=>p.bot_id===resultsProjectFilter))resultsProjectFilter="all";
+  pills.replaceChildren();
+  const makePill=(id,label,count)=>{
+    const b=el("button","inbox-pill"+(resultsProjectFilter===id?" is-active":""),`${label} (${count})`);
+    b.type="button";
+    b.onclick=()=>{resultsProjectFilter=id;renderResults();};
+    return b;
+  };
+  pills.append(makePill("all","All",allItems.length));
+  for(const p of projects)pills.append(makePill(p.bot_id,p.bot_name,p.count));
+  const shown=resultsProjectFilter==="all"?allItems:allItems.filter(i=>i.bot_id===resultsProjectFilter);
+  list.replaceChildren();
+  if(!shown.length){
+    list.append(el("p","empty-card","No completed results in this window yet."));
+    return;
+  }
+  for(const it of shown){
+    const card=el("article","inbox-card result-card");
+    const head=el("div","inbox-card-head");
+    const who=el("div","inbox-card-who");
+    who.append(el("span","inbox-bot-dot "+String(it.bot_color||"iris")),el("strong","",it.bot_name),el("span","inbox-th-badge",(it.role_icon?it.role_icon+" ":"")+(it.thread_title||"General")));
+    const meta=el("div","inbox-card-meta");
+    meta.append(el("span","result-ok-tag","✓ Done"));
+    if(it.ended)meta.append(el("small","",relTime(it.ended)));
+    head.append(who,meta);
+    card.append(head);
+    if(it.prompt)card.append(el("div","result-prompt",it.prompt));
+    card.append(el("p","inbox-summary",it.summary||"Completed cleanly."));
+    const foot=el("div","inbox-card-foot");
+    const openBtn=el("button","small","Open thread →");
+    openBtn.type="button";
+    openBtn.onclick=()=>action(async()=>{
+      const targetBot=(state.bots||[]).find(b=>b.id===it.bot_id);
+      if(!targetBot)return;
+      if(it.thread_id)sessionStorage.setItem("thread."+targetBot.id,it.thread_id);
+      else sessionStorage.removeItem("thread."+targetBot.id);
+      setRailTab("bots");
+      await select(targetBot);
+    });
+    foot.append(openBtn);
+    if(it.needs_call)foot.append(el("small","inbox-bot-state","📌 Has follow-up options"));
+    card.append(foot);
+    list.append(card);
+  }
+}
+if($("#inbox-mode-needs"))$("#inbox-mode-needs").onclick=()=>setInboxSubTab("needs");
+if($("#inbox-mode-results"))$("#inbox-mode-results").onclick=()=>setInboxSubTab("results");
+if($("#results-hours"))$("#results-hours").onchange=()=>action(()=>loadResults());
+if($("#inbox-refresh-btn"))$("#inbox-refresh-btn").onclick=()=>action(()=>inboxSubTab==="results"?loadResults():loadInbox());
 function setRailTab(tab){
   activeTab=["bots","inbox","decisions","studio"].includes(tab)?tab:"bots";
   for(const btn of document.querySelectorAll("#rail-tabs [role='tab']")){
@@ -3354,7 +3433,7 @@ $("#pair").onsubmit=e=>{e.preventDefault();action(async()=>{await api("/api/pair
 function renderNotifPrefs(){
   const cfg=notifConfig();
   const en=$("#nf-enabled"), fc=$("#nf-failed-crons"), ap=$("#nf-approvals"), br=$("#nf-bot-replies");
-  const ci=$("#nf-cron-interval"), rc=$("#nf-reply-cooldown"), sj=$("#nf-social-jitter"), qs=$("#nf-quiet-start"), qe=$("#nf-quiet-end");
+  const ci=$("#nf-cron-interval"), rc=$("#nf-reply-cooldown"), sj=$("#nf-social-jitter"), mc=$("#nf-max-concurrent"), qs=$("#nf-quiet-start"), qe=$("#nf-quiet-end");
   const sum=$("#prefs-notif-summary"), permBtn=$("#nf-perm-btn");
   if(!en)return;
   en.checked=cfg.enabled;
@@ -3364,6 +3443,7 @@ function renderNotifPrefs(){
   if(ci)ci.value=String(cfg.failed_cron_interval_min);
   if(rc)rc.value=String(cfg.reply_cooldown_min);
   if(sj)sj.value=String(cfg.social_cron_jitter_min);
+  if(mc)mc.value=String(cfg.max_concurrent_bots??4);
   if(qs)qs.value=cfg.quiet_start;
   if(qe)qe.value=cfg.quiet_end;
   if(sum){
@@ -3390,6 +3470,7 @@ async function saveNotifPrefs(){
       failed_cron_interval_min: Number($("#nf-cron-interval")?.value ?? 15),
       reply_cooldown_min: Number($("#nf-reply-cooldown")?.value ?? 0),
       social_cron_jitter_min: Number($("#nf-social-jitter")?.value ?? 15),
+      max_concurrent_bots: Number($("#nf-max-concurrent")?.value ?? 4),
       quiet_start: String($("#nf-quiet-start")?.value || ""),
       quiet_end: String($("#nf-quiet-end")?.value || ""),
     }
@@ -3403,7 +3484,7 @@ async function saveNotifPrefs(){
     if(st)st.textContent=e.message||"Could not save";
   }
 }
-for(const id of ["#nf-enabled","#nf-failed-crons","#nf-approvals","#nf-bot-replies","#nf-cron-interval","#nf-reply-cooldown","#nf-social-jitter","#nf-quiet-start","#nf-quiet-end"]){
+for(const id of ["#nf-enabled","#nf-failed-crons","#nf-approvals","#nf-bot-replies","#nf-cron-interval","#nf-reply-cooldown","#nf-social-jitter","#nf-max-concurrent","#nf-quiet-start","#nf-quiet-end"]){
   if($(id))$(id).onchange=()=>saveNotifPrefs();
 }
 let spData={learned:"",playbook:""}, spWhich="learned";
