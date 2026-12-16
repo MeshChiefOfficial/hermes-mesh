@@ -3791,7 +3791,7 @@ class Desk:
         for r in self.db.execute("SELECT bot, COUNT(*) AS c FROM queued_messages GROUP BY bot"):
             q_counts[r["bot"]] = int(r["c"])
         bots = self.db.execute(
-            "SELECT id, name, color, kind FROM bots WHERE COALESCE(archived,0)=0 ORDER BY name COLLATE NOCASE ASC"
+            "SELECT id, name, color, kind FROM bots ORDER BY name COLLATE NOCASE ASC"
         ).fetchall()
         items = []
         proj_counts = {}
