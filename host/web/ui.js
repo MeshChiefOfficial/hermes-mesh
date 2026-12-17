@@ -3677,6 +3677,7 @@ async function openSocialPlaybooksDialog(initialTab="growth"){
   if(!dlg.open)dlg.showModal();
 }
 if($("#prefs-social-playbooks"))$("#prefs-social-playbooks").onclick=()=>openSocialPlaybooksDialog("growth");
+if($("#inbox-growth-btn"))$("#inbox-growth-btn").onclick=()=>openSocialPlaybooksDialog("growth");
 if($("#sp-tab-growth"))$("#sp-tab-growth").onclick=()=>selectSpTab("growth");
 if($("#sp-tab-learned"))$("#sp-tab-learned").onclick=()=>selectSpTab("learned");
 if($("#sp-tab-playbook"))$("#sp-tab-playbook").onclick=()=>selectSpTab("playbook");
