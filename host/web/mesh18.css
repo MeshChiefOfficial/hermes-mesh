@@ -3472,3 +3472,37 @@ dialog.m18-dialog {
 .inbox-card.is-silenced-card {
   border-style: dashed;
 }
+
+/* Auto-held cron badges (paused until approval or error is resolved) */
+.inbox-cron-hold {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 0 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.13);
+  color: #d97706;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.inbox-cron-hold.is-error {
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+.trb-held-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.15);
+  color: #d97706;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+.trb-held-pill.is-error {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.38);
+}

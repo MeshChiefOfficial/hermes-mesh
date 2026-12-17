@@ -2252,10 +2252,13 @@ class Desk:
                 (bot, tid_k),
             ).fetchone()
             needs_reply = False
+            latest_st = ""
+            has_opts = False
             if latest_row:
-                st_l = latest_row["state"] or ""
+                latest_st = latest_row["state"] or ""
                 rep_l = (latest_row["reply"] or "").lower()
-                if st_l in ("blocked", "failed") or (st_l == "done" and "choose an option:" in rep_l):
+                has_opts = (latest_st == "done" and "choose an option:" in rep_l)
+                if latest_st in ("blocked", "failed") or has_opts:
                     needs_reply = True
             counts[tid_k] = {
                 "count": r["c"],
@@ -2263,6 +2266,8 @@ class Desk:
                 "last": r["last_ts"] or 0,
                 "unread": int(unseen),
                 "needs_reply": needs_reply,
+                "latest_state": latest_st,
+                "has_opts": has_opts,
             }
         g_st = counts.get("", {})
         out = [{
@@ -2291,6 +2296,14 @@ class Desk:
             st = counts.get(r["id"], {})
             role_id = (r["role"] or "").strip()
             preset = THREAD_ROLE_MAP.get(role_id) or {}
+            s_mins = int(r["schedule_mins"] or 0)
+            s_mode = (r["schedule_mode"] or "review")
+            s_hold = ""
+            if s_mins > 0:
+                if st.get("latest_state") in ("blocked", "failed"):
+                    s_hold = "error"
+                elif s_mode != "scrape" and st.get("has_opts"):
+                    s_hold = "approval"
             out.append({
                 "id": r["id"],
                 "title": r["title"],
@@ -2303,8 +2316,9 @@ class Desk:
                 "donts": r["donts"] or "",
                 "strict": bool(r["strict"]),
                 "tasks": _parse_tasks_json(r["tasks_json"]),
-                "schedule_mins": int(r["schedule_mins"] or 0),
-                "schedule_mode": (r["schedule_mode"] or "review"),
+                "schedule_mins": s_mins,
+                "schedule_mode": s_mode,
+                "schedule_hold": s_hold,
                 "schedule_last_run": float(r["schedule_last_run"] or 0),
                 "count": st.get("count", 0),
                 "unread": st.get("unread", 0),
@@ -4047,15 +4061,15 @@ class Desk:
             active_run = self.active.get(bid) or {}
             active_tid = active_run.get("thread_id") if active_run else None
             t_rows = self.db.execute(
-                "SELECT id, title, role FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+                "SELECT id, title, role, schedule_mins, schedule_mode FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
                 (bid,),
             ).fetchall()
-            threads_to_check = [("", "General", "")]
+            threads_to_check = [("", "General", "", 0, "review")]
             for tr in t_rows:
-                threads_to_check.append((tr["id"], tr["title"] or "Thread", tr["role"] or ""))
+                threads_to_check.append((tr["id"], tr["title"] or "Thread", tr["role"] or "", int(tr["schedule_mins"] or 0), tr["schedule_mode"] or "review"))
             sub_waiting = set()
             bot_items = []
-            for tid, ttitle, trole in threads_to_check:
+            for tid, ttitle, trole, s_mins, s_mode in threads_to_check:
                 if active_tid is not None and active_tid == tid:
                     continue
                 if (bid, tid) in queued_pairs or (bid, tid) in snoozed or (bid, "*") in snoozed:
@@ -4080,6 +4094,12 @@ class Desk:
                     sub_waiting.add(tid)
                 preset = THREAD_ROLE_MAP.get(trole) or {}
                 act = self._classify_inbox_action(st, rep, latest["phase"] or "", b["name"])
+                s_hold = ""
+                if s_mins > 0:
+                    if st in ("blocked", "failed"):
+                        s_hold = "error"
+                    elif s_mode != "scrape" and st == "done" and "choose an option:" in rep.lower():
+                        s_hold = "approval"
                 bot_items.append({
                     "bot_id": bid,
                     "bot_name": b["name"],
@@ -4094,6 +4114,9 @@ class Desk:
                     "reply": rep[-3200:],
                     "bot_working": bid in self.active,
                     "bot_queue_count": q_counts.get(bid, 0),
+                    "schedule_mins": s_mins,
+                    "schedule_mode": s_mode,
+                    "schedule_hold": s_hold,
                     "action": act,
                 })
             if bot_items:
@@ -4527,18 +4550,25 @@ class Desk:
             last_run = float(r["schedule_last_run"] or 0)
             if (now - last_run) < (mins * 60):
                 continue
-            # Anti-spam blocker guard: if this thread already has an unresolved blocked/failed latest turn,
-            # skip firing repeated scheduled runs until the owner clears or replies to it.
+            mode = (r["schedule_mode"] or "review").strip()
+            # Anti-spam & pending-approval gate:
+            # - Always hold if the latest turn is blocked/failed until the owner addresses it.
+            # - For non-research threads (everything except 'scrape'), also hold if the last round still
+            #   has unapproved options ('Choose an option:') waiting on the owner. Research ('scrape')
+            #   threads keep gathering intel hands-off without waiting for approvals.
             latest_t = self.db.execute(
-                "SELECT state FROM turns WHERE bot=? AND COALESCE(thread_id,'')=? ORDER BY started DESC LIMIT 1",
+                "SELECT state, reply FROM turns WHERE bot=? AND COALESCE(thread_id,'')=? ORDER BY started DESC, id DESC LIMIT 1",
                 (bot_id, r["id"]),
             ).fetchone()
-            if latest_t and latest_t["state"] in ("blocked", "failed"):
-                continue
+            if latest_t:
+                lt_state = latest_t["state"] or ""
+                if lt_state in ("blocked", "failed"):
+                    continue
+                if mode != "scrape" and lt_state == "done" and "choose an option:" in (latest_t["reply"] or "").lower():
+                    continue
             bot_row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
             if not bot_row or bot_row["automations_paused"]:
                 continue
-            mode = (r["schedule_mode"] or "review").strip()
             if mode == "autopilot":
                 display_prompt = f"⚡ Scheduled autopilot pass ({r['title']} · every {mins}m)"
                 agent_prompt = (
@@ -4551,12 +4581,13 @@ class Desk:
                     "do NOT retry in a loop — stop cleanly and end with `Choose an option:` (1 single clean decision card)."
                 )
             elif mode == "scrape":
-                display_prompt = f"⏰ Scheduled scrape & intel pass ({r['title']} · every {mins}m)"
+                display_prompt = f"⏰ Scheduled research & intel pass ({r['title']} · every {mins}m)"
                 agent_prompt = (
-                    f"[Scheduled Thread Run · {r['title']} · Every {mins}m]\n"
-                    "Run a fresh scrape & intelligence gathering pass for this thread's target sources "
-                    "(prefer MeshChief headless browsing or read-only checks). Summarize what is new or changed "
-                    "since the last run, and end with `Choose an option:` (2–3 crisp 1-tap implementation/action choices)."
+                    f"[Scheduled Thread Run · HANDS-OFF RESEARCH · {r['title']} · Every {mins}m]\n"
+                    "Run a fresh research & intelligence gathering pass for this thread's target sources "
+                    "(prefer MeshChief headless/profile browsing, yt_transcript.py, or read-only checks). "
+                    "Update your notes/swipe file directly and summarize what is new or changed concisely. "
+                    "Do NOT ask for approval or end with `Choose an option:` — research runs continuously unless you hit a real blocker (e.g. sign-in/error)."
                 )
             elif mode == "decisions":
                 display_prompt = f"⏰ Scheduled review & next-step decisions ({r['title']} · every {mins}m)"

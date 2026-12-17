@@ -1076,6 +1076,12 @@ function renderInbox(){
     if(it.ended)meta.append(el("small","",relTime(it.ended)));
     head.append(who,meta);
     card.append(head);
+    if(it.schedule_hold){
+      const holdTxt=it.schedule_hold==="error"
+        ? "⏸ Automation paused — resumes once error is addressed"
+        : "⏸ Automation paused — resumes after you approve or reply";
+      card.append(el("div","inbox-cron-hold is-"+it.schedule_hold,holdTxt));
+    }
     if(act.urgent&&act.instruction){
       const banner=el("div","inbox-action-banner is-"+act.type);
       const bTxt=el("div","inbox-action-copy");
@@ -3223,6 +3229,14 @@ function renderThreadRoleBar(threadObj){
     const sb=el("span","trb-sched-pill",schedLbl);
     sb.title=`Recurring thread schedule (${threadObj.schedule_mode||"review"})`;
     left.append(sb);
+    if(!state.automationsPaused&&threadObj.schedule_hold){
+      const hp=el("span","trb-held-pill is-"+threadObj.schedule_hold,
+        threadObj.schedule_hold==="error"?"⏸ Cron held · error":"⏸ Cron held · approval");
+      hp.title=threadObj.schedule_hold==="error"
+        ? "Scheduled runs are paused until this error/blocker is resolved."
+        : "Scheduled runs are paused until you approve or reply to the previous round.";
+      left.append(hp);
+    }
   }
   if(tasks.length){
     left.append(el("span","trb-progress",`${doneCount}/${tasks.length} done`));
@@ -3334,7 +3348,9 @@ function openThreadsDrawer(sorted){
     else if(t.needs_reply)subParts.push("? Waiting on you");
     else if(t.working)subParts.push("● Working");
     if((t.unread||0)>0&&!isAct)subParts.push(`${t.unread} unread`);
-    if(t.schedule_mins>0)subParts.push("⏰ "+formatSchedBadge(t.schedule_mins));
+    if(t.schedule_mins>0){
+      subParts.push("⏰ "+formatSchedBadge(t.schedule_mins)+(t.schedule_hold==="error"?" · ⏸ Held (error)":t.schedule_hold==="approval"?" · ⏸ Held (approval)":""));
+    }
     if(t.strict)subParts.push("🔒 Strict");
     const subLine=el("small","tdr-sub",subParts.join(" · ")||"Idle");
     main.append(nameLine,subLine);
