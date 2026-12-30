@@ -1823,9 +1823,6 @@ class Desk:
         info["current_version"] = mesh18.VERSION
         return web.json_response(info)
 
-    async def mesh18_updates_apply(self, req):
-        res = await asyncio.to_thread(mesh18.apply_github_update)
-        return web.json_response(res, status=200 if res.get("ok") else 500)
 
     async def mesh18_assets(self, req):
         return web.json_response(mesh18.list_assets(WEB, self.state))
@@ -5484,7 +5481,6 @@ def make_app(desk, origin):
             web.get("/api/handoff", desk.handoff_api),
             web.post("/api/handoff", desk.handoff_api),
             web.get("/api/mesh18/updates/check", desk.mesh18_updates_check),
-            web.post("/api/mesh18/updates/apply", desk.mesh18_updates_apply),
             web.get("/api/mesh18/assets", desk.mesh18_assets),
             web.get("/api/mesh18/crons", desk.mesh18_crons),
             web.post("/api/mesh18/crons", desk.mesh18_crons),

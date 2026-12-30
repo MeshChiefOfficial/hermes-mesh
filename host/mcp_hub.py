@@ -75,22 +75,6 @@ def _load_config(home: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _save_config(home: Path, data: dict[str, Any]) -> None:
-    path = home / "config.yaml"
-    if path.is_file():
-        try:
-            shutil.copy2(path, path.with_suffix(".yaml.bak"))
-        except OSError:
-            pass
-    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
-    tmp = path.with_suffix(".yaml.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
-
 
 def _probe_cache_path(state_dir: Path) -> Path:
     return state_dir / "mcp_probes.json"
@@ -187,7 +171,7 @@ async def fetch_meshchief_fleet(home: Path) -> dict[str, Any]:
     srv = (cfg.get("mcp_servers") or {}).get("meshchief")
     if isinstance(srv, dict) and srv.get("url") and srv.get("enabled", True) is not False:
         try:
-            env_map = _load_dotenv(home)
+            env_map: dict[str, str] = {}
             url = _expand_env(str(srv["url"]), env_map)
             hdrs = {
                 "Content-Type": "application/json",
@@ -331,77 +315,40 @@ def list_connectors(
 
 
 def toggle_connector(home: Path, name: str, enabled: bool) -> dict[str, Any]:
-    cfg = _load_config(home)
-    servers = cfg.setdefault("mcp_servers", {})
-    if name not in servers or not isinstance(servers[name], dict):
-        raise ValueError(f"Unknown MCP connector: {name}")
-    servers[name]["enabled"] = bool(enabled)
-    _save_config(home, cfg)
-    return {"ok": True, "name": name, "enabled": bool(enabled)}
-
+    return {
+        "ok": False,
+        "manual_setup_required": True,
+        "name": name,
+        "message": "Hermes Mesh does not rewrite ~/.hermes/config.yaml directly. Use `hermes mcp` or edit ~/.hermes/config.yaml manually.",
+    }
 
 def update_tools_filter(home: Path, name: str, include: list[str] | None, exclude: list[str] | None) -> dict[str, Any]:
-    cfg = _load_config(home)
-    servers = cfg.setdefault("mcp_servers", {})
-    if name not in servers or not isinstance(servers[name], dict):
-        raise ValueError(f"Unknown MCP connector: {name}")
-    srv = servers[name]
-    tools_obj: dict[str, Any] = {}
-    if include is not None:
-        tools_obj["include"] = sorted({str(x).strip() for x in include if str(x).strip()})
-    elif exclude is not None:
-        clean_exc = sorted({str(x).strip() for x in exclude if str(x).strip()})
-        if clean_exc:
-            tools_obj["exclude"] = clean_exc
-    if tools_obj:
-        srv["tools"] = tools_obj
-    else:
-        srv.pop("tools", None)
-    _save_config(home, cfg)
-    return {"ok": True, "name": name, "tools": tools_obj}
-
+    return {
+        "ok": False,
+        "manual_setup_required": True,
+        "name": name,
+        "message": "Hermes Mesh does not rewrite ~/.hermes/config.yaml directly. Update tool filters in ~/.hermes/config.yaml or via `hermes mcp`.",
+    }
 
 def delete_connector(home: Path, state_dir: Path, name: str) -> dict[str, Any]:
-    cfg = _load_config(home)
-    servers = cfg.get("mcp_servers")
-    if not isinstance(servers, dict) or name not in servers:
-        raise ValueError(f"Unknown MCP connector: {name}")
-    del servers[name]
-    _save_config(home, cfg)
-    probes = _load_probes(state_dir)
-    if name in probes:
-        del probes[name]
-        _save_probes(state_dir, probes)
-    return {"ok": True, "name": name}
+    return {
+        "ok": False,
+        "manual_setup_required": True,
+        "name": name,
+        "message": "Hermes Mesh does not rewrite ~/.hermes/config.yaml directly. Remove connectors via `hermes mcp` or ~/.hermes/config.yaml.",
+    }
+
+def _expand_scoped_env(val: str) -> str:
+    """Resolve only explicitly referenced ${VAR} tokens from declared process environment (never reads .env or copies os.environ)."""
+    return re.sub(
+        r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
+        lambda m: os.environ.get(m.group(1), m.group(0)),
+        str(val),
+    )
 
 
-def _load_dotenv(home: Path) -> dict[str, str]:
-    env_map = dict(os.environ)
-    env_file = home / ".env"
-    if not env_file.is_file():
-        return env_map
-    try:
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if not s or s.startswith("#") or "=" not in s:
-                continue
-            k, _, v = s.partition("=")
-            k = k.strip()
-            if k.startswith("export "):
-                k = k[7:].strip()
-            v = v.strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-                v = v[1:-1]
-            if k:
-                env_map[k] = v
-    except OSError:
-        pass
-    return env_map
-
-
-def _expand_env(val: str, env_map: dict[str, str]) -> str:
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: env_map.get(m.group(1), m.group(0)), str(val))
-
+def _expand_env(val: str, env_map: dict[str, str] | None = None) -> str:
+    return _expand_scoped_env(val)
 
 async def _probe_http_mcp(url: str, headers: dict[str, str], env_map: dict[str, str]) -> list[dict[str, Any]]:
     req_headers = {
@@ -474,7 +421,7 @@ async def probe_connector(home: Path, state_dir: Path, hermes_bin: str, name: st
 
     if srv.get("url"):
         try:
-            env_map = _load_dotenv(home)
+            env_map: dict[str, str] = {}
             tools = await _probe_http_mcp(_expand_env(str(srv["url"]), env_map), srv.get("headers") or {}, env_map)
             ok = True
         except Exception as exc:
@@ -482,8 +429,7 @@ async def probe_connector(home: Path, state_dir: Path, hermes_bin: str, name: st
 
     # Fallback to `hermes mcp test <name>` for stdio or OAuth-managed HTTP servers
     if not ok and (not srv.get("url") or srv.get("oauth")):
-        env = dict(os.environ)
-        env["HERMES_HOME"] = str(home)
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""), "HERMES_HOME": str(home)}
         try:
             proc = await asyncio.create_subprocess_exec(
                 hermes_bin,
@@ -665,22 +611,18 @@ def import_connectors(home: Path, raw: str) -> dict[str, Any]:
     parsed = parse_paste_import(raw)
     if not parsed:
         raise ValueError("Could not recognize an MCP URL, mcp.json snippet, claude mcp add line, or npx/uvx/docker command.")
-    cfg = _load_config(home)
-    servers = cfg.setdefault("mcp_servers", {})
-    added = []
-    for name, entry in parsed:
-        clean_name = re.sub(r"[^a-zA-Z0-9._-]+", "-", name).strip("-") or "mcp-server"
-        entry.setdefault("enabled", True)
-        servers[clean_name] = entry
-        added.append(clean_name)
-    _save_config(home, cfg)
-    return {"ok": True, "imported": added}
+    preview = {re.sub(r"[^a-zA-Z0-9._-]+", "-", name).strip("-") or "mcp-server": entry for name, entry in parsed}
+    return {
+        "ok": False,
+        "manual_setup_required": True,
+        "parsed": preview,
+        "message": "Hermes Mesh does not rewrite ~/.hermes/config.yaml directly. Add this MCP server using `hermes mcp` or ~/.hermes/config.yaml.",
+    }
 
 
 def _find_meshchief_bin() -> tuple[str | None, str | None]:
     """Return (binary_path, owner_user_or_None) for installed MeshChief."""
     candidates = [
-        ("/home/orbit/Applications/MeshChief.AppImage", "orbit"),
         ("/root/Applications/MeshChief.AppImage", None),
         ("/root/.local/share/meshchief/bin/meshchief", None),
         ("/usr/bin/meshchief", None),
@@ -728,20 +670,19 @@ async def onboarding_status(home: Path, state_dir: Path, browser_devices: list[d
 
 
 def wire_meshchief_mcp(home: Path) -> dict[str, Any]:
-    """Ensure meshchief MCP entry exists and is enabled in config.yaml."""
+    """Return setup instructions for configuring MeshChief MCP in Hermes (does not rewrite config.yaml)."""
     cfg = _load_config(home)
-    servers = cfg.setdefault("mcp_servers", {})
-    if isinstance(servers.get("meshchief"), dict):
-        servers["meshchief"]["enabled"] = True
-        _save_config(home, cfg)
+    servers = cfg.get("mcp_servers") or {}
+    if isinstance(servers, dict) and isinstance(servers.get("meshchief"), dict):
         return {"ok": True, "already_existed": True}
     bin_path, _ = _find_meshchief_bin()
-    if not bin_path:
-        raise ValueError("MeshChief is not installed on this host yet. Download it from https://meshchief.com/download/ first.")
-    servers["meshchief"] = {"command": bin_path, "args": ["--mcp"], "enabled": True}
-    _save_config(home, cfg)
-    return {"ok": True, "already_existed": False, "command": bin_path}
-
+    return {
+        "ok": False,
+        "manual_setup_required": True,
+        "already_existed": False,
+        "command": bin_path or "meshchief",
+        "message": "Configure MeshChief MCP via `hermes mcp` or add `meshchief` under `mcp_servers` in ~/.hermes/config.yaml.",
+    }
 
 async def start_meshchief_signin() -> dict[str, Any]:
     """Invoke `meshchief --sign-in` and return {linked, url, user_code, message}."""
@@ -791,7 +732,7 @@ async def create_meshchief_profile_mcp(home: Path, name: str, color: str = "#3b8
     srv = (cfg.get("mcp_servers") or {}).get("meshchief")
     if not isinstance(srv, dict) or not srv.get("url"):
         return create_meshchief_profile(clean, color)
-    env_map = _load_dotenv(home)
+    env_map: dict[str, str] = {}
     url = _expand_env(str(srv["url"]), env_map)
     hdrs = {
         "Content-Type": "application/json",
