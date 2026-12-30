@@ -441,6 +441,12 @@ public class MainActivity extends Activity {
 
     private boolean openInMeshChiefOrBrowser(Uri uri) {
         if (uri == null) return false;
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.US);
+        // Only send meshchief:// deep links and https:// websites to MeshChief.
+        // Non-HTTPS links (http://, mailto:, tel:, etc.) go directly to Android's default handler.
+        if (!"https".equals(scheme) && !"meshchief".equals(scheme)) {
+            return openInBrowser(uri);
+        }
         String[] meshChiefPkgs = new String[]{
             "com.meshchief.android",
             "dev.orbit.companion",
@@ -458,14 +464,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
         }
-        try {
-            Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
-            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(fallback);
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
+        return openInBrowser(uri);
     }
 
     private void handleBackAction() {

@@ -100,7 +100,7 @@
         : 'MeshChief';
     const mcOk = ov.meshchief_installed !== false && ov.meshchief_signed_in !== false;
     bar.innerHTML = `
-      <div class="m18-status-top">
+      <div class="m18-status-top m18-compact-bar">
         <div class="m18-bar-left">
           <button type="button" class="m18-bar-btn ${workingCount ? 'is-active' : ''}" data-act="working">
             <span class="m18-dot ${workingCount ? 'pulse' : ''}"></span>
@@ -109,28 +109,12 @@
           ${approvals ? `<button type="button" class="m18-bar-btn is-danger" data-act="approvals">${approvals} pending</button>` : ''}
           ${failed ? `<button type="button" class="m18-bar-btn is-danger" data-act="failed">${failed} failed</button>` : ''}
         </div>
-        <button type="button" class="m18-bar-btn m18-mc-pill ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc" title="MeshChief Fleet &amp; Settings">
-          <span>${mcLabel}${mcOk ? ' ✓ ⚙' : ' ⚙'}</span>
-        </button>
-      </div>
-      <div class="m18-quick-grid" role="toolbar" aria-label="Workspace shortcuts">
-        <button type="button" class="m18-quick-btn" data-act="mcp" title="MCP Connectors Hub">
-          <span class="m18-q-ico" aria-hidden="true">🔌</span>
-          <span class="m18-q-lbl">MCP</span>
-        </button>
-        <button type="button" class="m18-quick-btn" data-act="inbox" title="Cron Inbox">
-          <span class="m18-q-ico" aria-hidden="true">📥</span>
-          <span class="m18-q-lbl">Inbox</span>
-        </button>
-        <button type="button" class="m18-quick-btn ${failed ? 'has-alert' : ''}" data-act="timeline" title="Scheduled Crons (${crons})">
-          <span class="m18-q-ico" aria-hidden="true">⏱</span>
-          <span class="m18-q-lbl">Crons</span>
-          <span class="m18-q-cnt">${crons}</span>
-        </button>
-        <button type="button" class="m18-quick-btn" data-act="menu" title="Workspace &amp; Extensions">
-          <span class="m18-q-ico" aria-hidden="true">⚙</span>
-          <span class="m18-q-lbl">Tools</span>
-        </button>
+        <div class="m18-bar-right">
+          <button type="button" class="m18-mini-btn" data-act="timeline" title="Scheduled Crons (${crons})">⏱ ${crons}</button>
+          <button type="button" class="m18-mini-btn" data-act="mcp" title="MCP Connectors">MCP</button>
+          <button type="button" class="m18-mini-btn ${mcOk ? 'is-ok' : 'is-accent'}" data-act="get-mc" title="MeshChief Fleet">${mcOk ? 'MC ✓' : mcLabel}</button>
+          <button type="button" class="m18-mini-btn" data-act="menu" title="Workspace &amp; Tools">⚙</button>
+        </div>
       </div>
     `;
     bar.onclick = e => {
@@ -847,7 +831,7 @@
 
       const strip = document.createElement('div');
       strip.id = 'm18-thread-strip';
-      strip.className = 'm18-thread-strip';
+      strip.className = 'm18-thread-strip is-collapsed';
       strip.innerHTML = `
         <input id="m18-thread-search" type="search" placeholder="Filter thread…">
         <button type="button" class="m18-pill active" data-f="all">All</button>
@@ -857,9 +841,39 @@
         <button type="button" id="m18-export-btn" class="m18-pill" title="Export thread Markdown">Export</button>
       `;
       thread.parentNode.insertBefore(strip, thread);
+      const syncFilterToggle = () => {
+        const btn = document.getElementById('m18-filter-toggle');
+        if (!btn) return;
+        const active = !!(state.threadQuery || (state.threadFilter && state.threadFilter !== 'all'));
+        btn.classList.toggle('is-active', active);
+        btn.classList.toggle('is-open', !strip.classList.contains('is-collapsed'));
+      };
+      const mountFilterBtn = () => {
+        const ts = document.getElementById('thread-strip');
+        if (!ts || document.getElementById('m18-filter-toggle')) return;
+        const btn = document.createElement('button');
+        btn.id = 'm18-filter-toggle';
+        btn.type = 'button';
+        btn.className = 'm18-filter-toggle';
+        btn.innerHTML = '🔍 <span>Filter</span>';
+        btn.title = 'Filter or export this thread';
+        btn.onclick = () => {
+          strip.classList.toggle('is-collapsed');
+          syncFilterToggle();
+          if (!strip.classList.contains('is-collapsed')) {
+            strip.querySelector('#m18-thread-search')?.focus();
+          }
+        };
+        ts.appendChild(btn);
+        syncFilterToggle();
+      };
+      mountFilterBtn();
+      const tsEl = document.getElementById('thread-strip');
+      if (tsEl) new MutationObserver(() => mountFilterBtn()).observe(tsEl, { childList: true });
       strip.querySelector('#m18-thread-search').oninput = e => {
         state.threadQuery = e.target.value.trim().toLowerCase();
         applyThreadFilter();
+        syncFilterToggle();
       };
       strip.onclick = e => {
         const f = e.target.closest('[data-f]');
@@ -867,6 +881,7 @@
           state.threadFilter = f.dataset.f;
           strip.querySelectorAll('[data-f]').forEach(b => b.classList.toggle('active', b === f));
           applyThreadFilter();
+          syncFilterToggle();
         }
         if (e.target.id === 'm18-export-btn' && state.currentBot) {
           window.open(`/api/mesh18/bots/${encodeURIComponent(state.currentBot)}/export`, '_blank');
@@ -974,7 +989,7 @@
       const cBtn = document.getElementById('m18-crons-btn');
       if (cBtn) {
         const n = (cronRes.jobs || []).length;
-        cBtn.innerHTML = n ? `⏱<span class="m18-crons-label"> Crons</span> (${n})` : `⏱<span class="m18-crons-label"> Crons</span>`;
+        cBtn.innerHTML = n ? `⏱<span class="m18-crons-label"> Crons</span> <span class="m18-crons-num">${n}</span>` : `⏱<span class="m18-crons-label"> Crons</span>`;
       }
 
       // Floating dismissible cron failure banner for this bot
@@ -1048,6 +1063,9 @@
     const input = document.getElementById('message');
     const form = document.getElementById('compose');
     if (!input || !form) return;
+    form.classList.remove('chips-open');
+    const tBtn = document.getElementById('toggle-chips-btn');
+    if (tBtn) { tBtn.classList.remove('is-active'); tBtn.setAttribute('aria-expanded', 'false'); }
     input.value = text;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     form.requestSubmit ? form.requestSubmit() : document.getElementById('send')?.click();

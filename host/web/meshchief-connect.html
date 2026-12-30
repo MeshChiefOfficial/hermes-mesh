@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>MeshChief device pairing</title>
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;color:#20332b;font:16px/1.5 system-ui,sans-serif;background:#fff}
+main{max-width:32rem;margin:auto;padding:8px 4px}h2{font-size:1.4rem;letter-spacing:-.035em;margin:0 0 5px}
+p{margin:0 0 1rem;color:#4c5e55}label{display:block;font-weight:600;margin-bottom:6px}
+input,button{font:inherit;border-radius:12px;padding:11px 14px}input{width:100%;border:1px solid #a5b5ab}
+button{margin-top:12px;background:#244e3e;color:white;border:0;font-weight:600;cursor:pointer}
+button:disabled{opacity:.55}form{margin:8px 0 16px}.quiet{font-size:.9rem;background:#f2f6f3;color:#315341}
+#page{display:block;width:100%;border:1px solid #c2cec7;border-radius:12px;cursor:pointer}
+#message{font-size:.94rem;color:#714327}
+</style>
+<main hidden id="steps">
+<section id="request"><h2>Get your sign-in email</h2><p>MeshChief will send a one-time link to your account email.</p>
+<form id="emailForm"><label for="email">Email address</label><input id="email" type="email" autocomplete="email" maxlength="254" required><button>Send sign-in email</button></form>
+<button class="quiet" id="already">I already have a link</button></section>
+<section hidden id="redeem"><h2>Open your email link</h2><p>Press and hold the link in the MeshChief email, choose Copy link, then paste it here.</p>
+<form id="linkForm"><label for="link">Sign-in link</label><input id="link" type="password" autocomplete="off" spellcheck="false" required><button>Open in server browser</button></form>
+<button class="quiet" id="resend">Request another email</button></section>
+<section hidden id="review"><h2>Confirm on MeshChief</h2><p>Tap Sign in on the live page below.</p><img id="page" alt="Live MeshChief sign-in page" hidden>
+<button class="quiet" id="scroll" hidden>Scroll down</button>
+<button class="quiet" id="again">Use another link</button></section>
+<p role="status" id="message"></p></main>
+<script>
+"use strict";
+// The parent is the private Bot Desk on this same machine. No third-party
+// origin can request a pairing or receive a viewer credential from this page.
+const deskOrigin = location.protocol + "//" + location.hostname + ":8748";
+let sawConfirmation=false, openingAt=0;
+let pending, running = false, credential="", accountTab="", controlled=false, visibleFrame=null, timer, busy=false;
+const clientId=crypto.randomUUID();
+const $=id=>document.getElementById(id);
+const message=text=>{$("message").textContent=text;};
+function stage(id) {
+  for(const name of ["request","redeem","review"]) $(name).hidden=name!==id;
+  message("");
+}
+async function live(method,args={}, exiting=false) {
+  const response=await fetch("/orbit-live/api",{method:"POST",credentials:"omit",cache:"no-store",
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "+credential},keepalive:exiting,
+    body:JSON.stringify({method,args,clientId}),signal:AbortSignal.timeout(10000)});
+  const packet=await response.json().catch(()=>null);
+  if(!response.ok || !packet?.ok) throw Error("MeshChief could not "+(method==="takeover"?"give you control. Close the other viewer and retry.":"complete this step. Try again."));
+  return packet.value;
+}
+function ready(secret){
+  if(!accountTab){tell("viewer-ready",{credential:secret});return;} // Previously loaded Desk clients
+  credential=secret; $("steps").hidden=false; tell("account-ready");
+}
+function stopFrames(){clearInterval(timer);$("scroll").hidden=true;visibleFrame=null;$("page").hidden=true;$("page").removeAttribute("src");}
+async function release(){
+  stopFrames();
+  if(controlled){await live("release");controlled=false;}
+}
+function validPage(state){
+  const url=new URL(state.url);
+  return state.tabId===accountTab && url.origin==="https://meshchief.com" && /^\/account(?:\/verify)?\/?$/.test(url.pathname);
+}
+async function refreshFrame(){
+  const state=await live("state");
+  if(!validPage(state)) throw Error("The account tab changed. Close this screen and reopen MeshChief sign-in.");
+  if(!state.takeover) throw Error("Control ended. Open the email link again.");
+  if(new URL(state.url).pathname.replace(/\/$/,"")==="/account"){
+    if(!sawConfirmation && Date.now()-openingAt<8000) return;
+    await release(); message("Checking your account…");tell("verify-account");return;
+  }
+  const frame=await live("frame");
+  if(!frame.token || !frame.image || !validPage(frame) || frame.url!==state.url) throw Error("The account page is still loading.");
+  const img=new Image();img.src="data:image/jpeg;base64,"+frame.image;await img.decode();
+  sawConfirmation=true;
+  $("scroll").hidden=!(state.pagePosition?.maxY>0);
+  visibleFrame=frame;$("page").src=img.src;$("page").hidden=false;
+}
+async function work(fn){
+  if(busy)return;
+  busy=true;
+  try{await fn();}catch(e){message(e.message);}finally{busy=false;}
+}
+$("emailForm").onsubmit=e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;message("Requesting email…");tell("email-request",{email:$("email").value.trim()});};
+$("already").onclick=()=>stage("redeem");$("resend").onclick=()=>stage("request");
+$("again").onclick=()=>work(async()=>{await release();stage("redeem");});
+$("linkForm").onsubmit=e=>{
+  e.preventDefault();
+  const href=$("link").value.trim();
+  if(!/^https:\/\/meshchief\.com\/account\/verify\/\?t=[a-f0-9]{64}$/.test(href)){message("Paste the original link from the MeshChief sign-in email.");return;}
+  work(async()=>{
+    message("Opening the sign-in page…");
+    const state=await live("state");
+    if(!validPage(state))throw Error("The account tab changed. Reopen MeshChief sign-in.");
+    await live("takeover",{viewport:{width:Math.max(320,Math.min(480,innerWidth)),height:560,dpr:1,mobile:true}});
+    controlled=true;
+    const pinned=await live("state");
+    if(!validPage(pinned)||!pinned.takeover){await release();throw Error("MeshChief could not verify control of the account tab.");}
+    openingAt=Date.now();sawConfirmation=false;
+    await live("navigate",{url:href});
+    $("link").value="";stage("review");stopFrames();
+    timer=setInterval(()=>{if(!document.hidden)work(refreshFrame);},1600);
+    await refreshFrame();
+  });
+};
+$("scroll").onclick=()=>work(async()=>{
+  if(!visibleFrame)return;
+  await live("scroll",{token:visibleFrame.token,operation:"page",deltaY:1});await refreshFrame();
+});
+$("page").onclick=e=>work(async()=>{
+  const frame=visibleFrame;if(!frame)return;
+  const r=$("page").getBoundingClientRect();
+  const x=Math.min(frame.width-1,Math.max(0,Math.floor((e.clientX-r.left)*frame.width/r.width)));
+  const y=Math.min(frame.height-1,Math.max(0,Math.floor((e.clientY-r.top)*frame.height/r.height)));
+  await live("mouse",{action:"click",token:frame.token,x,y});
+  await refreshFrame();
+});
+const tell = (type, data={}) => parent.postMessage({type,...data},deskOrigin);
+async function call(path, body) {
+  const response = await fetch("/orbit-live/"+path,{method:"POST",credentials:"omit",
+    headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",
+    signal:AbortSignal.timeout(12000)});
+  const packet = await response.json().catch(()=>null);
+  if (!response.ok || !packet?.ok) throw Error(packet?.error || "MeshChief could not complete pairing. Check Tailscale and retry.");
+  return packet.value;
+}
+addEventListener("message", async event=>{
+  if (event.source!==parent || event.origin!==deskOrigin || parent===window) return;
+  if(event.data?.type==="email-result"){
+    $("emailForm").querySelector("button").disabled=false;
+    if(event.data.ok){$("email").value="";stage("redeem");}else message(event.data.error || "Try requesting the email again.");
+    return;
+  }
+  if(event.data?.type==="verify-failed"){stage("redeem");message("Sign-in has not been confirmed. Use a fresh link or check again in Settings.");return;}
+  if(running || event.data?.type!=="pair")return;
+  accountTab=event.data.tab || "";
+  running = true;
+  try {
+    // Reuse the device only for this tab session. MeshChief checks revocation.
+    let remembered;
+    try { remembered = sessionStorage.getItem("deskAccountViewer"); } catch {}
+    if (/^[a-f0-9]{64}$/.test(remembered||"")) {
+      const r = await fetch("/orbit-live/api",{method:"POST",credentials:"omit",cache:"no-store",
+        headers:{"Content-Type":"application/json",Authorization:"Bearer "+remembered},
+        body:JSON.stringify({method:"pair-info",args:{}}),signal:AbortSignal.timeout(12000)});
+      if (r.ok && (await r.json()).ok) { ready(remembered); return; }
+      if (![401,403].includes(r.status)) throw Error("MeshChief could not check this device. Try again.");
+      try { sessionStorage.removeItem("deskAccountViewer"); } catch {}
+    }
+    const request = await call("pair/request",{deviceName:"Bot Desk account viewer",
+      permissions:{viewTabs:true,controlTabs:true,agentDrive:false}});
+    pending = {requestId:request.requestId,pollToken:request.pollToken};
+    if (request.status==="pending") tell("confirm-device",{id:request.requestId,code:request.matchingCode,device:request.identity?.nodeName});
+    while (Date.now()<request.expiresAt) {
+      const result = await call("pair/status",pending);
+      if (result.status==="accepted" && /^[a-f0-9]{64}$/.test(result.deviceCredential||"")) {
+        try { sessionStorage.setItem("deskAccountViewer",result.deviceCredential); } catch {}
+        pending=null; ready(result.deviceCredential); return;
+      }
+      if (result.status!=="pending") throw Error("Pairing "+result.status+". Start again to request access.");
+      await new Promise(resolve=>setTimeout(resolve,1500));
+    }
+    throw Error("The pairing request expired. Start pairing again.");
+  } catch(e) { tell("pair-error",{message:e.message}); }
+  finally { running=false; }
+});
+addEventListener("pagehide",()=>{
+  stopFrames();
+  if(credential)live("leave",{},true).catch(()=>{});
+  if (pending) fetch("/orbit-live/pair/cancel",{method:"POST",credentials:"omit",keepalive:true,
+    headers:{"Content-Type":"application/json"},body:JSON.stringify(pending)}).catch(()=>{});
+});
+</script></html>

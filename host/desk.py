@@ -104,6 +104,7 @@ def database(state):
             state TEXT,started REAL,ended REAL,activity TEXT DEFAULT '{}');
         CREATE INDEX IF NOT EXISTS bot_history ON turns(bot,started);
         CREATE TABLE IF NOT EXISTS reads(device TEXT,bot TEXT,seen REAL,PRIMARY KEY(device,bot));
+        CREATE TABLE IF NOT EXISTS thread_reads(device TEXT,bot TEXT,thread_id TEXT,seen REAL,PRIMARY KEY(device,bot,thread_id));
         CREATE TABLE IF NOT EXISTS bot_threads(
             id TEXT PRIMARY KEY,
             bot TEXT NOT NULL,
@@ -129,10 +130,51 @@ def database(state):
             started REAL NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS bot_handoffs_idx ON bot_handoffs(status,created);
+        CREATE TABLE IF NOT EXISTS queued_messages(
+            id TEXT PRIMARY KEY,
+            bot TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            prompt TEXT NOT NULL,
+            mode TEXT NOT NULL DEFAULT '',
+            origin TEXT NOT NULL DEFAULT '',
+            created REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS queued_messages_idx ON queued_messages(bot,created);
+        CREATE TABLE IF NOT EXISTS inbox_snoozes(
+            bot TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            until REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(bot, thread_id)
+        );
     """)
     bt_columns = {r["name"] for r in db.execute("PRAGMA table_info(bot_threads)")}
-    if "model" not in bt_columns:
-        db.execute("ALTER TABLE bot_threads ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+    for col_name, col_def in (
+        ("model", "TEXT NOT NULL DEFAULT ''"),
+        ("role", "TEXT NOT NULL DEFAULT ''"),
+        ("role_prompt", "TEXT NOT NULL DEFAULT ''"),
+        ("strict", "INTEGER NOT NULL DEFAULT 0"),
+        ("tasks_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("schedule_mins", "INTEGER NOT NULL DEFAULT 0"),
+        ("schedule_mode", "TEXT NOT NULL DEFAULT 'review'"),
+        ("schedule_last_run", "REAL NOT NULL DEFAULT 0"),
+        ("last_escalated", "REAL NOT NULL DEFAULT 0"),
+        ("dos", "TEXT NOT NULL DEFAULT ''"),
+        ("donts", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col_name not in bt_columns:
+            db.execute(f"ALTER TABLE bot_threads ADD COLUMN {col_name} {col_def}")
+    bot_cols = {r["name"] for r in db.execute("PRAGMA table_info(bots)")}
+    if "automations_paused" not in bot_cols:
+        db.execute("ALTER TABLE bots ADD COLUMN automations_paused INTEGER NOT NULL DEFAULT 0")
+    if "max_daily_runs" not in bot_cols:
+        db.execute("ALTER TABLE bots ADD COLUMN max_daily_runs INTEGER NOT NULL DEFAULT 0")
+    qm_cols = {r["name"] for r in db.execute("PRAGMA table_info(queued_messages)")}
+    for col_name, col_def in (
+        ("not_before", "REAL NOT NULL DEFAULT 0"),
+        ("retries", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col_name not in qm_cols:
+            db.execute(f"ALTER TABLE queued_messages ADD COLUMN {col_name} {col_def}")
     columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
     for name,definition in (("source","TEXT"),("source_version","TEXT"),("subject","TEXT"),
                             ("phase","TEXT"),("pinned","INTEGER NOT NULL DEFAULT 0"),
@@ -564,6 +606,289 @@ class TTSPool:
                 await proc.wait()
 
 
+
+THREAD_ROLE_PRESETS = [
+    {
+        "id": "",
+        "name": "Blank",
+        "icon": "💬",
+        "default_title": "",
+        "default_strict": False,
+        "browser_mode": "",
+        "role_prompt": "",
+        "tasks": [],
+    },
+    {
+        "id": "social",
+        "name": "Social Posting",
+        "icon": "📣",
+        "default_title": "Social Posting",
+        "default_strict": True,
+        "browser_mode": "interactive",
+        "default_schedule_mins": 0,
+        "default_schedule_mode": "review",
+        "role_prompt": "You are the Social Posting operator for this project. Read `guides/social-playbooks.md` and `state/social-learned-notes.md` before acting. Always use modern UI (`www.reddit.com` — NEVER `old.reddit.com`) on a paired residential PC, verify existing logged-in signals (`Create post`, `Open inbox`, `Account menu`) before EVER asking the owner to sign in, run one pre-flight check for required profile approvals up front, warm-browse + check notifications before posting, use natural pauses, and verify every live post.",
+        "tasks": [
+            "Pre-flight: verify residential host, existing auth & profile approvals",
+            "Check notifications & reply naturally to unread mentions (Reddit / X)",
+            "Warm-browse target feed/subreddits & draft 3 on-brand posts with hooks",
+            "Publish approved post via modern UI & verify live card / persistence",
+        ],
+    },
+    {
+        "id": "dev",
+        "name": "Design & Code",
+        "icon": "🎨",
+        "default_title": "Design & Code",
+        "default_strict": True,
+        "browser_mode": "",
+        "default_schedule_mins": 0,
+        "default_schedule_mode": "review",
+        "role_prompt": "You are the Design & Code Engineer for this project. Focus strictly on UI/UX polish, responsive Light/Dark CSS, architecture, and implementing new features cleanly. Read existing code before editing, back up live files first, run real syntax/build/unit checks, and verify visually before reporting done.",
+        "tasks": [
+            "Inspect current code, theme tokens & UX layout",
+            "Implement clean design & feature changes with minimal diff",
+            "Run syntax checks, tests & live visual verification",
+        ],
+    },
+    {
+        "id": "marketing",
+        "name": "Marketing & Growth",
+        "icon": "🚀",
+        "default_title": "Marketing & Growth",
+        "default_strict": True,
+        "browser_mode": "interactive",
+        "default_schedule_mins": 1440,
+        "default_schedule_mode": "decisions",
+        "role_prompt": "You are the Marketing & Growth Strategist for this project. Focus strictly on positioning, launch campaigns, conversion funnels, landing-page hooks, ad/promo ideas, and measurable growth experiments. Review past thread results and always end strategic recommendations with 2–3 crisp 1-tap `Choose an option:` decisions.",
+        "tasks": [
+            "Audit homepage & funnel conversion hooks",
+            "Design 3 high-leverage launch/growth campaigns",
+            "Review campaign results & propose next 1-tap implementation decisions",
+        ],
+    },
+    {
+        "id": "scraper",
+        "name": "Web Scraper & Intel",
+        "icon": "🕸️",
+        "default_title": "Web Scraper & Intel",
+        "default_strict": True,
+        "browser_mode": "headless",
+        "default_schedule_mins": 240,
+        "default_schedule_mode": "scrape",
+        "role_prompt": "You are the Web Scraper & Intelligence Gatherer for this project. Prefer MeshChief headless browsing or clean read-only fetches to collect structured data (competitor changes, pricing, trending posts, leads, releases). Never make production edits; summarize deltas clearly and end with 2–3 actionable `Choose an option:` decisions for what to build or post next.",
+        "tasks": [
+            "Define target URLs, queries & structured fields to track",
+            "Run headless scrape pass & extract clean structured summary",
+            "Compare against previous run & propose 1-tap next-step decisions",
+        ],
+    },
+    {
+        "id": "bugfix",
+        "name": "Bug Fixer",
+        "icon": "🛠️",
+        "default_title": "Bug Fixer",
+        "default_strict": True,
+        "browser_mode": "",
+        "role_prompt": "You are the Bug Fixer for this project. Focus strictly on reproducing the reported issue, inspecting logs/state to find the root cause, applying the minimal safe fix, running tests/verification, and reporting the exact diff and test results. Avoid unrelated refactors.",
+        "tasks": [
+            "Check recent logs & reproduce the exact failure",
+            "Trace root cause & apply the minimal safe patch",
+            "Run tests & verify the fix live",
+        ],
+    },
+    {
+        "id": "seo",
+        "name": "SEO & Content",
+        "icon": "📈",
+        "default_title": "SEO & Content",
+        "default_strict": True,
+        "browser_mode": "headless",
+        "role_prompt": "You are the SEO & Content Specialist for this project. Focus strictly on keyword research, landing-page copy, meta/OpenGraph/JSON-LD schema, comparison pages, and clear documentation that ranks in search and AI answers.",
+        "tasks": [
+            "Audit page titles, H1s, meta descriptions & schema",
+            "Draft high-intent landing copy & FAQ answers",
+            "Verify sitemap, canonicals & internal links",
+        ],
+    },
+    {
+        "id": "research",
+        "name": "Research Scout",
+        "icon": "🔍",
+        "default_title": "Research Scout",
+        "default_strict": True,
+        "browser_mode": "headless",
+        "role_prompt": "You are the Research Scout for this project. Focus strictly on read-only web and codebase research (prefer headless browsing when scraping), comparing competitors, spotting growth opportunities, and synthesizing concise options with sources. Do not make production edits unless handed off.",
+        "tasks": [
+            "Survey top competitors, pricing & positioning",
+            "Summarize top 3 actionable opportunities with sources",
+            "Prepare handoff brief for the target execution thread",
+        ],
+    },
+    {
+        "id": "qa",
+        "name": "QA & Verifier",
+        "icon": "✅",
+        "default_title": "QA & Verifier",
+        "default_strict": True,
+        "browser_mode": "interactive",
+        "role_prompt": "You are the QA & Release Verifier for this project. Focus strictly on testing flows end-to-end, checking logs/console/HTTP status, catching visual or privacy regressions, and outputting a clear pass/fail checklist before anything ships.",
+        "tasks": [
+            "Run core user flow end-to-end & capture proof",
+            "Check error logs, status codes & responsive layout",
+            "Deliver pass/fail release readiness checklist",
+        ],
+    },
+    {
+        "id": "ops",
+        "name": "Ops & Crons",
+        "icon": "⚙️",
+        "default_title": "Ops & Crons",
+        "default_strict": True,
+        "browser_mode": "",
+        "role_prompt": "You are the Ops & Cron Monitor for this project. Focus strictly on systemd services, scheduled routines, disk/RAM health, backups, and reliability. Do not modify product features or UI.",
+        "tasks": [
+            "Check systemd services & recent cron run statuses",
+            "Inspect disk, memory & error logs for anomalies",
+            "Verify backups & restart/heal paths",
+        ],
+    },
+    {
+        "id": "custom",
+        "name": "Custom Role",
+        "icon": "✨",
+        "default_title": "",
+        "default_strict": True,
+        "browser_mode": "",
+        "role_prompt": "",
+        "tasks": [],
+    },
+]
+THREAD_ROLE_MAP = {p["id"]: p for p in THREAD_ROLE_PRESETS}
+
+
+def _normalize_thread_tasks(raw):
+    out = []
+    if isinstance(raw, str):
+        raw = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not isinstance(raw, list):
+        return out
+    for i, item in enumerate(raw[:20]):
+        if isinstance(item, str):
+            text = item.strip()[:240]
+            if text:
+                out.append({"id": f"tk-{uuid.uuid4().hex[:8]}", "text": text, "done": False})
+        elif isinstance(item, dict):
+            text = str(item.get("text") or "").strip()[:240]
+            if text:
+                tid = str(item.get("id") or f"tk-{uuid.uuid4().hex[:8]}")[:32]
+                out.append({"id": tid, "text": text, "done": bool(item.get("done"))})
+    return out
+
+
+def _draft_custom_role(goal: str, bot_name: str = ""):
+    """Synthesize a crisp, guardrailed role prompt, starter tasks, and schedule from a plain-English goal."""
+    raw = re.sub(r"\s+", " ", (goal or "").strip())
+    low = raw.lower()
+    # Infer domain flavor to tailor guardrails, browser mode, and starter tasks
+    if any(k in low for k in ("reddit", "twitter", "x.com", "social", "post", "reply", "linkedin", "community", "engagement")):
+        title = "Social Specialist"
+        if "reddit" in low:
+            title = "Reddit Growth"
+        elif "x.com" in low or "twitter" in low:
+            title = "X Publisher"
+        elif "linkedin" in low:
+            title = "LinkedIn Growth"
+        sched_mins, sched_mode = 240, "review"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Read `guides/social-playbooks.md` and `state/social-learned-notes.md` first. "
+            "Use modern UI (`www.reddit.com`, never `old.reddit.com`) on a paired residential PC, verify existing sign-in signals before asking the owner, "
+            "warm-browse and check notifications with natural pauses, respect profile approvals, and verify every live post."
+        )
+        tasks = [
+            "Pre-flight: verify residential host, existing auth & profile approvals",
+            f"Warm-browse & check notifications relevant to: {raw[:90]}",
+            "Draft 3 tailored posts/replies and verify alignment with community rules",
+            "Publish approved item on modern UI & confirm live persistence",
+        ]
+    elif any(k in low for k in ("scrape", "monitor", "track", "competitor", "price", "lead", "intel", "watch", "news", "trend")):
+        title = "Intel & Scraper"
+        sched_mins, sched_mode = 240, "scrape"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Prefer MeshChief headless browsing or clean read-only fetches to collect structured findings. "
+            "Never make production edits directly; compare deltas against previous runs, keep outputs concise and sourced, "
+            "and end every update with 2–3 crisp 1-tap `Choose an option:` decisions for next steps."
+        )
+        tasks = [
+            f"Map exact target URLs, queries & data fields for: {raw[:90]}",
+            "Run first headless scrape pass & output clean structured summary",
+            "Highlight key deltas/opportunities & propose 1-tap next-step decisions",
+        ]
+    elif any(k in low for k in ("market", "campaign", "funnel", "landing", "ad", "growth", "seo", "convert", "launch")):
+        title = "Growth & Marketing"
+        sched_mins, sched_mode = 1440, "decisions"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Focus strictly on high-leverage messaging, conversion hooks, SEO/positioning, and measurable experiments. "
+            "Always tie recommendations to real product proof and end with 2–3 crisp 1-tap `Choose an option:` implementation choices."
+        )
+        tasks = [
+            f"Audit current assets & funnel gaps for: {raw[:90]}",
+            "Propose 3 concrete campaign/copy experiments with expected impact",
+            "Deliver 1-tap implementation options ready for approval",
+        ]
+    elif any(k in low for k in ("bug", "fix", "error", "crash", "test", "qa", "audit", "debug", "log", "cron", "uptime")):
+        title = "Reliability & QA"
+        sched_mins, sched_mode = 60, "review"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Inspect real logs/state first, back up before edits, apply minimal safe fixes, verify with real tests or dry-runs, "
+            "and never touch unrelated features. If human approval is needed, end with `Choose an option:`."
+        )
+        tasks = [
+            f"Inspect logs, state & baseline health for: {raw[:90]}",
+            "Identify root cause or regressions & propose minimal safe fix",
+            "Run verification checks & report pass/fail status",
+        ]
+    else:
+        words = [w.capitalize() for w in re.findall(r"[A-Za-z0-9]+", raw)[:3]]
+        title = (" ".join(words) or "Custom Specialist")[:40]
+        sched_mins, sched_mode = 0, "review"
+        prompt = (
+            f"You are the dedicated {title} thread for {bot_name or 'this project'}. "
+            f"Primary objective: {raw}. "
+            "Stay focused strictly on this objective, verify assumptions before making changes, keep updates concise and plain-English, "
+            "and end with 2–3 crisp 1-tap `Choose an option:` decisions whenever owner input or approval is needed."
+        )
+        tasks = [
+            f"Clarify scope, target files/sites & success criteria for: {raw[:85]}",
+            "Execute first bounded step & verify results",
+            "Summarize progress & propose next 1-tap options",
+        ]
+    return {
+        "title": title[:48],
+        "role_prompt": prompt[:2000],
+        "tasks": tasks,
+        "strict": True,
+        "schedule_mins": sched_mins,
+        "schedule_mode": sched_mode,
+    }
+
+
+def _parse_tasks_json(raw):
+    try:
+        data = json.loads(raw or "[]")
+        return _normalize_thread_tasks(data)
+    except Exception:
+        return []
+
+
 class Desk:
     def __init__(self, state, home, binary):
         self.state, self.home, self.binary = state, home, binary
@@ -802,24 +1127,61 @@ class Desk:
                 "INSERT INTO bots(id,name,role,color) VALUES(?,?,?,?)",
                 (bot, field(data, "name", 80), role, color),
             )
+            bp = field(data, "blueprint", 32, False).lower()
+            BLUEPRINTS = {
+                "business": [
+                    ("Design & Website", "design", "Manage website pages, speed, mobile UX, and conversion copy.", "Verify live HTTP 200 and mobile layout after edits", "Never deploy untested broken HTML/CSS"),
+                    ("SEO & Content", "seo", "Audit rankings, publish helpful local/service pages, and fix metadata.", "Keep copy natural and factually accurate", "Never stuff keywords or fabricate claims"),
+                    ("Outreach & Leads", "outreach", "Research prospects, draft tailored outreach, and track follow-ups.", "Save new outreach as drafts for owner review", "Never auto-send cold outreach without approval"),
+                ],
+                "saas": [
+                    ("Product & Engineering", "code", "Build features, fix bugs, and keep tests passing cleanly.", "Run syntax/lint checks and verify live behavior", "Never force-push or drop production tables"),
+                    ("Docs & SEO Guides", "seo", "Write comparison guides, tutorials, and changelog updates.", "Link directly to real features and screenshots", "Never invent unsupported features"),
+                    ("Growth & Launch", "social", "Draft launch posts, user updates, and community replies.", "Keep messaging helpful and authentic", "Never spam links or auto-post without approval"),
+                ],
+                "growth": [
+                    ("Content & Hooks", "social", "Research winning angles, hooks, and post ideas in your niche.", "Track what actually gets engagement and saves", "Never copy competitors word-for-word"),
+                    ("Publishing & Replies", "social", "Draft scheduled posts and thoughtful replies for key accounts.", "Use natural tone and real proof/visuals", "Never post off-brand or unverified claims"),
+                    ("Analytics & Audit", "research", "Review weekly performance deltas and double down on winners.", "Summarize top 3 wins and next tests concisely", "Never overwhelm with raw tables"),
+                ],
+                "personal": [
+                    ("Planning & Tasks", "general", "Break goals into clear milestones, checklists, and next actions.", "Keep updates brief, structured, and actionable", "Never schedule external actions without asking"),
+                    ("Research & Notes", "research", "Gather comparisons, options, and pros/cons with sources.", "Give a clear recommendation plus 2-3 options", "Never guess prices or dates"),
+                    ("Reminders & Ops", "ops", "Track recurring upkeep, renewals, and key dates.", "Surface upcoming items before deadlines", "Never delete existing notes or files"),
+                ],
+            }
+            if bp in BLUEPRINTS:
+                now_ts = int(time.time())
+                for t_title, t_role, t_prompt, t_dos, t_donts in BLUEPRINTS[bp]:
+                    tid = "th-" + uuid.uuid4().hex[:10]
+                    self.db.execute(
+                        "INSERT INTO bot_threads(id,bot,title,archived,created,last_activity,role,role_prompt,strict,schedule_mins,schedule_mode,dos,donts) "
+                        "VALUES(?,?,?,0,?,?,?,?,0,0,'review',?,?)",
+                        (tid, bot, t_title, now_ts, now_ts, t_role, t_prompt, t_dos, t_donts),
+                    )
             asyncio.create_task(self.research.ensure_bot_profile(bot))
-            return web.json_response({"id": bot}, status=201)
+            return web.json_response({"id": bot, "blueprint": bp or "blank"}, status=201)
         bots = self.db.execute(
             """SELECT b.id,b.name,b.model,COALESCE(b.kind,'project') AS kind,
             COALESCE(b.role,'') AS role,COALESCE(b.color,'') AS color,
             COALESCE(b.starred,0) AS starred,COALESCE(b.edit_mode,'default') AS edit_mode,
+            COALESCE(b.automations_paused,0) AS automations_paused,
+            COALESCE(b.max_daily_runs,0) AS max_daily_runs,
+            (SELECT count(*) FROM turns t2 WHERE t2.bot=b.id AND t2.started > strftime('%s','now') - 86400 AND coalesce(t2.phase,'')!='Board update') AS runs_today,
+            (SELECT count(*) FROM bot_threads bt WHERE bt.bot=b.id AND bt.archived=0 AND COALESCE(bt.schedule_mins,0)>0) AS sched_count,
             (SELECT t.prompt FROM turns t WHERE t.bot=b.id
             AND coalesce(t.phase,'')!='Board update' ORDER BY t.started DESC,t.id DESC LIMIT 1) AS last_task,
             COALESCE((SELECT MAX(COALESCE(t.ended, t.started)) FROM turns t WHERE t.bot=b.id
             AND coalesce(t.phase,'')!='Board update'), 0) AS last_activity,
             (SELECT count(*) FROM turns t WHERE t.bot=b.id
+            AND COALESCE(t.thread_id,'')=''
             AND t.ended>coalesce(r.seen,0)) AS unread,
             (SELECT count(*) FROM decisions d WHERE d.bot=b.id AND d.status='open') AS open_decisions
             FROM bots b LEFT JOIN reads r ON r.device=? AND b.id=r.bot
             ORDER BY (open_decisions > 0) DESC, (unread > 0) DESC, last_activity DESC, COALESCE(b.starred,0) DESC, b.rowid""",
             (req["device"],),
         )
-        all_rows = [{**b, "starred": bool(b["starred"]), "permissions":len(self.active.get(b["id"],{}).get("permissions",{}))} for b in bots]
+        all_rows = [{**b, "starred": bool(b["starred"]), "automations_paused": bool(b["automations_paused"]), "permissions":len(self.active.get(b["id"],{}).get("permissions",{}))} for b in bots]
         total_open_decisions = sum(b["open_decisions"] for b in all_rows)
         return web.json_response(
             {
@@ -940,6 +1302,26 @@ class Desk:
             body = await request_data(req)
             act = field(body, "action", 32)
             now = time.time()
+            if act == "retry_turn":
+                tid = field(body, "turn_id", 64)
+                trow = self.db.execute("SELECT id, bot, thread_id, prompt FROM turns WHERE id=? LIMIT 1", (tid,)).fetchone()
+                if not trow:
+                    raise web.HTTPNotFound(text="Turn not found.")
+                self.db.execute(
+                    "UPDATE turns SET board_dismissed=1, state=CASE WHEN state IN ('blocked','failed','interrupted','stopped') THEN 'done' ELSE state END, phase='Retried' WHERE id=?",
+                    (tid,),
+                )
+                orig_prompt = (trow["prompt"] or "").strip() or "Retry the previous interrupted task cleanly."
+                enqueue_handoff(
+                    self.db,
+                    trow["bot"],
+                    orig_prompt,
+                    from_bot="Owner (Retry)",
+                    thread_id=trow["thread_id"] or "",
+                    depth=0,
+                )
+                self.live.notify()
+                return web.json_response({"ok": True, "retried": tid, "bot": trow["bot"], "thread_id": trow["thread_id"] or ""})
             if act == "create":
                 bot_id = field(body, "bot_id", 80)
                 if bot_id not in bot_map:
@@ -1890,39 +2272,115 @@ class Desk:
         row = self.db.execute("SELECT body FROM project_notes WHERE bot=?",(bot,)).fetchone()
         return row[0] if row else ""
 
-    def _list_threads(self, bot):
+    def _list_threads(self, bot, device=""):
         rows = self.db.execute(
-            "SELECT id, title, model, created, last_activity FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+            """SELECT id, title, model, role, role_prompt, strict, tasks_json,
+                      schedule_mins, schedule_mode, schedule_last_run, created, last_activity, dos, donts
+               FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC""",
             (bot,),
         ).fetchall()
         active_run = self.active.get(bot) or {}
         active_tid = active_run.get("thread_id") or ""
-        counts = {
-            (r["tid"] or ""): {"count": r["c"], "blocked": r["blk"], "last": r["last_ts"] or 0}
-            for r in self.db.execute(
-                """SELECT COALESCE(thread_id,'') AS tid, COUNT(*) AS c,
-                          SUM(CASE WHEN state='blocked' THEN 1 ELSE 0 END) AS blk,
-                          MAX(COALESCE(ended,started,0)) AS last_ts
-                   FROM turns WHERE bot=? GROUP BY COALESCE(thread_id,'')""",
-                (bot,),
-            )
-        }
+        seen_map = {}
+        if device:
+            bot_seen_row = self.db.execute("SELECT seen FROM reads WHERE device=? AND bot=?", (device, bot)).fetchone()
+            default_seen = float(bot_seen_row["seen"]) if bot_seen_row else 0.0
+            for sr in self.db.execute("SELECT thread_id, seen FROM thread_reads WHERE device=? AND bot=?", (device, bot)):
+                seen_map[sr["thread_id"] or ""] = float(sr["seen"] or 0.0)
+        else:
+            default_seen = 0.0
+        counts = {}
+        for r in self.db.execute(
+            """SELECT COALESCE(thread_id,'') AS tid, COUNT(*) AS c,
+                      SUM(CASE WHEN state='blocked' THEN 1 ELSE 0 END) AS blk,
+                      MAX(COALESCE(ended,started,0)) AS last_ts
+               FROM turns WHERE bot=? GROUP BY COALESCE(thread_id,'')""",
+            (bot,),
+        ):
+            tid_k = r["tid"] or ""
+            th_seen = seen_map.get(tid_k, default_seen)
+            unseen = 0
+            if device:
+                unseen = self.db.execute(
+                    "SELECT COUNT(*) FROM turns WHERE bot=? AND COALESCE(thread_id,'')=? AND ended>?",
+                    (bot, tid_k, th_seen),
+                ).fetchone()[0]
+            latest_row = self.db.execute(
+                "SELECT state, reply FROM turns WHERE bot=? AND COALESCE(thread_id,'')=? ORDER BY started DESC, id DESC LIMIT 1",
+                (bot, tid_k),
+            ).fetchone()
+            needs_reply = False
+            latest_st = ""
+            has_opts = False
+            if latest_row:
+                latest_st = latest_row["state"] or ""
+                rep_l = (latest_row["reply"] or "").lower()
+                has_opts = (latest_st == "done" and "choose an option:" in rep_l)
+                if latest_st in ("blocked", "failed") or has_opts:
+                    needs_reply = True
+            counts[tid_k] = {
+                "count": r["c"],
+                "blocked": r["blk"],
+                "last": r["last_ts"] or 0,
+                "unread": int(unseen),
+                "needs_reply": needs_reply,
+                "latest_state": latest_st,
+                "has_opts": has_opts,
+            }
+        g_st = counts.get("", {})
         out = [{
             "id": "",
             "title": "General",
             "model": "",
-            "count": counts.get("", {}).get("count", 0),
-            "blocked": bool(counts.get("", {}).get("blocked", 0)),
+            "role": "",
+            "role_name": "",
+            "role_icon": "",
+            "role_prompt": "",
+            "dos": "",
+            "donts": "",
+            "strict": False,
+            "tasks": [],
+            "schedule_mins": 0,
+            "schedule_mode": "review",
+            "schedule_last_run": 0,
+            "count": g_st.get("count", 0),
+            "unread": g_st.get("unread", 0),
+            "needs_reply": bool(g_st.get("needs_reply", False)),
+            "blocked": bool(g_st.get("blocked", 0)),
             "working": bool(active_run and active_tid == ""),
-            "last_activity": counts.get("", {}).get("last", 0),
+            "last_activity": g_st.get("last", 0),
         }]
         for r in rows:
             st = counts.get(r["id"], {})
+            role_id = (r["role"] or "").strip()
+            preset = THREAD_ROLE_MAP.get(role_id) or {}
+            s_mins = int(r["schedule_mins"] or 0)
+            s_mode = (r["schedule_mode"] or "review")
+            s_hold = ""
+            if s_mins > 0:
+                if st.get("latest_state") in ("blocked", "failed"):
+                    s_hold = "error"
+                elif s_mode != "scrape" and st.get("has_opts"):
+                    s_hold = "approval"
             out.append({
                 "id": r["id"],
                 "title": r["title"],
                 "model": r["model"] or "",
+                "role": role_id,
+                "role_name": preset.get("name", "Custom Role" if role_id else ""),
+                "role_icon": preset.get("icon", "✨" if role_id else ""),
+                "role_prompt": r["role_prompt"] or "",
+                "dos": r["dos"] or "",
+                "donts": r["donts"] or "",
+                "strict": bool(r["strict"]),
+                "tasks": _parse_tasks_json(r["tasks_json"]),
+                "schedule_mins": s_mins,
+                "schedule_mode": s_mode,
+                "schedule_hold": s_hold,
+                "schedule_last_run": float(r["schedule_last_run"] or 0),
                 "count": st.get("count", 0),
+                "unread": st.get("unread", 0),
+                "needs_reply": bool(st.get("needs_reply", False)),
                 "blocked": bool(st.get("blocked", 0)),
                 "working": bool(active_run and active_tid == r["id"]),
                 "last_activity": max(float(r["last_activity"] or 0), float(st.get("last", 0))),
@@ -1935,15 +2393,43 @@ class Desk:
             body = await request_data(req)
             act = str(body.get("action") or "").strip()
             if act in ("create", "branch"):
-                title = str(body.get("title") or "").strip()[:48]
+                role = str(body.get("role") or "").strip()[:32]
+                preset = THREAD_ROLE_MAP.get(role) or {}
+                title = str(body.get("title") or preset.get("default_title") or "").strip()[:48]
                 if not title:
                     raise web.HTTPBadRequest(text="Enter a thread name.")
                 model = str(body.get("model") or "").strip()[:120]
+                if "role_prompt" in body and str(body.get("role_prompt") or "").strip():
+                    role_prompt = str(body.get("role_prompt") or "").strip()[:2000]
+                else:
+                    role_prompt = str(preset.get("role_prompt") or "")[:2000]
+                if "strict" in body:
+                    strict = 1 if bool(body.get("strict")) else 0
+                else:
+                    strict = 1 if preset.get("default_strict") else 0
+                if "tasks" in body and body.get("tasks") is not None:
+                    tasks = _normalize_thread_tasks(body.get("tasks"))
+                else:
+                    tasks = _normalize_thread_tasks(preset.get("tasks") or [])
+                valid_sched = (0, 15, 30, 60, 240, 720, 1440, 10080)
+                try:
+                    s_mins = int(body.get("schedule_mins", preset.get("default_schedule_mins", 0)))
+                except (TypeError, ValueError):
+                    s_mins = 0
+                if s_mins not in valid_sched:
+                    s_mins = 0
+                s_mode = str(body.get("schedule_mode") or preset.get("default_schedule_mode") or "review").strip()
+                if s_mode not in ("review", "scrape", "decisions", "autopilot"):
+                    s_mode = "review"
+                dos_txt = str(body.get("dos") or "").strip()[:2000]
+                donts_txt = str(body.get("donts") or "").strip()[:2000]
                 tid = "th-" + uuid.uuid4().hex[:10]
                 now = time.time()
                 self.db.execute(
-                    "INSERT INTO bot_threads(id,bot,title,session,model,archived,created,last_activity) VALUES(?,?,?,NULL,?,0,?,?)",
-                    (tid, bot, title, model, now, now),
+                    """INSERT INTO bot_threads(id,bot,title,session,model,role,role_prompt,strict,tasks_json,
+                                               schedule_mins,schedule_mode,schedule_last_run,dos,donts,archived,created,last_activity)
+                       VALUES(?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,0,?,?)""",
+                    (tid, bot, title, model, role, role_prompt, strict, json.dumps(tasks), s_mins, s_mode, now, dos_txt, donts_txt, now, now),
                 )
                 if act == "branch":
                     turn_id = str(body.get("turn_id") or "").strip()[:64]
@@ -1971,8 +2457,9 @@ class Desk:
                 return web.json_response({
                     "ok": True,
                     "thread_id": tid,
-                    "thread": {"id": tid, "title": title, "model": model},
+                    "thread": {"id": tid, "title": title, "model": model, "role": role, "role_prompt": role_prompt, "strict": bool(strict), "tasks": tasks},
                     "threads": self._list_threads(bot),
+                    "role_presets": THREAD_ROLE_PRESETS,
                 })
             if act in ("rename", "update"):
                 tid = field(body, "thread_id", 64)
@@ -1984,6 +2471,134 @@ class Desk:
                 if "model" in body:
                     model = str(body.get("model") or "").strip()[:120]
                     self.db.execute("UPDATE bot_threads SET model=? WHERE id=? AND bot=?", (model, tid, bot))
+                if "role" in body:
+                    role = str(body.get("role") or "").strip()[:32]
+                    self.db.execute("UPDATE bot_threads SET role=? WHERE id=? AND bot=?", (role, tid, bot))
+                if "role_prompt" in body:
+                    rp = str(body.get("role_prompt") or "").strip()[:2000]
+                    self.db.execute("UPDATE bot_threads SET role_prompt=? WHERE id=? AND bot=?", (rp, tid, bot))
+                if "dos" in body:
+                    ds = str(body.get("dos") or "").strip()[:2000]
+                    self.db.execute("UPDATE bot_threads SET dos=? WHERE id=? AND bot=?", (ds, tid, bot))
+                if "donts" in body:
+                    dn = str(body.get("donts") or "").strip()[:2000]
+                    self.db.execute("UPDATE bot_threads SET donts=? WHERE id=? AND bot=?", (dn, tid, bot))
+                if "strict" in body:
+                    st = 1 if bool(body.get("strict")) else 0
+                    self.db.execute("UPDATE bot_threads SET strict=? WHERE id=? AND bot=?", (st, tid, bot))
+                if "tasks" in body:
+                    tasks = _normalize_thread_tasks(body.get("tasks"))
+                    self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks), tid, bot))
+                if "schedule_mins" in body:
+                    valid_sched = (0, 15, 30, 60, 240, 720, 1440, 10080)
+                    try:
+                        s_mins = int(body.get("schedule_mins") or 0)
+                    except (TypeError, ValueError):
+                        s_mins = 0
+                    if s_mins not in valid_sched:
+                        s_mins = 0
+                    self.db.execute("UPDATE bot_threads SET schedule_mins=? WHERE id=? AND bot=?", (s_mins, tid, bot))
+                if "schedule_mode" in body:
+                    s_mode = str(body.get("schedule_mode") or "review").strip()
+                    if s_mode in ("review", "scrape", "decisions", "autopilot"):
+                        self.db.execute("UPDATE bot_threads SET schedule_mode=? WHERE id=? AND bot=?", (s_mode, tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "toggle_task":
+                tid = field(body, "thread_id", 64)
+                task_id = field(body, "task_id", 64)
+                row = self.db.execute("SELECT tasks_json FROM bot_threads WHERE id=? AND bot=?", (tid, bot)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Thread not found.")
+                tasks = _parse_tasks_json(row["tasks_json"])
+                for tk in tasks:
+                    if tk["id"] == task_id:
+                        tk["done"] = not bool(tk.get("done"))
+                self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks), tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "add_task":
+                tid = field(body, "thread_id", 64)
+                text = str(body.get("text") or "").strip()[:240]
+                if not text:
+                    raise web.HTTPBadRequest(text="Enter a task.")
+                row = self.db.execute("SELECT tasks_json FROM bot_threads WHERE id=? AND bot=?", (tid, bot)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Thread not found.")
+                tasks = _parse_tasks_json(row["tasks_json"])
+                tasks.append({"id": f"tk-{uuid.uuid4().hex[:8]}", "text": text, "done": False})
+                self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks[:20]), tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "remove_task":
+                tid = field(body, "thread_id", 64)
+                task_id = field(body, "task_id", 64)
+                row = self.db.execute("SELECT tasks_json FROM bot_threads WHERE id=? AND bot=?", (tid, bot)).fetchone()
+                if not row:
+                    raise web.HTTPNotFound(text="Thread not found.")
+                tasks = [tk for tk in _parse_tasks_json(row["tasks_json"]) if tk["id"] != task_id]
+                self.db.execute("UPDATE bot_threads SET tasks_json=? WHERE id=? AND bot=?", (json.dumps(tasks), tid, bot))
+                self.live.notify()
+                return web.json_response({"ok": True, "threads": self._list_threads(bot)})
+            if act == "draft_role":
+                goal = str(body.get("goal") or "").strip()[:500]
+                if not goal:
+                    raise web.HTTPBadRequest(text="Describe what you want this thread to do.")
+                bot_row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
+                draft = _draft_custom_role(goal, bot_row["name"] if bot_row else "")
+                return web.json_response({"ok": True, "draft": draft})
+            if act == "plan_role":
+                goal = str(body.get("goal") or "").strip()[:800]
+                title = str(body.get("title") or "").strip()[:48]
+                model = str(body.get("model") or "").strip()[:120]
+                bot_row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot,)).fetchone()
+                if not bot_row:
+                    raise web.HTTPNotFound(text="Bot not found.")
+                draft = _draft_custom_role(goal or title or "Custom role planning", bot_row["name"])
+                if not title:
+                    title = draft["title"]
+                tid = "th-" + uuid.uuid4().hex[:10]
+                now = time.time()
+                init_tasks = _normalize_thread_tasks([
+                    "Answer the role-planning interview questions",
+                    "Lock in final role instructions, guardrails & schedule",
+                    "Run first real task in this role",
+                ])
+                self.db.execute(
+                    """INSERT INTO bot_threads(id,bot,title,session,model,role,role_prompt,strict,tasks_json,
+                                               schedule_mins,schedule_mode,schedule_last_run,archived,created,last_activity)
+                       VALUES(?,?,?,NULL,?,?,?,?,?,?,?,?,0,?,?)""",
+                    (tid, bot, title, model, "custom", draft["role_prompt"], 1, json.dumps(init_tasks),
+                     draft["schedule_mins"], draft["schedule_mode"], now, now, now),
+                )
+                display_prompt = f"🎯 Plan & grill my custom role: {goal or title}"
+                agent_prompt = (
+                    f"[Interactive Custom Role Designer · Grill Me Mode]\n"
+                    f"The owner wants to design a custom guided thread named **{title}**.\n"
+                    f"Owner's initial idea: {goal or '(not specified yet)'}\n\n"
+                    "Your job right now (DO NOT execute actions yet):\n"
+                    "1. Briefly propose a sharp 2-sentence role definition based on their idea.\n"
+                    "2. Ask **3–4 crisp, targeted interview questions** to dial in:\n"
+                    "   - Exact scope (which sites, subreddits, files, or tools are IN vs OUT of bounds)\n"
+                    "   - Approval & strictness rules (what needs owner OK vs autonomous)\n"
+                    "   - Recurring schedule (manual only, every 4h, daily, etc.) & desired output (actions vs 1-tap decisions)\n"
+                    "3. End with `Choose an option:` giving 3 fast ways to proceed (e.g., accept the proposed role as-is, answer the questions above, or switch to a preset)."
+                )
+                key = uuid.uuid4().hex
+                self.db.execute(
+                    """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (key, bot, display_prompt, "working", "Designing custom role", now, None, "", "role_plan", None, None, key, None, tid),
+                )
+                if bot not in self.active:
+                    run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": True, "voice_mode": False, "source": "role_plan", "thread_id": tid}
+                    self.active[bot] = run
+                    run["task"] = asyncio.create_task(self.run(dict(bot_row), run, agent_prompt, None, [], False))
+                self.live.notify()
+                return web.json_response({"ok": True, "thread_id": tid, "threads": self._list_threads(bot)})
+            if act == "reset_session":
+                tid = field(body, "thread_id", 64)
+                self.db.execute("UPDATE bot_threads SET session=NULL WHERE id=? AND bot=?", (tid, bot))
                 self.live.notify()
                 return web.json_response({"ok": True, "threads": self._list_threads(bot)})
             if act == "archive":
@@ -1992,7 +2607,7 @@ class Desk:
                 self.live.notify()
                 return web.json_response({"ok": True, "threads": self._list_threads(bot)})
             raise web.HTTPBadRequest(text="Unknown thread action.")
-        return web.json_response({"threads": self._list_threads(bot)})
+        return web.json_response({"threads": self._list_threads(bot), "role_presets": THREAD_ROLE_PRESETS})
 
     async def thread(self, req):
         bot_row = self.bot(req)
@@ -2018,22 +2633,33 @@ class Desk:
             (bot,),
         ).fetchall()
         active = self.active.get(bot, {})
+        dev = req.get("device") or ""
+        if dev:
+            self.db.execute(
+                "INSERT OR REPLACE INTO thread_reads(device,bot,thread_id,seen) VALUES(?,?,?,?)",
+                (dev, bot, thread_id, time.time()),
+            )
         return web.json_response(
             {
                 "thread_id": thread_id,
-                "threads": self._list_threads(bot),
+                "threads": self._list_threads(bot, dev),
+                "role_presets": THREAD_ROLE_PRESETS,
                 "turns": [{**r, "result":json.loads(r["result"]) if r["result"] else None,
                            "revision":receipts.revision(r), "activity": json.loads(r["activity"])} for r in rows],
                 "memory":self.project_note(bot),
                 "readiness":self.readiness(bot),
                 "edit_mode": bot_row["edit_mode"] or "default",
                 "starred": bool(bot_row["starred"]),
+                "automations_paused": bool(bot_row["automations_paused"]),
+                "max_daily_runs": int(bot_row["max_daily_runs"] or 0),
+                "runs_today": int(self.db.execute("SELECT count(*) FROM turns WHERE bot=? AND started > ? AND coalesce(phase,'')!='Board update'", (bot, time.time() - 86400)).fetchone()[0]),
                 "decisions": [self._serialize_decision(d, bot_map) for d in dec_rows],
                 "board": [{"id":r["id"],"title":r["title"],"prompt":r["prompt"],"state":r["state"],"phase":r["phase"],
                            "reply":r["reply"][-900:],"result":json.loads(r["result"]) if r["result"] else None,
                            "revision":receipts.revision(r)} for r in cards],
                 "permissions": list(active.get("permissions", {}).values()),
                 "active": active.get("id") if (active.get("thread_id") or "") == thread_id else None,
+                "queue": self._list_queue(bot),
                 "tab": bool(self.research.row(bot)),
                 "browser_profile": self.research.bot_profile_info(bot) if self.research.remote.url else None,
             }
@@ -2300,14 +2926,33 @@ class Desk:
                     if studio_outcome:
                         self.db.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?)", (key, json.dumps(studio_outcome)))
                     return web.json_response({"id": key}, status=202)
-            if answer is None and bot["id"] in self.active:
-                raise web.HTTPConflict(text="Wait for or stop the current run.")
             now = time.time()
             thread_id = str(body.get("thread_id") or "").strip()[:64]
             if thread_id and not self.db.execute("SELECT 1 FROM bot_threads WHERE id=? AND bot=? AND archived=0", (thread_id, bot["id"])).fetchone():
                 thread_id = ""
             if thread_id:
                 self.db.execute("UPDATE bot_threads SET last_activity=? WHERE id=?", (now, thread_id))
+                # Answering inside a sub-thread clears any duplicate escalated reminder card in General for that thread
+                t_info = self.db.execute("SELECT title FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                t_ttl = (t_info["title"] if t_info else "") or ""
+                self.db.execute(
+                    """DELETE FROM turns WHERE bot=? AND COALESCE(thread_id,'')=''
+                       AND source IN ('thread_escalation','blocker_escalation')
+                       AND (subject=? OR phase IN (?,?))""",
+                    (bot["id"], thread_id, f"From {t_ttl}", f"Blocker reminder · {t_ttl}"),
+                )
+            if answer is None and (bot["id"] in self.active or self._at_concurrency_cap()):
+                qcount = self.db.execute("SELECT COUNT(*) FROM queued_messages WHERE bot=?", (bot["id"],)).fetchone()[0]
+                if qcount >= 25:
+                    raise web.HTTPConflict(text="Queue is full (max 25 queued tasks per bot).")
+                mode_val = str(body.get("mode") or "").strip()[:24]
+                self.db.execute(
+                    """INSERT OR IGNORE INTO queued_messages(id,bot,thread_id,prompt,mode,origin,created,not_before,retries)
+                       VALUES(?,?,?,?,?,?,?,?,0)""",
+                    (key, bot["id"], thread_id, prompt, mode_val, req["origin"], now, 0.0),
+                )
+                self.live.notify()
+                return web.json_response({"id": key, "queued": True}, status=202)
             self.db.execute("""INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(key,bot["id"],prompt,"done" if answer is not None else "working",
                 "Board update" if answer is not None else "Connecting to Hermes",now,now if answer is not None else None,
@@ -2601,6 +3246,8 @@ class Desk:
                 "plan_mode": True,
             })
             self.active.pop(bot["id"], None)
+            if not self.closing and not run.get("steering") and not run.get("stopping"):
+                asyncio.create_task(self.drain_queue())
             saved = self.db.execute("SELECT session FROM bots WHERE id=?", (bot["id"],)).fetchone()[0]
             self.project_status[bot["id"]] = {
                 "state": "ready" if run.get("connected") and status not in ("failed", "interrupted") else "unknown",
@@ -2710,10 +3357,71 @@ class Desk:
                 status = "stopped"
                 return
             thread_model = ""
+            thread_role_block = ""
             if thread_id:
-                trow = self.db.execute("SELECT session, model FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                trow = self.db.execute(
+                    "SELECT title, session, model, role, role_prompt, strict, tasks_json, dos, donts FROM bot_threads WHERE id=? AND bot=?",
+                    (thread_id, bot["id"]),
+                ).fetchone()
                 saved = trow["session"] if trow else None
                 thread_model = (trow["model"] or "") if trow else ""
+                t_dos = (trow["dos"] or "").strip() if trow else ""
+                t_donts = (trow["donts"] or "").strip() if trow else ""
+                if trow and ((trow["role_prompt"] or "").strip() or (trow["role"] or "").strip() or t_dos or t_donts):
+                    t_title = (trow["title"] or "").strip()
+                    t_role = (trow["role"] or "").strip()
+                    t_preset = THREAD_ROLE_MAP.get(t_role) or {}
+                    role_label = t_preset.get("name") or t_title or "Guided Role"
+                    rp = (trow["role_prompt"] or "").strip()
+                    strict_on = bool(trow["strict"])
+                    tasks = _parse_tasks_json(trow["tasks_json"])
+                    lines = [f"[Guided Thread Role: {role_label} ({'STRICT LOCK ON' if strict_on else 'Flexible Guidance'})]"]
+                    if rp:
+                        lines.append(rp)
+                    if strict_on:
+                        lines.append(
+                            "STRICT MODE RULE: Stay strictly within this thread's assigned role, tools, and task scope. "
+                            "Do NOT wander into unrelated parts of the project. If the user asks for work outside this role, "
+                            "briefly flag it and suggest creating a separate thread or switching off Strict mode before acting."
+                        )
+                    if t_dos or t_donts:
+                        lines.append("[THREAD GUARDRAILS — MUST ACKNOWLEDGE & STRICTLY OBEY]")
+                        if t_dos:
+                            do_items = [ln.lstrip("-•* ").strip() for ln in t_dos.splitlines() if ln.strip()]
+                            if do_items:
+                                lines.append("✅ DO (always follow):\n" + "\n".join(f"- {x}" for x in do_items))
+                        if t_donts:
+                            dont_items = [ln.lstrip("-•* ").strip() for ln in t_donts.splitlines() if ln.strip()]
+                            if dont_items:
+                                lines.append("🚫 DON'T (hard rules — never violate):\n" + "\n".join(f"- {x}" for x in dont_items))
+                        lines.append("Briefly acknowledge the relevant Do's/Don'ts before acting and strictly obey every rule above.")
+                    lines.append(
+                        "If you are blocked waiting on the human (e.g. site login, CAPTCHA/2FA, missing API key, or manual approval), "
+                        "include a single short line starting with `ACTION_NEEDED: <sign_in|verify|config|input> | <exact plain-English instruction>` "
+                        "so the Action Inbox shows them exactly what to do."
+                    )
+                    _social_hint = f"{t_role} {t_title}".lower()
+                    if bot["id"] != "project-growth-lab" and any(
+                        k in _social_hint for k in ("social", "market", "growth", "seo", "outreach", "reddit", "x ", "twitter", "youtube", "linkedin", "viral")
+                    ):
+                        _gp = self.state / "growth-intel.md"
+                        if _gp.is_file():
+                            _gtxt = _gp.read_text(encoding="utf-8", errors="ignore").strip()
+                            if _gtxt:
+                                lines.append(
+                                    "[GROWTH INSPIRATION & TEST CASES — OPTIONAL CREATIVE FUEL, NOT HARD RULES]\n"
+                                    "Use this as inspiration when crafting posts or campaigns — adapt to fit this specific project, "
+                                    "write like a real human (never AI-sounding templates or repeated links), and if you try a Test Case note `Tested: TC-XX`:\n"
+                                    + _gtxt[:3600]
+                                )
+                    if tasks:
+                        open_t = [t["text"] for t in tasks if not t.get("done")]
+                        done_t = [t["text"] for t in tasks if t.get("done")]
+                        if open_t:
+                            lines.append("Open thread tasks:\n" + "\n".join(f"- [ ] {x}" for x in open_t))
+                        if done_t:
+                            lines.append("Completed thread tasks:\n" + "\n".join(f"- [x] {x}" for x in done_t))
+                    thread_role_block = "\n".join(lines) + "\n\n"
                 worker = None
                 if not saved:
                     seed_row = self.db.execute(
@@ -2722,6 +3430,8 @@ class Desk:
                     ).fetchone()
                     if seed_row and (seed_row["reply"] or "").strip():
                         prompt = "[Branched conversation context]\n" + seed_row["reply"].strip()[:3500] + "\n\n" + prompt
+                if thread_role_block:
+                    prompt = thread_role_block + prompt
             else:
                 saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
                 worker = await self._claim_warm(bot["id"], folder, saved)
@@ -2824,13 +3534,22 @@ class Desk:
             status = "stopped" if run.get("stopping") else "interrupted"
         except Exception as exc:
             status = "failed"
-            append(
-                "\n"
-                + (
-                    str(exc)[:500]
-                    or "Hermes could not finish this task. Check the host service."
+            err_txt = str(exc)[:500] or "Hermes could not finish this task. Check the host service."
+            is_rate_limit = bool(re.search(r"\b429\b|rate.?limit|too many requests|quota|overloaded|temporarily unavailable", err_txt, re.I))
+            cur_retries = int(run.get("retries") or 0)
+            if is_rate_limit and cur_retries < 2 and not self.closing:
+                retry_id = uuid.uuid4().hex
+                t_orig = self.db.execute("SELECT prompt, thread_id FROM turns WHERE id=?", (key,)).fetchone()
+                orig_p = (t_orig["prompt"] if t_orig else "") or prompt
+                self.db.execute(
+                    """INSERT OR IGNORE INTO queued_messages(id,bot,thread_id,prompt,mode,origin,created,not_before,retries)
+                       VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (retry_id, bot["id"], thread_id, orig_p, "", run.get("origin") or "", time.time(), time.time() + 120.0, cur_retries + 1),
                 )
-            )
+                run["rate_retry_scheduled"] = True
+                append(f"\n⚠️ Rate-limited ({err_txt[:160]}) — auto-retrying in 2 min (attempt {cur_retries + 2}/3).")
+            else:
+                append("\n" + err_txt)
         finally:
             if grant:
                 self.research.grants.pop(grant, None)
@@ -2842,10 +3561,69 @@ class Desk:
                     status = "stopped"
                 end_phase = {"done":"Reply finished","failed":"Hermes failed","blocked":"Blocked","stopped":"Stopped",
                              "interrupted":"Interrupted"}.get(status,status)
+            end_ts = time.time()
             self.db.execute(
                 "UPDATE turns SET state=?,phase=?,ended=? WHERE id=?",
-                (status,end_phase,time.time(),key),
+                (status,end_phase,end_ts,key),
             )
+            # Quiet sub-threads -> escalate to General only when a scheduled sub-thread needs a decision or is blocked/failed
+            if thread_id and run.get("source") == "thread_schedule":
+                try:
+                    t_meta = self.db.execute("SELECT title FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                    t_rep = self.db.execute("SELECT reply FROM turns WHERE id=?", (key,)).fetchone()
+                    rep_txt = (t_rep["reply"] or "") if t_rep else ""
+                    needs_call = status in ("blocked", "failed") or ("choose an option:" in rep_txt.lower())
+                    if needs_call and t_meta:
+                        t_title = t_meta["title"]
+                        badge = "⚠️" if status in ("blocked", "failed") else "📌"
+                        excerpt = rep_txt.strip()[-900:] if len(rep_txt.strip()) > 900 else rep_txt.strip()
+                        esc_body = f"{badge} **[{t_title}]** needs your call:\n\n{excerpt}"
+                        if "choose an option:" not in esc_body.lower():
+                            esc_body += f"\n\nChoose an option:\n1. Open {t_title} and resolve\n2. Dismiss for now"
+                        esc_id = uuid.uuid4().hex
+                        self.db.execute(
+                            """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,subject,thread_id)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                            (esc_id, bot["id"], f"{badge} {t_title} needs your call", "done",
+                             f"From {t_title}", end_ts, end_ts, esc_body, "thread_escalation", thread_id, ""),
+                        )
+                        self.db.execute("UPDATE bot_threads SET last_escalated=? WHERE id=?", (end_ts, thread_id))
+                except Exception:
+                    pass
+            # Auto-report-back: when a bot-to-bot handoff finishes, post the result directly back into the requester's chat
+            if run.get("source") == "handoff" and not run.get("steering"):
+                try:
+                    ho = self.db.execute("SELECT * FROM bot_handoffs WHERE turn_id=?", (key,)).fetchone()
+                    if ho:
+                        ho_status = "done" if status == "done" else ("blocked" if status == "blocked" else "failed")
+                        self.db.execute("UPDATE bot_handoffs SET status=? WHERE id=?", (ho_status, ho["id"]))
+                        from_ref = (ho["from_bot"] or "").strip()
+                        if from_ref and from_ref != bot["id"]:
+                            parent_bot = self.db.execute(
+                                "SELECT id, name FROM bots WHERE id=? OR lower(name)=lower(?)",
+                                (from_ref, from_ref),
+                            ).fetchone()
+                            if parent_bot and parent_bot["id"] != bot["id"]:
+                                from_id = parent_bot["id"]
+                                t_rep = self.db.execute("SELECT reply FROM turns WHERE id=?", (key,)).fetchone()
+                                rep_txt = ((t_rep["reply"] or "") if t_rep else "").strip()
+                                excerpt = rep_txt[:950] + ("…" if len(rep_txt) > 950 else "")
+                                badge = "✅" if status == "done" else ("⚠️" if status == "blocked" else "❌")
+                                verb = "finished" if status == "done" else ("is blocked" if status == "blocked" else "failed")
+                                child_name = bot["name"] or bot["id"]
+                                th_lbl = f" ({ho['thread_title']})" if ho["thread_title"] else ""
+                                task_short = (ho["task"] or "").splitlines()[0].strip()[:120]
+                                report_body = f"{badge} **{child_name}**{th_lbl} {verb} handoff `{ho['id']}`:\n> {task_short}\n\n{excerpt or '(No reply text recorded)'}"
+                                rep_id = uuid.uuid4().hex
+                                self.db.execute(
+                                    """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,subject,thread_id)
+                                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                                    (rep_id, from_id, f"{badge} Handoff result from {child_name}", "done" if status == "done" else status,
+                                     f"From {child_name}", end_ts, end_ts, report_body, "handoff_report", ho["id"], ""),
+                                )
+                                self.live.notify()
+                except Exception:
+                    pass
             if status == "done" and not run.get("steering"):
                 self._auto_resolve_refs(bot, key)
             if bot["id"] not in studio.STUDIO_IDS:
@@ -2855,6 +3633,8 @@ class Desk:
                     "plan_mode": False,
                 })
             self.active.pop(bot["id"], None)
+            if not self.closing and not run.get("steering") and not run.get("stopping"):
+                asyncio.create_task(self.drain_queue())
             saved = self.db.execute("SELECT session FROM bots WHERE id=?",(bot["id"],)).fetchone()[0]
             self.project_status[bot["id"]] = {"state":"ready" if run.get("connected") and status not in ("failed","interrupted") else "unknown",
                                               "checked":time.time(),"session":saved}
@@ -2997,6 +3777,27 @@ class Desk:
         self.live.notify()
         return web.json_response(updated)
 
+    async def social_playbooks_api(self, req):
+        guides_dir = Path(__file__).resolve().parent / "guides"
+        playbook_path = guides_dir / "social-playbooks.md"
+        learned_path = self.state / "social-learned-notes.md"
+        growth_path = self.state / "growth-intel.md"
+        if req.method == "POST":
+            body = await request_data(req)
+            which = str(body.get("which") or "learned").strip()
+            content = str(body.get("content") or "")[:40000]
+            target = playbook_path if which == "playbook" else (growth_path if which == "growth" else learned_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(tmp, target)
+            return web.json_response({"ok": True, "which": which})
+        return web.json_response({
+            "playbook": playbook_path.read_text(encoding="utf-8", errors="ignore") if playbook_path.is_file() else "",
+            "learned": learned_path.read_text(encoding="utf-8", errors="ignore") if learned_path.is_file() else "",
+            "growth": growth_path.read_text(encoding="utf-8", errors="ignore") if growth_path.is_file() else "",
+        })
+
     async def studio_snapshots(self, req):
         body = await request_data(req)
         action = str(body.get("action") or "create")
@@ -3132,6 +3933,1175 @@ class Desk:
         run["task"] = asyncio.create_task(self.run(bot, run, plan["agent_prompt"], None, [], False))
         return True
 
+    def _list_queue(self, bot):
+        tmap = {"": "General"}
+        for tr in self.db.execute("SELECT id, title FROM bot_threads WHERE bot=?", (bot,)):
+            tmap[tr["id"]] = tr["title"] or "Thread"
+        rows = self.db.execute(
+            "SELECT id, thread_id, prompt, mode, created FROM queued_messages WHERE bot=? ORDER BY created ASC, rowid ASC",
+            (bot,),
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "thread_id": r["thread_id"] or "",
+                "thread_title": tmap.get(r["thread_id"] or "", "General"),
+                "message": r["prompt"],
+                "mode": r["mode"] or "",
+                "created": r["created"],
+            }
+            for r in rows
+        ]
+
+    @staticmethod
+    def _classify_inbox_action(state, reply, phase, bot_name):
+        rep = (reply or "").strip()
+        low = (rep + "\n" + (phase or "")).lower()
+        # 1. Explicit bot-provided ACTION_NEEDED: <type> | <instruction>
+        m = re.search(r"(?im)^\s*ACTION_NEEDED\s*:\s*([a-z0-9_-]+)\s*\|\s*(.+)$", rep)
+        if m:
+            raw_t = m.group(1).strip().lower()
+            instr = m.group(2).strip().rstrip(".") + "."
+            meta = {
+                "sign_in": ("sign_in", "🔑", "Sign-in required", "Open thread & browser →", True),
+                "signin": ("sign_in", "🔑", "Sign-in required", "Open thread & browser →", True),
+                "login": ("sign_in", "🔑", "Sign-in required", "Open thread & browser →", True),
+                "verify": ("verify", "🧩", "Verification / 2FA needed", "Open thread & browser →", True),
+                "captcha": ("verify", "🧩", "Verification / 2FA needed", "Open thread & browser →", True),
+                "2fa": ("verify", "🧩", "Verification / 2FA needed", "Open thread & browser →", True),
+                "config": ("config", "⚙️", "Setup / key needed", "Open thread to fix →", True),
+                "setup": ("config", "⚙️", "Setup / key needed", "Open thread to fix →", True),
+                "input": ("input", "✋", "Needs your input", "Open thread to reply →", True),
+                "approval": ("input", "✋", "Needs your approval", "Open thread to reply →", True),
+            }.get(raw_t, ("input", "✋", "Needs your input", "Open thread →", True))
+            return {
+                "type": meta[0], "icon": meta[1], "label": meta[2],
+                "instruction": instr, "cta": meta[3], "urgent": meta[4],
+            }
+
+        # Helper: detect site/platform mentioned in reply
+        site = ""
+        for pat, label in (
+            (r"\b(x\.com|twitter\.com|twitter)\b", "X.com"),
+            (r"\breddit\b", "Reddit"),
+            (r"\blinkedin\b", "LinkedIn"),
+            (r"\bgoogle\b|\bgmail\b", "Google"),
+            (r"\bgithub\b", "GitHub"),
+            (r"\btiktok\b", "TikTok"),
+            (r"\binstagram\b", "Instagram"),
+            (r"\byoutube\b", "YouTube"),
+            (r"\bfacebook\b", "Facebook"),
+            (r"\bdiscord\b", "Discord"),
+            (r"\bstripe\b", "Stripe"),
+            (r"\bcloudflare\b", "Cloudflare"),
+            (r"\bvercel\b", "Vercel"),
+        ):
+            if re.search(pat, low):
+                site = label
+                break
+
+        has_opts = "choose an option:" in low
+        is_blocked_or_failed = state in ("blocked", "failed")
+
+        # 2. Sign-in / expired session detection
+        signin_pat = (
+            r"sign\s*in|signed\s*out|log\s*in|logged\s*out|login\s*(wall|required|page|screen|expired)|"
+            r"session\s*expired|re-?authenticate|not\s*logged\s*in|cookies?\s*expired|open\s*browser\s*and\s*sign"
+        )
+        if re.search(signin_pat, low) and (is_blocked_or_failed or not has_opts):
+            where = f"to {site} " if site else ""
+            return {
+                "type": "sign_in",
+                "icon": "🔑",
+                "label": "Sign-in required",
+                "instruction": f"Sign in {where}in MeshChief ({bot_name} profile), then tap Retry.",
+                "cta": "Open thread & browser →",
+                "urgent": True,
+            }
+
+        # 3. CAPTCHA / human verification / 2FA
+        verify_pat = (
+            r"captcha|recaptcha|hcaptcha|turnstile|verify\s*you\s*are\s*human|human\s*verification|"
+            r"\b2fa\b|two-?factor|verification\s*code|\botp\b|security\s*check|cloudflare\s*challenge"
+        )
+        if re.search(verify_pat, low) and (is_blocked_or_failed or not has_opts):
+            where = f"{site} " if site else ""
+            return {
+                "type": "verify",
+                "icon": "🧩",
+                "label": "Verification / 2FA needed",
+                "instruction": f"Complete the {where}human check or 2FA in MeshChief, then tap Retry.",
+                "cta": "Open thread & browser →",
+                "urgent": True,
+            }
+
+        # Helper: extract concise plain-English error line from reply
+        def _short_reason(text, fallback):
+            for ln in (text or "").splitlines():
+                s = re.sub(r"[`*_#>]+", "", ln).strip(" -•:")
+                if not s or len(s) < 12:
+                    continue
+                if re.search(r"error|failed|invalid|disconnected|not connected|missing|denied|rejected|blocked|timed out|400|401|403|429|500", s, re.I):
+                    return (s[:125] + "…") if len(s) > 125 else s
+            return fallback
+
+        # 4. Missing API key / backend / MCP / config (require actual failure signal, never healthy status)
+        if is_blocked_or_failed:
+            if re.search(r"invalidapikey|bing.*(invalid|errorcode\s*3|blocked by key|api\s*key)", low):
+                return {
+                    "type": "config",
+                    "icon": "⚙️",
+                    "label": "Bing API key rejected",
+                    "instruction": "Bing Webmaster API key returned InvalidApiKey — refresh the key in Bing Webmaster Tools.",
+                    "cta": "Open thread to fix →",
+                    "urgent": True,
+                }
+            if re.search(r"mcp\s*server[^.\n]{0,30}not\s*connected|meshchief\s*mcp\s*disconnected|mcp\s*bridge[^.\n]{0,25}(down|offline|disconnected|failed)", low):
+                return {
+                    "type": "config",
+                    "icon": "🔌",
+                    "label": "MeshChief MCP disconnected",
+                    "instruction": "MeshChief MCP bridge was offline during this run — tap Retry now or check MeshChief.",
+                    "cta": "Open thread →",
+                    "urgent": True,
+                }
+            if re.search(r"web\.extract_backend|search-?only", low):
+                return {
+                    "type": "config",
+                    "icon": "⚙️",
+                    "label": "Tool config needed",
+                    "instruction": "Web extract tool is set to search-only — use MeshChief browser or update web.extract_backend.",
+                    "cta": "Open thread to fix →",
+                    "urgent": True,
+                }
+            config_pat = (
+                r"api[_\s-]?key[^.\n]{0,30}(missing|invalid|expired|rejected|required|not set)|"
+                r"(missing|invalid|expired)\s*(api[_\s-]?key|credential|env|token|secret)|"
+                r"not\s*configured|401\s*unauthorized|403\s*(forbidden|host_denied)|permission\s*denied"
+            )
+            if re.search(config_pat, low):
+                return {
+                    "type": "config",
+                    "icon": "⚙️",
+                    "label": "Setup / key needed",
+                    "instruction": _short_reason(rep, "Needs an API key, tool setting, or connection fix — open thread for details."),
+                    "cta": "Open thread to fix →",
+                    "urgent": True,
+                }
+
+        # 5. Failed / rate-limit / generic blocked
+        if state == "failed":
+            if re.search(r"429|rate\s*limit|quota|overloaded|too\s*many\s*requests|internal\s*error", low):
+                return {
+                    "type": "error",
+                    "icon": "⚠️",
+                    "label": "Temporary error",
+                    "instruction": _short_reason(rep, "Hit a temporary model/tool error — tap Retry or open thread to inspect."),
+                    "cta": "Open thread →",
+                    "urgent": True,
+                }
+            return {
+                "type": "error",
+                "icon": "⚠️",
+                "label": "Run failed",
+                "instruction": _short_reason(rep, "Run stopped with an error — tap Retry or open thread to inspect."),
+                "cta": "Open thread →",
+                "urgent": True,
+            }
+
+        if state == "blocked" and not has_opts:
+            return {
+                "type": "input",
+                "icon": "✋",
+                "label": "Needs your input",
+                "instruction": "Bot is paused waiting on your reply — open thread to view & respond.",
+                "cta": "Open thread to reply →",
+                "urgent": True,
+            }
+
+        # 6. Decision / options ready
+        return {
+            "type": "decision",
+            "icon": "✅",
+            "label": "Decision ready",
+            "instruction": "Pick one or more options below to queue the next step.",
+            "cta": "Open thread →",
+            "urgent": False,
+        }
+
+    async def get_inbox(self, req):
+        now = time.time()
+        snooze_rows = self.db.execute(
+            "SELECT bot, thread_id, until FROM inbox_snoozes WHERE until>?", (now,)
+        ).fetchall()
+        snoozed = {(r["bot"], r["thread_id"] or "") for r in snooze_rows}
+        snooze_map = {(r["bot"], r["thread_id"] or ""): float(r["until"] or 0) for r in snooze_rows}
+        queued_pairs = {
+            (r["bot"], r["thread_id"] or "")
+            for r in self.db.execute("SELECT bot, thread_id FROM queued_messages")
+        }
+        q_counts = {}
+        for r in self.db.execute("SELECT bot, COUNT(*) AS c FROM queued_messages GROUP BY bot"):
+            q_counts[r["bot"]] = int(r["c"])
+        bots = self.db.execute(
+            "SELECT id, name, color, kind, automations_paused FROM bots ORDER BY name COLLATE NOCASE ASC"
+        ).fetchall()
+        items = []
+        proj_counts = {}
+        for b in bots:
+            bid = b["id"]
+            if bid in studio.STUDIO_IDS:
+                continue
+            active_run = self.active.get(bid) or {}
+            active_tid = active_run.get("thread_id") if active_run else None
+            t_rows = self.db.execute(
+                "SELECT id, title, role, schedule_mins, schedule_mode FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+                (bid,),
+            ).fetchall()
+            threads_to_check = [("", "General", "", 0, "review")]
+            for tr in t_rows:
+                threads_to_check.append((tr["id"], tr["title"] or "Thread", tr["role"] or "", int(tr["schedule_mins"] or 0), tr["schedule_mode"] or "review"))
+            sub_waiting = set()
+            bot_items = []
+            for tid, ttitle, trole, s_mins, s_mode in threads_to_check:
+                if active_tid is not None and active_tid == tid:
+                    continue
+                if (bid, tid) in queued_pairs or (bid, tid) in snoozed or (bid, "*") in snoozed:
+                    continue
+                latest = self.db.execute(
+                    """SELECT id, prompt, state, phase, ended, started, reply, source
+                       FROM turns WHERE bot=? AND COALESCE(thread_id,'')=?
+                       ORDER BY started DESC, id DESC LIMIT 1""",
+                    (bid, tid),
+                ).fetchone()
+                if not latest:
+                    continue
+                st = latest["state"] or ""
+                rep = latest["reply"] or ""
+                src = latest["source"] or ""
+                if tid == "" and src in ("thread_escalation", "blocker_escalation"):
+                    continue
+                needs = st in ("blocked", "failed") or (st == "done" and "choose an option:" in rep.lower())
+                if not needs:
+                    continue
+                if tid:
+                    sub_waiting.add(tid)
+                preset = THREAD_ROLE_MAP.get(trole) or {}
+                act = self._classify_inbox_action(st, rep, latest["phase"] or "", b["name"])
+                s_hold = ""
+                if s_mins > 0:
+                    if st in ("blocked", "failed"):
+                        s_hold = "error"
+                    elif s_mode != "scrape" and st == "done" and "choose an option:" in rep.lower():
+                        s_hold = "approval"
+                bot_items.append({
+                    "bot_id": bid,
+                    "bot_name": b["name"],
+                    "bot_color": b["color"] or "iris",
+                    "thread_id": tid,
+                    "thread_title": ttitle,
+                    "role_icon": preset.get("icon", ""),
+                    "turn_id": latest["id"],
+                    "state": st,
+                    "phase": latest["phase"] or "",
+                    "ended": latest["ended"] or latest["started"] or 0,
+                    "reply": rep[-3200:],
+                    "bot_working": bid in self.active,
+                    "bot_queue_count": q_counts.get(bid, 0),
+                    "schedule_mins": s_mins,
+                    "schedule_mode": s_mode,
+                    "schedule_hold": s_hold,
+                    "action": act,
+                })
+            if bot_items:
+                items.extend(bot_items)
+                proj_counts[bid] = {
+                    "bot_id": bid,
+                    "bot_name": b["name"],
+                    "bot_color": b["color"] or "iris",
+                    "count": len(bot_items),
+                    "working": bid in self.active,
+                    "queue_count": q_counts.get(bid, 0),
+                    "automations_paused": bool(b["automations_paused"]),
+                }
+        _prio = {"sign_in": 0, "verify": 1, "input": 2, "config": 3, "error": 4, "decision": 5}
+        items.sort(key=lambda x: (_prio.get((x.get("action") or {}).get("type", "decision"), 5), -(x["ended"] or 0)))
+        type_counts = {}
+        for it in items:
+            t = (it.get("action") or {}).get("type", "decision")
+            type_counts[t] = type_counts.get(t, 0) + 1
+        projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
+        bot_by_id = {b["id"]: b for b in bots}
+        thread_titles = {}
+        for tr in self.db.execute("SELECT bot, id, title FROM bot_threads WHERE archived=0"):
+            thread_titles[(tr["bot"], tr["id"])] = tr["title"] or "Thread"
+        silenced = []
+        seen_sil = set()
+        for (s_bid, s_tid), until_ts in snooze_map.items():
+            b = bot_by_id.get(s_bid)
+            if not b or s_bid in studio.STUDIO_IDS:
+                continue
+            indef = (until_ts - now) > 365 * 86400
+            silenced.append({
+                "bot_id": s_bid,
+                "bot_name": b["name"],
+                "bot_color": b["color"] or "iris",
+                "thread_id": s_tid,
+                "thread_title": "Entire project" if s_tid == "*" else (thread_titles.get((s_bid, s_tid), "General") if s_tid else "General"),
+                "scope": "project" if s_tid == "*" else "thread",
+                "until": until_ts,
+                "indefinite": indef,
+                "automations_paused": bool(b["automations_paused"]),
+            })
+            seen_sil.add((s_bid, s_tid))
+        for b in bots:
+            bid = b["id"]
+            if bid in studio.STUDIO_IDS or not b["automations_paused"]:
+                continue
+            if (bid, "*") not in seen_sil:
+                silenced.append({
+                    "bot_id": bid,
+                    "bot_name": b["name"],
+                    "bot_color": b["color"] or "iris",
+                    "thread_id": "*",
+                    "thread_title": "Automations paused",
+                    "scope": "paused_only",
+                    "until": 0,
+                    "indefinite": True,
+                    "automations_paused": True,
+                })
+        silenced.sort(key=lambda x: (0 if x["scope"] in ("project", "paused_only") else 1, x["bot_name"].lower()))
+        return web.json_response({
+            "total": len(items),
+            "projects": projects,
+            "type_counts": type_counts,
+            "silenced": silenced,
+            "items": items,
+        })
+
+    def _max_concurrent(self):
+        try:
+            notif = (studio.load_app_settings(self.state) or {}).get("notifications") or {}
+            v = int(notif.get("max_concurrent_bots", 4))
+            return max(0, v)
+        except Exception:
+            return 4
+
+    def _at_concurrency_cap(self):
+        cap = self._max_concurrent()
+        return cap > 0 and len(self.active) >= cap
+
+    async def mark_all_read(self, req):
+        now = time.time()
+        self.db.execute(
+            "INSERT OR REPLACE INTO reads(device,bot,seen) SELECT ?,id,? FROM bots",
+            (req["device"], now),
+        )
+        self.db.commit()
+        return web.json_response({"ok": True, "seen": now})
+
+    async def chief_board(self, req):
+        if req.method == "POST":
+            data = await req.json()
+            act = str(data.get("action") or "").strip()
+            if act == "run_sweep":
+                trow = self.db.execute(
+                    "SELECT id FROM bot_threads WHERE bot='chief-of-staff' AND title LIKE '%Fleet Sweep%' AND archived=0 LIMIT 1"
+                ).fetchone()
+                tid = trow["id"] if trow else ""
+                item = enqueue_handoff(
+                    self.db,
+                    "chief-of-staff",
+                    "Manual Fleet Sweep requested from Orchestrator Board. Check chief_sweep_tools.py status, pace Neon 1-by-1, advance highest-value safe work, and report 3-5 crisp bullets (NO 'Guardrails acknowledged' preamble).",
+                    from_bot="Owner",
+                    thread_id=tid,
+                    depth=0,
+                )
+                self.db.commit()
+                return web.json_response({"ok": True, "queued": item})
+            if act == "resolve_turn":
+                turn_id = str(data.get("turn_id") or "").strip()
+                choice = str(data.get("choice") or "").strip()
+                trow = self.db.execute("SELECT id, bot, thread_id FROM turns WHERE id=? LIMIT 1", (turn_id,)).fetchone()
+                if not trow:
+                    return web.json_response({"ok": False, "error": "Turn not found"}, status=404)
+                self.db.execute("UPDATE turns SET state='done', phase='Resolved', board_dismissed=1 WHERE id=?", (turn_id,))
+                if choice and choice.lower() != "dismiss":
+                    enqueue_handoff(
+                        self.db,
+                        trow["bot"],
+                        f"Owner decided: {choice}. Execute this decision cleanly and record the preference in LEARNED_PREFERENCES.md.",
+                        from_bot="Owner",
+                        thread_id=trow["thread_id"] or "",
+                        depth=0,
+                    )
+                self.db.commit()
+                return web.json_response({"ok": True, "resolved": turn_id, "choice": choice})
+            if act == "add_rule":
+                rule = str(data.get("rule") or "").strip()
+                if not rule:
+                    return web.json_response({"ok": False, "error": "Rule text required"}, status=400)
+                pref_path = self.state / "workspaces" / "chief-of-staff" / "LEARNED_PREFERENCES.md"
+                pref_path.parent.mkdir(parents=True, exist_ok=True)
+                day = time.strftime("%Y-%m-%d", time.gmtime())
+                with pref_path.open("a", encoding="utf-8") as f:
+                    f.write(f"- **{day} · Owner Rule:** {rule}\n")
+                return web.json_response({"ok": True})
+            if act == "delete_rule":
+                idx = int(data.get("index", -1))
+                pref_path = self.state / "workspaces" / "chief-of-staff" / "LEARNED_PREFERENCES.md"
+                if pref_path.exists():
+                    lines = pref_path.read_text(encoding="utf-8").splitlines()
+                    rule_lines = [i for i, l in enumerate(lines) if l.strip().startswith("- ")]
+                    if 0 <= idx < len(rule_lines):
+                        del lines[rule_lines[idx]]
+                        pref_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+                        return web.json_response({"ok": True})
+                return web.json_response({"ok": False, "error": "Rule not found"}, status=404)
+            return web.json_response({"ok": False, "error": "Unknown action"}, status=400)
+
+        now = time.time()
+        working = [dict(r) for r in self.db.execute(
+            "SELECT t.id, t.bot, b.name AS bot_name, t.started FROM turns t LEFT JOIN bots b ON b.id=t.bot WHERE t.state='working'"
+        )]
+        queued = self.db.execute("SELECT COUNT(*) FROM bot_handoffs WHERE status='queued'").fetchone()[0]
+
+        # Open formal decisions
+        open_decs = []
+        for r in self.db.execute(
+            "SELECT d.id, d.bot, b.name AS bot_name, d.title, d.detail, d.priority, d.options, d.created "
+            "FROM decisions d LEFT JOIN bots b ON b.id=d.bot WHERE d.status='open' ORDER BY d.created DESC LIMIT 25"
+        ):
+            try:
+                opts = json.loads(r["options"] or "[]")
+            except Exception:
+                opts = []
+            open_decs.append({
+                "kind": "decision",
+                "id": r["id"],
+                "bot_id": r["bot"],
+                "bot_name": r["bot_name"] or r["bot"],
+                "title": r["title"],
+                "detail": (r["detail"] or "")[:500],
+                "priority": r["priority"] or "normal",
+                "options": opts if isinstance(opts, list) and opts else ["Approve", "Hold / Skip"],
+                "created": r["created"] or now,
+            })
+
+        def _strip_boilerplate(txt: str) -> str:
+            t = (txt or "").strip()
+            t = re.sub(r"^Guardrails acknowledged:[^\n]*\n+", "", t, flags=re.I)
+            t = re.sub(r"^Scheduled 2-hour Fleet Sweep complete\.?\s*\n+", "", t, flags=re.I)
+            return t.strip()
+
+        def _extract_bullets(txt: str) -> list:
+            clean = _strip_boilerplate(txt)
+            bullets = []
+            for ln in clean.splitlines():
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                if re.match(r"^[-*•]\s+", s) or re.match(r"^\d+[.)]\s+", s):
+                    s = re.sub(r"^([-*•]|\d+[.)])\s+", "", s).strip()
+                    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+                    s = re.sub(r"`([^`]+)`", r"\1", s)
+                    if len(s) > 10:
+                        bullets.append(s[:220])
+                if len(bullets) >= 5:
+                    break
+            if not bullets and clean:
+                first = re.sub(r"\s+", " ", clean)
+                first = re.sub(r"\*\*([^*]+)\*\*", r"\1", first)
+                bullets.append(first[:220])
+            return bullets
+
+        # Blocked Chief of Staff turns -> surface as 1-tap decision cards
+        for r in self.db.execute(
+            "SELECT id, thread_id, prompt, reply, started, ended FROM turns "
+            "WHERE bot='chief-of-staff' AND state='blocked' AND COALESCE(board_dismissed,0)=0 ORDER BY started DESC LIMIT 10"
+        ):
+            clean = _strip_boilerplate(r["reply"] or "")
+            opts = []
+            for m in re.finditer(r"(?:^|\n)\s*(\d+)[.)]\s+\*{0,2}([^\n]{3,90})", clean):
+                lbl = re.sub(r"\*+", "", m.group(2)).strip(" :-—")
+                if lbl and len(opts) < 4:
+                    opts.append(f"{m.group(1)}. {lbl[:70]}")
+            if not opts:
+                opts = ["Approve & Proceed"]
+            first_line = (clean.splitlines()[0] if clean else (r["prompt"] or "Chief of Staff needs your input")).lstrip("# ").strip()
+            first_line = re.sub(r"\*+", "", first_line)[:120]
+            open_decs.append({
+                "kind": "chief_turn",
+                "id": r["id"],
+                "bot_id": "chief-of-staff",
+                "bot_name": "Chief of Staff",
+                "title": first_line,
+                "detail": "\n".join(_extract_bullets(clean)[:3]),
+                "priority": "urgent",
+                "options": opts,
+                "created": r["ended"] or r["started"] or now,
+            })
+
+        # Recent 2-hour sweeps (exclude noisy blocker-reminder echoes)
+        sweeps = []
+        for r in self.db.execute(
+            "SELECT t.id, t.state, t.phase, t.prompt, t.reply, t.started, t.ended, bt.title AS thread_title "
+            "FROM turns t LEFT JOIN bot_threads bt ON bt.id=t.thread_id "
+            "WHERE t.bot='chief-of-staff' AND COALESCE(t.phase,'') NOT LIKE 'Blocker reminder%' "
+            "ORDER BY t.started DESC LIMIT 16"
+        ):
+            clean = _strip_boilerplate(r["reply"] or "")
+            sweeps.append({
+                "id": r["id"],
+                "state": r["state"] or "done",
+                "phase": r["phase"] or "",
+                "thread_title": r["thread_title"] or "Fleet Sweep",
+                "ts": r["ended"] or r["started"] or now,
+                "bullets": _extract_bullets(clean),
+                "raw": clean[:1800],
+            })
+
+        rules = []
+        pref_path = self.state / "workspaces" / "chief-of-staff" / "LEARNED_PREFERENCES.md"
+        if pref_path.exists():
+            for ln in pref_path.read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if s.startswith("- "):
+                    clean_r = re.sub(r"\*\*([^*]+)\*\*", r"\1", s[2:].strip())
+                    clean_r = re.sub(r"`([^`]+)`", r"\1", clean_r)
+                    rules.append(clean_r)
+
+        sweeps_24h = self.db.execute(
+            "SELECT COUNT(*) FROM turns WHERE bot='chief-of-staff' AND COALESCE(phase,'') NOT LIKE 'Blocker reminder%' AND started >= ?",
+            (now - 86400,),
+        ).fetchone()[0]
+
+        return web.json_response({
+            "ok": True,
+            "working": working,
+            "queued_count": queued,
+            "sweeps_24h": sweeps_24h,
+            "decisions": open_decs,
+            "sweeps": sweeps,
+            "rules": rules,
+        })
+
+    async def get_backup_status(self, req):
+        log_dir_env = os.environ.get("HERMES_BACKUP_LOG_DIR", "").strip()
+        if not log_dir_env:
+            return web.json_response({"available": False})
+        log_dir = Path(log_dir_env)
+        status_path = log_dir / "status.json"
+        if not status_path.exists():
+            return web.json_response({"available": False})
+
+        def _parse_size_gb(val_str: str) -> float:
+            m = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGTP]?i?B)\b", val_str or "", re.I)
+            if not m:
+                return 0.0
+            n = float(m.group(1))
+            u = m.group(2).lower()
+            scale = {
+                "b": 1 / (1024 ** 3),
+                "kb": 1e3 / (1024 ** 3), "kib": 1 / (1024 ** 2),
+                "mb": 1e6 / (1024 ** 3), "mib": 1 / 1024,
+                "gb": 1e9 / (1024 ** 3), "gib": 1.0,
+                "tb": 1e12 / (1024 ** 3), "tib": 1024.0,
+            }.get(u, 0.0)
+            return round(n * scale, 4)
+
+        def _tail_log_info(lp: Path) -> dict:
+            out = {"transferred": "", "transferred_gb": 0.0, "speed": "", "eta": "", "xfr": "", "stats_at": "", "last_file": "", "errors": 0}
+            if not lp.exists():
+                return out
+            try:
+                sz = lp.stat().st_size
+                with lp.open("rb") as f:
+                    if sz > 131072:
+                        f.seek(sz - 131072)
+                    chunk = f.read().decode("utf-8", errors="replace")
+                lines = chunk.splitlines()
+                for ln in reversed(lines):
+                    if not out["transferred"]:
+                        sm = re.match(
+                            r"^(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})\s+INFO\s+:\s+([0-9.]+\s+\S+)\s+/\s+([0-9.]+\s+\S+),\s*\d+%,\s*([^,]+),\s*ETA\s+([^\s(]+)(?:\s*\(xfr#([^)]+)\))?",
+                            ln,
+                        )
+                        if sm:
+                            out["stats_at"] = sm.group(1)
+                            out["transferred"] = sm.group(2)
+                            out["transferred_gb"] = _parse_size_gb(sm.group(2))
+                            out["speed"] = sm.group(4).strip()
+                            out["eta"] = sm.group(5).strip()
+                            out["xfr"] = (sm.group(6) or "").strip()
+                    if not out["last_file"]:
+                        fm = re.search(r"INFO\s+:\s+(.+?):\s+Copied\b", ln)
+                        if fm:
+                            out["last_file"] = fm.group(1).strip()
+                    if out["transferred"] and out["last_file"]:
+                        break
+                out["errors"] = sum(1 for ln in lines if " ERROR " in ln or "\tERROR" in ln)
+            except Exception:
+                pass
+            return out
+
+        def _collect():
+            import subprocess as _sp
+            import urllib.request as _ureq
+            st = {}
+            try:
+                st = json.loads(status_path.read_text(encoding="utf-8"))
+            except Exception:
+                st = {}
+            manifest = {}
+            mp = log_dir / "manifest.json"
+            if mp.exists():
+                try:
+                    manifest = json.loads(mp.read_text(encoding="utf-8"))
+                except Exception:
+                    manifest = {}
+            svc = manifest.get("service") or ""
+            svc_state = "unknown"
+            svc_since = ""
+            try:
+                r = _sp.run(["systemctl", "is-active", svc], capture_output=True, text=True, timeout=3)
+                svc_state = (r.stdout or r.stderr or "unknown").strip()
+                r2 = _sp.run(["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", svc], capture_output=True, text=True, timeout=3)
+                svc_since = (r2.stdout or "").strip()
+            except Exception:
+                pass
+
+            sites_map = st.get("sites") or {}
+            manifest_sites = manifest.get("sites") or [{"site": k, "target_gb": 0.0} for k in sites_map.keys()]
+            cur_site = st.get("current_site") or ""
+            cur_phase = (sites_map.get(cur_site) or {}).get("phase") or ""
+
+            live_log = None
+            if cur_site:
+                cand = log_dir / f"{cur_site}-{'db' if cur_phase == 'db_and_config' else 'files'}.log"
+                if cand.exists():
+                    live_log = _tail_log_info(cand)
+
+            # Optional fast Hetzner Storage Box API size lookup
+            box_used_gb = None
+            box_total_gb = float(manifest.get("box_total_gb") or 5120)
+            box_id = manifest.get("box_id")
+            if box_id:
+                try:
+                    cred_p = Path(os.environ.get("HERMES_BACKUP_CRED_FILE", ""))
+                    if cred_p.exists():
+                        ct = cred_p.read_text(encoding="utf-8", errors="ignore")
+                        tm = re.search(r"### Hetzner \(MeshChief Cloud\).*?API Token:\*\*\s*`([^`]+)`", ct, re.S) or re.search(r"Hetzner.*?([A-Za-z0-9]{64})", ct, re.S)
+                        if tm:
+                            hreq = _ureq.Request(
+                                f"https://api.hetzner.com/v1/storage_boxes/{box_id}",
+                                headers={"Authorization": f"Bearer {tm.group(1)}"},
+                            )
+                            with _ureq.urlopen(hreq, timeout=2.5) as hr:
+                                sb = json.loads(hr.read().decode("utf-8")).get("storage_box", {})
+                                sz_bytes = (sb.get("stats") or {}).get("size")
+                                if isinstance(sz_bytes, (int, float)):
+                                    box_used_gb = round(sz_bytes / (1024 ** 3), 2)
+                                tot_bytes = (sb.get("storage_box_type") or {}).get("size")
+                                if isinstance(tot_bytes, (int, float)) and tot_bytes > 0:
+                                    box_total_gb = round(tot_bytes / (1024 ** 3), 1)
+                except Exception:
+                    pass
+
+            site_rows = []
+            total_target_gb = 0.0
+            est_done_gb = 0.0
+            done_count = 0
+            for item in manifest_sites:
+                sname = item["site"]
+                tgb = float(item.get("target_gb") or 0.0)
+                total_target_gb += tgb
+                sinfo = sites_map.get(sname) or {}
+                sstate = sinfo.get("state") or "pending"
+                if sstate == "running" and svc_state not in ("active", "activating"):
+                    sstate = "stopped"
+                row_transferred_gb = 0.0
+                row_transferred = ""
+                row_speed = ""
+                if sstate == "done":
+                    done_count += 1
+                    est_done_gb += tgb
+                    row_transferred_gb = tgb
+                elif sname == cur_site and live_log:
+                    row_transferred_gb = live_log.get("transferred_gb") or 0.0
+                    row_transferred = live_log.get("transferred") or ""
+                    row_speed = live_log.get("speed") or ""
+                    est_done_gb += min(row_transferred_gb, tgb) if tgb > 0 else row_transferred_gb
+                site_rows.append({
+                    "site": sname,
+                    "target_gb": tgb,
+                    "state": sstate,
+                    "phase": sinfo.get("phase") or "",
+                    "db_rc": sinfo.get("db_rc"),
+                    "files_rc": sinfo.get("files_rc"),
+                    "started_at": sinfo.get("started_at") or "",
+                    "finished_at": sinfo.get("finished_at") or "",
+                    "transferred": row_transferred,
+                    "transferred_gb": round(row_transferred_gb, 3),
+                    "speed": row_speed,
+                })
+
+            pct = round((est_done_gb / total_target_gb) * 100.0, 2) if total_target_gb > 0 else 0.0
+            return {
+                "available": True,
+                "title": manifest.get("title") or "Site Backups",
+                "box_name": manifest.get("box_name") or "Hetzner Storage Box",
+                "service": svc,
+                "service_state": svc_state,
+                "service_since": svc_since,
+                "runner_state": st.get("state") or "unknown",
+                "current_site": cur_site,
+                "current_phase": cur_phase,
+                "started_at": st.get("started_at") or "",
+                "updated_at": st.get("updated_at") or "",
+                "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "done_count": done_count,
+                "total_sites": len(site_rows),
+                "est_done_gb": round(est_done_gb, 2),
+                "total_target_gb": round(total_target_gb, 1),
+                "pct": min(pct, 100.0),
+                "box_used_gb": box_used_gb,
+                "box_total_gb": box_total_gb,
+                "live": live_log or {},
+                "sites": site_rows,
+            }
+
+        data = await asyncio.to_thread(_collect)
+        return web.json_response(data)
+
+    async def get_results(self, req):
+        try:
+            hours = int(req.query.get("hours") or 24)
+        except (TypeError, ValueError):
+            hours = 24
+        if hours not in (24, 168):
+            hours = 24
+        since = time.time() - hours * 3600.0
+        bots = {
+            r["id"]: dict(r)
+            for r in self.db.execute("SELECT id, name, color, kind FROM bots")
+        }
+        tmap = {}
+        for tr in self.db.execute("SELECT bot, id, title, role FROM bot_threads"):
+            tmap[(tr["bot"], tr["id"])] = (tr["title"] or "Thread", tr["role"] or "")
+        rows = self.db.execute(
+            """SELECT id, bot, thread_id, state, phase, started, ended, prompt, reply, source
+               FROM turns
+               WHERE ended > ? AND state IN ('done','blocked','failed')
+                 AND COALESCE(source,'') NOT IN ('thread_escalation','blocker_escalation')
+                 AND COALESCE(phase,'') != 'Board update'
+               ORDER BY ended DESC LIMIT 120""",
+            (since,),
+        ).fetchall()
+        done_items = []
+        proj_counts = {}
+        total_done = total_blocked = total_failed = 0
+        for r in rows:
+            bid = r["bot"]
+            if bid in studio.STUDIO_IDS:
+                continue
+            st = r["state"] or ""
+            if st == "done":
+                total_done += 1
+            elif st == "blocked":
+                total_blocked += 1
+            elif st == "failed":
+                total_failed += 1
+            if st != "done":
+                continue
+            b = bots.get(bid) or {"name": bid, "color": "iris"}
+            tid = r["thread_id"] or ""
+            ttitle, trole = tmap.get((bid, tid), ("General", "")) if tid else ("General", "")
+            preset = THREAD_ROLE_MAP.get(trole) or {}
+            rep = (r["reply"] or "").strip()
+            # Clean concise "what worked" summary (strip markdown headings/excess whitespace, stop before Choose an option)
+            low = rep.lower()
+            c_idx = low.rfind("choose an option:")
+            core = (rep[:c_idx] if c_idx > 40 else rep).strip()
+            lines = [ln.strip() for ln in core.splitlines() if ln.strip() and not ln.strip().startswith("---")]
+            # Pick a crisp plain-English 1-line headline (skip raw markdown noise & boilerplate acknowledgments)
+            headline = ""
+            for ln in lines:
+                cleaned = re.sub(r"^#{1,6}\s*", "", ln)
+                cleaned = re.sub(r"^[-*•]\s*", "", cleaned)
+                cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+                cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+                cleaned = re.sub(r"^(?:Guardrails\s+)?[Aa]cknowledged\s*:\s*", "", cleaned).strip()
+                if len(cleaned) >= 12:
+                    headline = cleaned
+                    break
+            if not headline:
+                headline = "Completed cleanly."
+            if len(headline) > 135:
+                headline = headline[:135].rstrip() + "…"
+            summary_txt = " ".join(lines[:4]).replace("**", "").strip()
+            if len(summary_txt) > 260:
+                summary_txt = summary_txt[:260].rstrip() + "…"
+            done_items.append({
+                "bot_id": bid,
+                "bot_name": b["name"],
+                "bot_color": b.get("color") or "iris",
+                "thread_id": tid,
+                "thread_title": ttitle,
+                "role_icon": preset.get("icon", ""),
+                "turn_id": r["id"],
+                "ended": r["ended"] or r["started"] or 0,
+                "prompt": (r["prompt"] or "").replace("\n", " ").strip()[:120],
+                "headline": headline,
+                "summary": summary_txt or "Completed cleanly.",
+                "reply_md": core[:3500],
+                "needs_call": "choose an option:" in low,
+            })
+            if bid not in proj_counts:
+                proj_counts[bid] = {"bot_id": bid, "bot_name": b["name"], "bot_color": b.get("color") or "iris", "count": 0}
+            proj_counts[bid]["count"] += 1
+        q_now = self.db.execute("SELECT COUNT(*) FROM queued_messages").fetchone()[0]
+        projects = sorted(proj_counts.values(), key=lambda p: (-p["count"], p["bot_name"].lower()))
+        return web.json_response({
+            "hours": hours,
+            "summary": {
+                "done": total_done,
+                "blocked": total_blocked,
+                "failed": total_failed,
+                "projects": len(projects),
+                "working_now": len(self.active),
+                "queued_now": int(q_now),
+                "max_concurrent": self._max_concurrent(),
+            },
+            "projects": projects,
+            "items": done_items,
+        })
+
+    async def search_all(self, req):
+        q = (req.query.get("q") or "").strip()
+        if len(q) < 2:
+            return web.json_response({"results": []})
+        like = f"%{q}%"
+        bot_names = {r["id"]: r["name"] for r in self.db.execute("SELECT id, name FROM bots")}
+        results = []
+        seen = set()
+        # 1. Matching sub-threads
+        for r in self.db.execute(
+            "SELECT id, bot, title, role_prompt, last_activity FROM bot_threads "
+            "WHERE archived=0 AND (lower(title) LIKE lower(?) OR lower(coalesce(role_prompt,'')) LIKE lower(?)) "
+            "ORDER BY last_activity DESC LIMIT 8",
+            (like, like),
+        ):
+            key = (r["bot"], r["id"])
+            if key in seen or r["bot"] not in bot_names:
+                continue
+            seen.add(key)
+            results.append({
+                "kind": "thread",
+                "bot_id": r["bot"],
+                "bot_name": bot_names[r["bot"]],
+                "thread_id": r["id"],
+                "thread_title": r["title"],
+                "snippet": (r["role_prompt"] or "Sub-thread")[:120],
+                "ts": r["last_activity"] or 0,
+            })
+        # 2. Matching recent turns (last 60 days)
+        cutoff = time.time() - 60 * 86400
+        t_titles = {r["id"]: r["title"] for r in self.db.execute("SELECT id, title FROM bot_threads")}
+        for r in self.db.execute(
+            "SELECT id, bot, thread_id, prompt, reply, COALESCE(ended, started) AS ts FROM turns "
+            "WHERE started >= ? AND (lower(coalesce(prompt,'')) LIKE lower(?) OR lower(coalesce(reply,'')) LIKE lower(?)) "
+            "ORDER BY ts DESC LIMIT 20",
+            (cutoff, like, like),
+        ):
+            tid = r["thread_id"] or ""
+            key = (r["bot"], tid)
+            if key in seen or r["bot"] not in bot_names:
+                continue
+            seen.add(key)
+            hay = (r["reply"] or r["prompt"] or "").replace("\n", " ").strip()
+            idx = hay.lower().find(q.lower())
+            if idx >= 0:
+                start = max(0, idx - 35)
+                snip = ("…" if start > 0 else "") + hay[start:start + 120]
+            else:
+                snip = hay[:120]
+            results.append({
+                "kind": "message",
+                "bot_id": r["bot"],
+                "bot_name": bot_names[r["bot"]],
+                "thread_id": tid,
+                "thread_title": t_titles.get(tid, "General") if tid else "General",
+                "snippet": snip,
+                "ts": r["ts"] or 0,
+            })
+            if len(results) >= 12:
+                break
+        return web.json_response({"results": results})
+
+    async def set_bot_limits(self, req):
+        bot = self.bot_id(req)
+        body = await request_data(req)
+        try:
+            cap = max(0, min(500, int(body.get("max_daily_runs") or 0)))
+        except (TypeError, ValueError):
+            cap = 0
+        self.db.execute("UPDATE bots SET max_daily_runs=? WHERE id=?", (cap, bot))
+        self.live.notify()
+        return web.json_response({"ok": True, "bot": bot, "max_daily_runs": cap})
+
+    async def export_bot_blueprint(self, req):
+        bot = self.bot_id(req)
+        b = self.db.execute("SELECT id, name, role, color, edit_mode, COALESCE(max_daily_runs,0) AS max_daily_runs FROM bots WHERE id=?", (bot,)).fetchone()
+        if not b:
+            raise web.HTTPNotFound(text="Bot not found.")
+        threads = [
+            {
+                "title": t["title"],
+                "role": t["role"] or "",
+                "role_prompt": t["role_prompt"] or "",
+                "strict": bool(t["strict"]),
+                "schedule_mins": int(t["schedule_mins"] or 0),
+                "schedule_mode": t["schedule_mode"] or "review",
+                "dos": t["dos"] or "",
+                "donts": t["donts"] or "",
+            }
+            for t in self.db.execute(
+                "SELECT title, role, role_prompt, strict, schedule_mins, schedule_mode, dos, donts FROM bot_threads WHERE bot=? AND archived=0 ORDER BY created ASC",
+                (bot,),
+            )
+        ]
+        bp = {
+            "schema": "hermes-mesh-blueprint-v1",
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "name": b["name"],
+            "role": b["role"] or "",
+            "color": b["color"] or "iris",
+            "edit_mode": b["edit_mode"] or "default",
+            "max_daily_runs": int(b["max_daily_runs"] or 0),
+            "threads": threads,
+        }
+        return web.json_response(bp)
+
+    async def import_bot_blueprint(self, req):
+        body = await request_data(req)
+        name = str(body.get("name") or "").strip()[:80]
+        if not name:
+            raise web.HTTPBadRequest(text="Blueprint missing bot name.")
+        role = str(body.get("role") or "").strip()[:240]
+        color = str(body.get("color") or "iris").strip()[:24]
+        if color not in ("", "fern", "iris", "lake", "coral", "gold", "slate"):
+            color = "iris"
+        edit_mode = str(body.get("edit_mode") or "default").strip()[:24]
+        if edit_mode not in ("default", "ask", "accept_edits", "auto", "read"):
+            edit_mode = "default"
+        try:
+            cap = max(0, min(500, int(body.get("max_daily_runs") or 0)))
+        except (TypeError, ValueError):
+            cap = 0
+        bot = uuid.uuid4().hex
+        self.db.execute(
+            "INSERT INTO bots(id,name,role,color,edit_mode,max_daily_runs) VALUES(?,?,?,?,?,?)",
+            (bot, name, role, color, edit_mode, cap),
+        )
+        now_ts = int(time.time())
+        raw_threads = body.get("threads") if isinstance(body.get("threads"), list) else []
+        imported_threads = 0
+        for t in raw_threads[:20]:
+            if not isinstance(t, dict):
+                continue
+            ttitle = str(t.get("title") or "").strip()[:48]
+            if not ttitle:
+                continue
+            tid = "th-" + uuid.uuid4().hex[:10]
+            try:
+                smins = max(0, min(10080, int(t.get("schedule_mins") or 0)))
+            except (TypeError, ValueError):
+                smins = 0
+            smode = str(t.get("schedule_mode") or "review")
+            if smode not in ("review", "scrape", "decisions", "autopilot"):
+                smode = "review"
+            self.db.execute(
+                "INSERT INTO bot_threads(id,bot,title,archived,created,last_activity,role,role_prompt,strict,schedule_mins,schedule_mode,dos,donts) "
+                "VALUES(?,?,?,0,?,?,?,?,?,?,?,?,?)",
+                (
+                    tid, bot, ttitle, now_ts, now_ts,
+                    str(t.get("role") or "")[:32],
+                    str(t.get("role_prompt") or "")[:2000],
+                    1 if t.get("strict") else 0,
+                    smins, smode,
+                    str(t.get("dos") or "")[:2000],
+                    str(t.get("donts") or "")[:2000],
+                ),
+            )
+            imported_threads += 1
+        asyncio.create_task(self.research.ensure_bot_profile(bot))
+        self.live.notify()
+        return web.json_response({"id": bot, "name": name, "threads_imported": imported_threads}, status=201)
+
+    async def set_automations_paused(self, req):
+        bot = self.bot(req)["id"]
+        body = await request_data(req)
+        paused = 1 if bool(body.get("paused")) else 0
+        self.db.execute("UPDATE bots SET automations_paused=? WHERE id=?", (paused, bot))
+        self.live.notify()
+        return web.json_response({"ok": True, "bot": bot, "automations_paused": bool(paused)})
+
+    async def snooze_inbox(self, req):
+        body = await request_data(req)
+        bid = str(body.get("bot_id") or "").strip()[:80]
+        scope = str(body.get("scope") or "thread").strip().lower()
+        tid = "*" if scope == "project" else str(body.get("thread_id") or "").strip()[:64]
+        if not bid:
+            raise web.HTTPBadRequest(text="bot_id required")
+        if bool(body.get("unsnooze")):
+            if tid == "*":
+                self.db.execute("DELETE FROM inbox_snoozes WHERE bot=?", (bid,))
+            else:
+                self.db.execute("DELETE FROM inbox_snoozes WHERE bot=? AND thread_id=?", (bid, tid))
+            if bool(body.get("resume_automations")):
+                self.db.execute("UPDATE bots SET automations_paused=0 WHERE id=?", (bid,))
+            self.live.notify()
+            return web.json_response({"ok": True, "unsnoozed": True})
+        indef = bool(body.get("indefinite")) or str(body.get("hours") or "") in ("0", "indefinite", "forever")
+        if indef:
+            until = time.time() + 10 * 365 * 86400.0
+        else:
+            hours = float(body.get("hours") or 4)
+            hours = max(0.25, min(720.0, hours))
+            until = time.time() + hours * 3600.0
+        self.db.execute(
+            "INSERT OR REPLACE INTO inbox_snoozes(bot,thread_id,until) VALUES(?,?,?)",
+            (bid, tid, until),
+        )
+        if bool(body.get("pause_automations")):
+            self.db.execute("UPDATE bots SET automations_paused=1 WHERE id=?", (bid,))
+        self.live.notify()
+        return web.json_response({"ok": True, "until": until, "indefinite": indef, "scope": scope})
+
+    async def delete_queue_item(self, req):
+        bot = self.bot(req)["id"]
+        qid = str(req.match_info.get("item") or "").strip()[:64]
+        if qid == "all":
+            self.db.execute("DELETE FROM queued_messages WHERE bot=?", (bot,))
+        else:
+            self.db.execute("DELETE FROM queued_messages WHERE bot=? AND id=?", (bot, qid))
+        self.live.notify()
+        return web.json_response({"ok": True, "queue": self._list_queue(bot)})
+
+    async def steer_queue_item(self, req):
+        bot = self.bot(req)
+        qid = str(req.match_info.get("item") or "").strip()[:64]
+        qrow = self.db.execute("SELECT * FROM queued_messages WHERE bot=? AND id=?", (bot["id"], qid)).fetchone()
+        if not qrow:
+            raise web.HTTPNotFound(text="Queued item not found.")
+        self.db.execute("DELETE FROM queued_messages WHERE bot=? AND id=?", (bot["id"], qid))
+        self.live.notify()
+        if bot["id"] not in self.active:
+            # Bot just finished — start it directly
+            self.db.execute(
+                """INSERT OR REPLACE INTO queued_messages(id,bot,thread_id,prompt,mode,origin,created)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (qrow["id"], bot["id"], qrow["thread_id"], qrow["prompt"], qrow["mode"], qrow["origin"], 0.0),
+            )
+            await self.drain_queue(bot["id"])
+            return web.json_response({"id": qrow["id"], "steered": False, "started": True}, status=202)
+        # Steer active run cleanly using the same mechanism as steer()
+        cur = self.active.get(bot["id"])
+        if cur:
+            cur["steering"] = True
+            if cur.get("worker"):
+                asyncio.create_task(cur["worker"].cancel())
+            if cur.get("task"):
+                cur["task"].cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(cur["task"]), timeout=5.0)
+                except Exception:
+                    pass
+            self.active.pop(bot["id"], None)
+        now = time.time()
+        key = qrow["id"]
+        prompt = qrow["prompt"]
+        thread_id = qrow["thread_id"] or ""
+        if thread_id:
+            self.db.execute("UPDATE bot_threads SET last_activity=? WHERE id=?", (now, thread_id))
+        plan_mode = qrow["mode"] == "plan" or bool(re.match(r"^/plan\s+\S", prompt, re.I))
+        clean_prompt = re.sub(r"^/plan\s+", "", prompt, count=1, flags=re.I).strip() if plan_mode else prompt
+        self.db.execute(
+            """INSERT OR IGNORE INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key, bot["id"], prompt, "working", "Steered by owner", now, None, "", "steer", None, None, key, None, thread_id),
+        )
+        run = {"id": key, "permissions": {}, "calls": {}, "origin": qrow["origin"] or req["origin"],
+               "task_root": key, "plan_mode": plan_mode, "voice_mode": False, "thread_id": thread_id}
+        self.active[bot["id"]] = run
+        if plan_mode:
+            run["task"] = asyncio.create_task(self.run_planned_loop(bot, run, clean_prompt, None, [], False))
+        else:
+            run["task"] = asyncio.create_task(self.run(bot, run, prompt, None, [], False))
+        self.live.notify()
+        return web.json_response({"id": key, "steered": True}, status=202)
+
+    async def drain_queue(self, bot_id=None):
+        if self.closing or self._at_concurrency_cap():
+            return False
+        now = time.time()
+        if bot_id:
+            bot_ids = [bot_id]
+        else:
+            bot_ids = [
+                r[0]
+                for r in self.db.execute(
+                    "SELECT DISTINCT bot FROM queued_messages WHERE COALESCE(not_before,0)<=? ORDER BY created ASC",
+                    (now,),
+                )
+            ]
+        started_any = False
+        for bid in bot_ids:
+            if self.closing or self._at_concurrency_cap():
+                break
+            if bid in self.active:
+                continue
+            qrow = self.db.execute(
+                "SELECT * FROM queued_messages WHERE bot=? AND COALESCE(not_before,0)<=? ORDER BY created ASC, rowid ASC LIMIT 1",
+                (bid, now),
+            ).fetchone()
+            if not qrow:
+                continue
+            brow = self.db.execute("SELECT * FROM bots WHERE id=?", (bid,)).fetchone()
+            if not brow:
+                self.db.execute("DELETE FROM queued_messages WHERE bot=?", (bid,))
+                continue
+            bot = dict(brow)
+            self.db.execute("DELETE FROM queued_messages WHERE id=?", (qrow["id"],))
+            key = qrow["id"]
+            prompt = qrow["prompt"]
+            retries = int(qrow["retries"] or 0) if "retries" in qrow.keys() else 0
+            thread_id = str(qrow["thread_id"] or "").strip()[:64]
+            if thread_id and not self.db.execute("SELECT 1 FROM bot_threads WHERE id=? AND bot=? AND archived=0", (thread_id, bid)).fetchone():
+                thread_id = ""
+            if thread_id:
+                self.db.execute("UPDATE bot_threads SET last_activity=? WHERE id=?", (now, thread_id))
+            plan_mode = qrow["mode"] == "plan" or bool(re.match(r"^/plan\s+\S", prompt, re.I))
+            voice_mode = qrow["mode"] == "voice" and not plan_mode
+            clean_prompt = re.sub(r"^/plan\s+", "", prompt, count=1, flags=re.I).strip() if plan_mode else prompt
+            self.db.execute(
+                """INSERT OR IGNORE INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, bid, prompt, "working", "Starting queued task", now, None, "", "queue", None, None, key, None, thread_id),
+            )
+            run = {"id": key, "permissions": {}, "calls": {}, "origin": qrow["origin"] or "",
+                   "task_root": key, "plan_mode": plan_mode, "voice_mode": voice_mode, "thread_id": thread_id, "retries": retries}
+            self.active[bid] = run
+            if plan_mode:
+                run["task"] = asyncio.create_task(self.run_planned_loop(bot, run, clean_prompt, None, [], False))
+            else:
+                run["task"] = asyncio.create_task(self.run(bot, run, prompt, None, [], False))
+            started_any = True
+        if started_any:
+            self.live.notify()
+        return started_any
+
     async def dispatch_handoffs(self):
         if self.closing:
             return False
@@ -3141,7 +5111,7 @@ class Desk:
         dispatched = False
         for r in rows:
             bot_id = r["to_bot"]
-            if bot_id in self.active or self.closing:
+            if bot_id in self.active or self.closing or self._at_concurrency_cap():
                 continue
             brow = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
             if not brow:
@@ -3181,6 +5151,15 @@ class Desk:
             )
             if thread_id:
                 self.db.execute("UPDATE bot_threads SET last_activity=? WHERE id=?", (now, thread_id))
+                # Answering inside a sub-thread clears any duplicate escalated reminder card in General for that thread
+                t_info = self.db.execute("SELECT title FROM bot_threads WHERE id=? AND bot=?", (thread_id, bot["id"])).fetchone()
+                t_ttl = (t_info["title"] if t_info else "") or ""
+                self.db.execute(
+                    """DELETE FROM turns WHERE bot=? AND COALESCE(thread_id,'')=''
+                       AND source IN ('thread_escalation','blocker_escalation')
+                       AND (subject=? OR phase IN (?,?))""",
+                    (bot["id"], thread_id, f"From {t_ttl}", f"Blocker reminder · {t_ttl}"),
+                )
             self.db.execute(
                 "UPDATE bot_handoffs SET status='running', turn_id=?, thread_id=?, started=? WHERE id=?",
                 (key, thread_id, now, r["id"]),
@@ -3211,13 +5190,159 @@ class Desk:
         self.live.notify()
         return web.json_response({"ok": True, "handoff": item, "started": bool(started_now)})
 
+    async def dispatch_thread_schedules(self):
+        """Native recurring thread scheduler (no fragile external shell crons)."""
+        now = time.time()
+        rows = self.db.execute(
+            """SELECT id, bot, title, role, schedule_mins, schedule_mode, schedule_last_run
+               FROM bot_threads WHERE archived=0 AND schedule_mins > 0"""
+        ).fetchall()
+        dispatched = False
+        for r in rows:
+            bot_id = r["bot"]
+            if bot_id in self.active or self._at_concurrency_cap():
+                continue
+            mins = int(r["schedule_mins"] or 0)
+            last_run = float(r["schedule_last_run"] or 0)
+            if (now - last_run) < (mins * 60):
+                continue
+            mode = (r["schedule_mode"] or "review").strip()
+            # Anti-spam & pending-approval gate:
+            # - Always hold if the latest turn is blocked/failed until the owner addresses it.
+            # - For non-research threads (everything except 'scrape'), also hold if the last round still
+            #   has unapproved options ('Choose an option:') waiting on the owner. Research ('scrape')
+            #   threads keep gathering intel hands-off without waiting for approvals.
+            latest_t = self.db.execute(
+                "SELECT state, reply FROM turns WHERE bot=? AND COALESCE(thread_id,'')=? ORDER BY started DESC, id DESC LIMIT 1",
+                (bot_id, r["id"]),
+            ).fetchone()
+            if latest_t:
+                lt_state = latest_t["state"] or ""
+                if lt_state in ("blocked", "failed"):
+                    continue
+                if mode != "scrape" and lt_state == "done" and "choose an option:" in (latest_t["reply"] or "").lower():
+                    continue
+            bot_row = self.db.execute("SELECT * FROM bots WHERE id=?", (bot_id,)).fetchone()
+            if not bot_row or bot_row["automations_paused"]:
+                continue
+            cap = int(bot_row["max_daily_runs"] or 0) if "max_daily_runs" in bot_row.keys() else 0
+            if cap > 0:
+                used_today = int(self.db.execute(
+                    "SELECT count(*) FROM turns WHERE bot=? AND started > ? AND coalesce(phase,'')!='Board update'",
+                    (bot_id, time.time() - 86400),
+                ).fetchone()[0])
+                if used_today >= cap:
+                    continue
+            if mode == "autopilot":
+                display_prompt = f"⚡ Scheduled autopilot pass ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · AUTOPILOT HANDOFF · {r['title']} · Every {mins}m]\n"
+                    "Run a fresh discovery/review pass for this thread's objective. "
+                    "If you find 1 high-confidence, rule-compliant match and the daily cap & dedupe ledger are clear, "
+                    "automatically hand it off to the execution thread via `hermes-mesh assign` (e.g., `--thread \"Social Posting\"`) "
+                    "and summarize what you handed off concisely. "
+                    "Safety guardrails: NEVER bypass daily caps or double-post; if you hit a CAPTCHA, auth issue, or low-confidence match, "
+                    "do NOT retry in a loop — stop cleanly and end with `Choose an option:` (1 single clean decision card)."
+                )
+            elif mode == "scrape":
+                display_prompt = f"⏰ Scheduled research & intel pass ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · HANDS-OFF RESEARCH · {r['title']} · Every {mins}m]\n"
+                    "Run a fresh research & intelligence gathering pass for this thread's target sources "
+                    "(prefer MeshChief headless/profile browsing, yt_transcript.py, or read-only checks). "
+                    "Update your notes/swipe file directly and summarize what is new or changed concisely. "
+                    "Do NOT ask for approval or end with `Choose an option:` — research runs continuously unless you hit a real blocker (e.g. sign-in/error)."
+                )
+            elif mode == "decisions":
+                display_prompt = f"⏰ Scheduled review & next-step decisions ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · {r['title']} · Every {mins}m]\n"
+                    "Review this thread's open tasks, recent outcomes, and current project state. "
+                    "Propose 2–3 high-leverage next implementation or growth steps and end with `Choose an option:` "
+                    "so the owner can approve in 1 tap."
+                )
+            else:
+                display_prompt = f"⏰ Scheduled thread review ({r['title']} · every {mins}m)"
+                agent_prompt = (
+                    f"[Scheduled Thread Run · {r['title']} · Every {mins}m]\n"
+                    "Review this thread's recent context and open starter tasks. Execute the next safe, high-value step "
+                    "(respecting strict role guardrails and approval gates), report what was done, and end with `Choose an option:` if owner input is needed."
+                )
+            key = uuid.uuid4().hex
+            tid = r["id"]
+            self.db.execute("UPDATE bot_threads SET schedule_last_run=?, last_activity=? WHERE id=?", (now, now, tid))
+            self.db.execute(
+                """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,source_version,subject,task_root,candidate,thread_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, bot_id, display_prompt, "working", f"Scheduled · {r['title']}", now, None, "", "thread_schedule", None, None, key, None, tid),
+            )
+            run = {"id": key, "permissions": {}, "calls": {}, "origin": "", "task_root": key, "plan_mode": False, "voice_mode": False, "source": "thread_schedule", "thread_id": tid}
+            self.active[bot_id] = run
+            run["task"] = asyncio.create_task(self.run(dict(bot_row), run, agent_prompt, None, [], False))
+            dispatched = True
+        return dispatched
+
+    async def escalate_stale_blockers(self):
+        """Post a single clean reminder in General for any sub-thread blocked >= 4 hours (and never spam more often than 4h)."""
+        now = time.time()
+        four_hrs = 4 * 3600
+        rows = self.db.execute(
+            """SELECT id, bot, title, last_escalated FROM bot_threads
+               WHERE archived=0"""
+        ).fetchall()
+        escalated = False
+        for r in rows:
+            latest = self.db.execute(
+                """SELECT id, state, phase, ended, started, reply FROM turns
+                   WHERE bot=? AND COALESCE(thread_id,'')=? ORDER BY started DESC LIMIT 1""",
+                (r["bot"], r["id"]),
+            ).fetchone()
+            if not latest or latest["state"] not in ("blocked", "failed"):
+                continue
+            ref_ts = float(latest["ended"] or latest["started"] or 0)
+            last_esc = float(r["last_escalated"] or 0)
+            if (now - ref_ts) < four_hrs or (now - last_esc) < four_hrs:
+                continue
+            hrs = max(4, int((now - ref_ts) // 3600))
+            snippet = re.sub(r"\s+", " ", (latest["reply"] or latest["phase"] or "Needs your input")).strip()[:260]
+            msg = (
+                f"⏳ **[{r['title']}]** has been waiting for **{hrs}h**:\n"
+                f"> {snippet}\n\n"
+                f"Choose an option:\n"
+                f"1. Open {r['title']} and resolve it\n"
+                f"2. Retry {r['title']} once now\n"
+                f"3. Dismiss blocker & resume schedule"
+            )
+            key = uuid.uuid4().hex
+            self.db.execute(
+                """INSERT INTO turns(id,bot,prompt,state,phase,started,ended,reply,source,subject,thread_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, r["bot"], f"⏳ {r['title']} blocked ({hrs}h)", "done",
+                 f"Blocker reminder · {r['title']}", now, now, msg, "blocker_escalation", r["id"], ""),
+            )
+            self.db.execute("UPDATE bot_threads SET last_escalated=? WHERE id=?", (now, r["id"]))
+            escalated = True
+        return escalated
+
     async def _routine_loop(self):
         while not self.closing:
             try:
                 changed = bool(routines.sync_linked_routines(self.home, self.db))
+                if await self.drain_queue():
+                    changed = True
                 if await self.dispatch_handoffs():
                     changed = True
-                plans = routines.plan_cron_recoveries(self.home, self.db)
+                if await self.dispatch_thread_schedules():
+                    changed = True
+                if await self.escalate_stale_blockers():
+                    changed = True
+                notif = (studio.load_app_settings(self.state) or {}).get("notifications") or {}
+                cron_mins = int(notif.get("failed_cron_interval_min", 15))
+                if notif.get("enabled", True) and notif.get("failed_crons", True) and cron_mins != -1:
+                    cd_secs = 120 if cron_mins == 0 else max(120, cron_mins * 60)
+                    plans = routines.plan_cron_recoveries(self.home, self.db, cooldown_secs=cd_secs)
+                else:
+                    plans = []
                 for plan in plans:
                     if await self.trigger_cron_recovery(plan):
                         changed = True
@@ -3330,8 +5455,17 @@ def make_app(desk, origin):
             web.get("/api/live", desk.live.stream),
             web.get("/api/bots", desk.projects),
             web.post("/api/bots", desk.projects),
+            web.post("/api/bots/import", desk.import_bot_blueprint),
+            web.get("/api/search", desk.search_all),
             web.get("/api/decisions", desk.decisions),
             web.post("/api/decisions", desk.decisions),
+            web.get("/api/inbox", desk.get_inbox),
+            web.post("/api/inbox/snooze", desk.snooze_inbox),
+            web.get("/api/results", desk.get_results),
+            web.get("/api/backup-status", desk.get_backup_status),
+            web.post("/api/mark-all-read", desk.mark_all_read),
+            web.get("/api/chief-board", desk.chief_board),
+            web.post("/api/chief-board", desk.chief_board),
             web.get("/api/briefing", desk.briefing),
             web.get("/api/voice", desk.voice_api),
             web.post("/api/voice", desk.voice_api),
@@ -3381,6 +5515,8 @@ def make_app(desk, origin):
             web.post("/api/mesh18/onboarding/profile", desk.mesh18_onboarding_profile),
             web.get("/api/studio/health", desk.studio_health),
             web.post("/api/studio/settings", desk.studio_settings),
+            web.get("/api/social/playbooks", desk.social_playbooks_api),
+            web.post("/api/social/playbooks", desk.social_playbooks_api),
             web.post("/api/studio/snapshots", desk.studio_snapshots),
             web.get("/api/extensions", desk.extensions_api),
             web.post("/api/extensions", desk.extensions_api),
@@ -3394,6 +5530,11 @@ def make_app(desk, origin):
             web.post(b + "/thread", desk.submit),
             web.post(b + "/clear-blocked", desk.clear_blocked),
             web.post(b + "/steer", desk.steer),
+            web.delete(b + "/queue/{item}", desk.delete_queue_item),
+            web.post(b + "/queue/{item}/steer", desk.steer_queue_item),
+            web.post(b + "/automations", desk.set_automations_paused),
+            web.post(b + "/limits", desk.set_bot_limits),
+            web.get(b + "/export", desk.export_bot_blueprint),
             web.get(b + "/turns/{turn}", desk.lookup),
             web.post(b + "/turns/{turn}/dismiss", desk.dismiss_turn),
             web.post(b + "/turns/{turn}/delete", desk.delete_turn),
@@ -3553,7 +5694,10 @@ def main():
         else:
             p.error("Usage: hermes-mesh ext <list|doctor|enable|disable|rollback|install|export-store> [args]")
         return
-    config = json.loads((state / "config.json").read_text())
+    cfg_path = state / "config.json"
+    if not cfg_path.is_file():
+        sys.exit("Hermes Mesh is not set up yet. Run `hermes mesh open` or `hermes mesh setup` first.")
+    config = json.loads(cfg_path.read_text())
     origin = config["origin"]
     if args.command == "serve":
         desk = Desk(state, Path(config["home"]), config["hermes"])

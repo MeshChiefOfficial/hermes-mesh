@@ -85,7 +85,30 @@ function renderReply(parent,text,bot,turn,fileTurn) {
       if(t.type==="inline"){append(t.children||[]);continue;}
       if(t.type==="image"){current.append(replyImage(t,bot,turn,fileTurn));continue;}
       if(t.type==="fence" || t.type==="code_block"){
-        const pre=el("pre");pre.append(el("code","",t.content.replace(/\n$/,"")));current.append(pre);continue;
+        const rawCode=t.content.replace(/\n$/,"");
+        const lang=(t.info||"").trim().split(/\s+/)[0].toLowerCase();
+        const card=el("div","code-card");
+        const bar=el("div","code-card-bar");
+        bar.append(el("span","code-card-lang",lang||"code"));
+        const acts=el("div","code-card-acts");
+        const isHtml=lang==="html"||lang==="svg"||/^\s*(?:<!doctype\s+html|<html|<svg|<div\b|<section\b)/i.test(rawCode);
+        if(isHtml && typeof openHtmlPreview==="function"){
+          const pv=el("button","code-card-btn","👁 Preview");
+          pv.type="button";
+          pv.onclick=()=>openHtmlPreview(rawCode);
+          acts.append(pv);
+        }
+        const cp=el("button","code-card-btn","📋 Copy");
+        cp.type="button";
+        cp.onclick=async()=>{
+          try{await navigator.clipboard.writeText(rawCode);cp.textContent="Copied ✓";setTimeout(()=>{cp.textContent="📋 Copy";},1400);}
+          catch{cp.textContent="Copy failed";setTimeout(()=>{cp.textContent="📋 Copy";},1400);}
+        };
+        acts.append(cp);
+        bar.append(acts);
+        const pre=el("pre");pre.append(el("code","",rawCode));
+        card.append(bar,pre);
+        current.append(card);continue;
       }
       if(t.type==="code_inline"){current.append(el("code","",t.content));continue;}
       if(t.type==="softbreak" || t.type==="hardbreak"){current.append(el("br"));continue;}

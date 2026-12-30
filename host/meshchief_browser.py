@@ -18,7 +18,10 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 
 import aiohttp
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 from aiohttp import web
 from dotenv import dotenv_values
 
@@ -107,6 +110,8 @@ class MeshChief:
         self.initialized = False
         self.lock = asyncio.Lock()
         try:
+            if yaml is None:
+                return "", ""
             config = yaml.safe_load((home / "config.yaml").read_text()) or {}
             spec = (config.get("mcp_servers") or {}).get("meshchief") or {}
             if not spec.get("enabled", True) or not spec.get("url"):
@@ -119,7 +124,7 @@ class MeshChief:
                 for k, v in spec.get("headers", {}).items()
             }
             self.url = spec["url"]
-        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        except (OSError, ValueError, AttributeError, Exception):
             pass
 
     async def rpc(self, method, params, notify=False):
@@ -183,7 +188,7 @@ class MeshChief:
         async with self.lock:
             if not self.http:
                 self.http = aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(total=15)
+                    timeout=aiohttp.ClientTimeout(total=60, sock_connect=10)
                 )
             if not self.initialized:
                 r = await self.rpc(
@@ -947,7 +952,7 @@ class ResearchTabs:
             "status": "online" if local_online else "offline",
         })
         seen_names = {local_name.lower()}
-        # 1. Include MeshChief Account signed-in computers (e.g. omarchy, laptops) via browser_devices
+        # 1. Include MeshChief Account signed-in computers (e.g. desktops, laptops) via browser_devices
         try:
             devs, _ = await self.remote.tool("browser_devices", {})
             if isinstance(devs, dict):
@@ -1144,6 +1149,13 @@ class ResearchTabs:
         pid = s.get("profile_id") or self._bot_profiles.get(bot) or ""
         return {"id": pid, "name": s.get("profile_name") or bot_name, "active_tab": bool(self.row(bot))}
 
+    @staticmethod
+    def _norm_profile_key(name):
+        s = re.sub(r"\s+", " ", str(name or "").strip().lower())
+        # Strip common platform/role suffixes so "Acme X" / "Acme Bot" / "Acme Browser" merge into "Acme"
+        s = re.sub(r"[\s\-_]+(?:x|twitter|reddit|browser|bot|agent|profile)$", "", s).strip()
+        return re.sub(r"[^a-z0-9]+", "", s)
+
     async def ensure_bot_profile(self, bot):
         """Return a dedicated MeshChief profileId for this bot on its primary_host (auto-creating if supported)."""
         s = self.get_settings(bot)
@@ -1156,13 +1168,13 @@ class ResearchTabs:
             row = self.db.execute("SELECT name FROM bots WHERE id=?", (bot,)).fetchone()
             bot_name = (row["name"] if row else bot) or bot
             slug = re.sub(r"[^a-z0-9-]+", "-", bot.lower()).strip("-") or "bot"
+            bot_norm = self._norm_profile_key(bot_name)
             profs, _ = await self._host_tool(bot, "browser_profiles", {})
             plist = profs if isinstance(profs, list) else (profs.get("profiles") if isinstance(profs, dict) else [])
             if isinstance(plist, list):
+                active_profs = [p for p in plist if isinstance(p, dict) and not p.get("archived")]
                 # 1. Exact project/slug/name match
-                for p in plist:
-                    if not isinstance(p, dict) or p.get("archived"):
-                        continue
+                for p in active_profs:
                     proj = str(p.get("project") or "").lower()
                     pname = str(p.get("name") or "").lower()
                     if proj in (bot.lower(), slug, f"bot-{slug}", f"hermes-{slug}") or pname == bot_name.lower():
@@ -1171,7 +1183,16 @@ class ResearchTabs:
                             self._bot_profiles[bot] = pid
                             self._save_profile_pin(bot, pid, str(p.get("name") or bot_name))
                             return pid
-            # 2. Create dedicated profile for this bot via profile_create (local or remote Pro host)
+                # 2. Normalized name match (prevents "Project" + "Project X" / "Project Bot" duplicates)
+                if bot_norm:
+                    for p in active_profs:
+                        if self._norm_profile_key(p.get("name")) == bot_norm:
+                            pid = p.get("id")
+                            if isinstance(pid, str) and pid:
+                                self._bot_profiles[bot] = pid
+                                self._save_profile_pin(bot, pid, str(p.get("name") or bot_name))
+                                return pid
+            # 3. Create dedicated profile for this bot via profile_create (local or remote Pro host)
             created, _ = await self._host_tool(
                 bot,
                 "browser_profile_create",
@@ -1571,6 +1592,43 @@ class ResearchTabs:
                         row = self.row(bot)
                         if row and row["tab"] == tid:
                             self.db.execute("DELETE FROM research_tabs WHERE bot=?", (bot,))
+                elif data.get("action") == "headless_fetch" or (data.get("action") == "new_tab_on_host" and str(data.get("mode") or "").lower() == "headless"):
+                    raw_url = str(data.get("url") or "").strip()
+                    if not raw_url:
+                        raw_url = "https://www.google.com"
+                    if not re.match(r"^https?://", raw_url, re.I):
+                        raw_url = "https://" + raw_url
+                    import aiohttp as _aiohttp, html as _html
+                    from urllib.parse import urlparse as _urlparse
+                    h_store = getattr(self, "_headless_last", None)
+                    if h_store is None:
+                        h_store = {}
+                        self._headless_last = h_store
+                    try:
+                        timeout = _aiohttp.ClientTimeout(total=12)
+                        headers = {"User-Agent": "Mozilla/5.0 (compatible; MeshChief-Headless/1.0)"}
+                        async with _aiohttp.ClientSession(timeout=timeout, headers=headers) as sess:
+                            async with sess.get(raw_url, allow_redirects=True) as resp:
+                                body = await resp.text(errors="replace")
+                                final_url = str(resp.url)
+                                status_code = resp.status
+                        m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+                        title = _html.unescape(re.sub(r"\s+", " ", m_title.group(1)).strip()) if m_title else (_urlparse(final_url).netloc or final_url)
+                        cleaned = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", body, flags=re.I | re.S)
+                        cleaned = _html.unescape(re.sub(r"<[^>]+>", " ", cleaned))
+                        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+                        h_store[bot] = {
+                            "url": final_url,
+                            "host": _urlparse(final_url).netloc or final_url,
+                            "title": title[:160],
+                            "status": status_code,
+                            "snippet": cleaned[:700],
+                            "fetchedAt": time.time(),
+                        }
+                        extra["headless"] = h_store[bot]
+                        extra["headless_ok"] = True
+                    except Exception as exc:
+                        raise BrowserError(f"Headless fetch failed: {exc}") from exc
                 elif data.get("action") in ("new_tab_on_host", "move_tab"):
                     is_move = data.get("action") == "move_tab"
                     target_host = str(data.get("targetHost") or data.get("host") or "").strip()
@@ -1703,6 +1761,8 @@ class ResearchTabs:
             extra["tabs"] = await self.live_tabs(bot)
         extra["hosts"] = await self.live_hosts()
         extra["settings"] = self.get_settings(bot)
+        if "headless" not in extra:
+            extra["headless"] = getattr(self, "_headless_last", {}).get(bot)
         control = self.current_control(bot)
         details = None
         if control:

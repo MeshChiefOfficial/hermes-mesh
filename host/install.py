@@ -275,12 +275,20 @@ def install(handles):
     origin = f"http://127.0.0.1:{port}"
     add_route = False
     if not local:
-        peer = json.loads(subprocess.check_output(["tailscale", "status", "--json"]))
-        host = peer.get("Self", {}).get("DNSName", "").rstrip(".").lower()
-        if peer.get("BackendState") != "Running" or not re.fullmatch(
+        ts_bin = shutil.which("tailscale")
+        peer = None
+        if ts_bin:
+            try:
+                peer = json.loads(subprocess.check_output([ts_bin, "status", "--json"], stderr=subprocess.DEVNULL))
+            except Exception:
+                peer = None
+        host = (peer or {}).get("Self", {}).get("DNSName", "").rstrip(".").lower()
+        if not peer or peer.get("BackendState") != "Running" or not re.fullmatch(
             r"[a-z0-9.-]+\.ts\.net", host
         ):
-            sys.exit("Connect Tailscale, or use --local for a local browser.")
+            print(f"Tailscale not connected — binding safely to {origin} (install Tailscale later for private HTTPS).", file=sys.stderr)
+            local = True
+    if not local:
         origin = f"https://{host}:{port}"
         routes = (
             json.loads(
@@ -328,26 +336,12 @@ def install(handles):
     releases.mkdir(exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix=VERSION + "-", dir=releases))
     try:
-        for f in (
-            "desk.py",
-            "companion.py",
-            "extensions.py",
-            "studio.py",
-            "receipts.py",
-            "routines.py",
-            "voice_worker.py",
-            "bridge.py",
-            "desk_io.py",
-            "meshchief_browser.py",
-            "meshchief_mcp.py",
-            "reply_media.py",
-            "requirements.txt",
-        ):
-            shutil.copy2(SRC / f, target / f)
-        shutil.copytree(SRC / "web", target / "web")
-        shutil.copytree(SRC / "plugins", target / "plugins")
-        if (SRC / "starter_extensions").is_dir():
-            shutil.copytree(SRC / "starter_extensions", target / "starter_extensions")
+        for item in SRC.iterdir():
+            if item.is_file() and (item.suffix in (".py", ".md") or item.name == "requirements.txt"):
+                shutil.copy2(item, target / item.name)
+        for dname in ("web", "plugins", "starter_extensions", "guides", "mobile-template", "extension-templates"):
+            if (SRC / dname).is_dir():
+                shutil.copytree(SRC / dname, target / dname)
         write(target / "plugins" / NAME / "mesh-host-state", str(STATE))
         import importlib.util
 

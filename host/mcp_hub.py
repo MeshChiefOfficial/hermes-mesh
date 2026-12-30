@@ -24,7 +24,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
@@ -151,9 +154,9 @@ def humanize_error(err: str | None) -> dict[str, str] | None:
         }
     if "connect" in low or "refused" in low or "timeout" in low or "unreachable" in low:
         return {
-            "summary": "Server MeshChief browser is unreachable — you can fail over to your Omarchy PC.",
-            "action": "switch_omarchy",
-            "action_label": "Use Omarchy Backup",
+            "summary": "Primary MeshChief browser is unreachable — you can fail over to your backup paired PC.",
+            "action": "switch_backup",
+            "action_label": "Use Backup PC",
         }
     return {"summary": err[:180], "action": "test", "action_label": "Retry"}
 
@@ -780,7 +783,7 @@ async def start_meshchief_signin() -> dict[str, Any]:
 
 
 async def create_meshchief_profile_mcp(home: Path, name: str, color: str = "#3b82f6", device: str = "") -> dict[str, Any]:
-    """Create a new isolated MeshChief profile via MCP (locally or on a remote paired device like omarchy)."""
+    """Create a new isolated MeshChief profile via MCP (locally or on a remote paired device)."""
     clean = str(name or "").strip()[:60]
     if not clean:
         raise ValueError("Profile name is required.")

@@ -29,7 +29,7 @@ DEFAULT_APP_SETTINGS = {
 
 
 def seed_studio_bots(db):
-    """Ensure System Bot and Plugin Bot exist in bots table without altering user projects."""
+    """Ensure System Bot, Plugin Bot, and a default Chief of Staff Orchestrator exist without altering user projects."""
     cols = {r["name"] for r in db.execute("PRAGMA table_info(bots)")}
     if "kind" not in cols:
         db.execute("ALTER TABLE bots ADD COLUMN kind TEXT NOT NULL DEFAULT 'project'")
@@ -41,26 +41,132 @@ def seed_studio_bots(db):
         "INSERT OR IGNORE INTO bots(id,name,session,model,kind) VALUES(?,?,NULL,'','plugins')",
         (PLUGIN_BOT_ID, "Plugin Bot"),
     )
+    # Auto-seed a universal Chief of Staff Orchestrator for brand-new Hermes Mesh installs
+    has_chief = db.execute("SELECT 1 FROM bots WHERE id='chief-of-staff' LIMIT 1").fetchone()
+    if not has_chief:
+        if {"role", "color", "starred"}.issubset(cols):
+            db.execute(
+                "INSERT OR IGNORE INTO bots(id,name,session,model,kind,role,color,starred) VALUES(?,?,NULL,'','project',?,?,1)",
+                ("chief-of-staff", "Chief of Staff", "Head Orchestrator — 2-hour fleet sweeps, delegation & standing rules", "gold"),
+            )
+        else:
+            db.execute(
+                "INSERT OR IGNORE INTO bots(id,name,session,model,kind) VALUES(?,?,NULL,'','project')",
+                ("chief-of-staff", "Chief of Staff"),
+            )
+    has_threads_tbl = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_threads'").fetchone()
+    if has_threads_tbl:
+        has_sweep = db.execute(
+            "SELECT 1 FROM bot_threads WHERE bot='chief-of-staff' AND title LIKE '%Fleet Sweep%' AND archived=0 LIMIT 1"
+        ).fetchone()
+        if not has_sweep:
+            tcols = {r["name"] for r in db.execute("PRAGMA table_info(bot_threads)")}
+            now = int(time.time())
+            generic_prompt = (
+                "You are the Head Orchestrator (Chief of Staff) for this Hermes Mesh workspace. "
+                "Every 2 hours, review all active (non-paused) project bots—prioritizing Starred bots first. "
+                "Follow every standing rule in LEARNED_PREFERENCES.md. Delegate concrete next steps to specialist bots, "
+                "avoid duplicate work, and surface only high-value decisions that need the owner's tap."
+            )
+            if {"role_prompt", "schedule_mins", "schedule_mode"}.issubset(tcols):
+                db.execute(
+                    "INSERT OR IGNORE INTO bot_threads(id,bot,title,archived,created,last_activity,role,role_prompt,schedule_mins,schedule_mode) "
+                    "VALUES(?,?,?,0,?,?, 'orchestrator', ?, 120, 'review')",
+                    ("th-chief-fleet-sweep", "chief-of-staff", "2h Fleet Sweep", now, now, generic_prompt),
+                )
+
+
+DEFAULT_NOTIFICATIONS = {
+    "enabled": True,
+    "failed_crons": True,
+    "failed_cron_interval_min": 15,
+    "approvals": True,
+    "bot_replies": True,
+    "reply_cooldown_min": 0,
+    "social_cron_jitter_min": 15,
+    "max_concurrent_bots": 4,
+    "quiet_start": "",
+    "quiet_end": "",
+}
+VALID_CRON_INTERVALS = (-1, 0, 2, 5, 15, 30, 60, 240, 1440)
+VALID_REPLY_COOLDOWNS = (0, 2, 5, 15, 30, 60)
+VALID_SOCIAL_JITTERS = (0, 5, 15, 30)
+VALID_CONCURRENT_BOTS = (0, 1, 2, 3, 4, 5, 6, 8)
+
+
+def _clean_hhmm(val):
+    s = str(val or "").strip()[:5]
+    if len(s) == 5 and s[2] == ":" and s[:2].isdigit() and s[3:].isdigit():
+        hh, mm = int(s[:2]), int(s[3:])
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return f"{hh:02d}:{mm:02d}"
+    return ""
+
+
+def _normalize_notifications(raw):
+    out = dict(DEFAULT_NOTIFICATIONS)
+    if not isinstance(raw, dict):
+        return out
+    for k in ("enabled", "failed_crons", "approvals", "bot_replies"):
+        if k in raw:
+            out[k] = bool(raw[k])
+    if "failed_cron_interval_min" in raw:
+        try:
+            v = int(raw["failed_cron_interval_min"])
+            if v in VALID_CRON_INTERVALS:
+                out["failed_cron_interval_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "reply_cooldown_min" in raw:
+        try:
+            v = int(raw["reply_cooldown_min"])
+            if v in VALID_REPLY_COOLDOWNS:
+                out["reply_cooldown_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "social_cron_jitter_min" in raw:
+        try:
+            v = int(raw["social_cron_jitter_min"])
+            if v in VALID_SOCIAL_JITTERS:
+                out["social_cron_jitter_min"] = v
+        except (TypeError, ValueError):
+            pass
+    if "max_concurrent_bots" in raw:
+        try:
+            v = int(raw["max_concurrent_bots"])
+            if v in VALID_CONCURRENT_BOTS:
+                out["max_concurrent_bots"] = v
+        except (TypeError, ValueError):
+            pass
+    if "quiet_start" in raw:
+        out["quiet_start"] = _clean_hhmm(raw["quiet_start"])
+    if "quiet_end" in raw:
+        out["quiet_end"] = _clean_hhmm(raw["quiet_end"])
+    return out
 
 
 def load_app_settings(state_dir):
     path = Path(state_dir) / "app_settings.json"
     if not path.is_file():
-        return dict(DEFAULT_APP_SETTINGS)
+        return {**DEFAULT_APP_SETTINGS, "notifications": dict(DEFAULT_NOTIFICATIONS)}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
-            return {
+            res = {
                 "default_model": str(raw.get("default_model") or "")[:240],
                 "default_cron_model": str(raw.get("default_cron_model") or "")[:240],
                 "default_heal_model": str(raw.get("default_heal_model") or "")[:240],
                 "plan_loop_default": bool(raw.get("plan_loop_default", False)),
                 "theme_default": raw.get("theme_default") if raw.get("theme_default") in ("auto", "dark", "light") else "auto",
                 "briefing_job": str(raw.get("briefing_job") or "")[:120],
+                "notifications": _normalize_notifications(raw.get("notifications")),
             }
+            if isinstance(raw.get("meshchief_fleet"), dict):
+                res["meshchief_fleet"] = raw["meshchief_fleet"]
+            return res
     except (OSError, ValueError):
         pass
-    return dict(DEFAULT_APP_SETTINGS)
+    return {**DEFAULT_APP_SETTINGS, "notifications": dict(DEFAULT_NOTIFICATIONS)}
 
 
 def save_app_settings(state_dir, updates, allowed_models=None):
@@ -82,6 +188,10 @@ def save_app_settings(state_dir, updates, allowed_models=None):
         current["meshchief_fleet"] = updates["meshchief_fleet"]
     if "briefing_job" in updates:
         current["briefing_job"] = str(updates["briefing_job"] or "")[:120]
+    if "notifications" in updates and isinstance(updates["notifications"], dict):
+        merged = dict(current.get("notifications") or DEFAULT_NOTIFICATIONS)
+        merged.update(updates["notifications"])
+        current["notifications"] = _normalize_notifications(merged)
     path = Path(state_dir) / "app_settings.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
@@ -294,7 +404,50 @@ def handle_studio_command(desk, bot_id, prompt):
             ]
             if r["extensions_errored"]:
                 lines.append("- **Errored extensions:** " + ", ".join(f"{e['id']} ({e['error']})" for e in r["extensions_errored"]))
-            lines.append("\nCommands: `/health`, `/onboard`, `/safemode on|off`, `/snapshot`, `/restore <name>`, `/ext list|enable|disable|rollback <id>`, `/defaults plan_loop on|off`")
+            lines.append("\nCommands: `/health`, `/organize`, `/audit-fleet`, `/onboard`, `/safemode on|off`, `/snapshot`, `/restore <name>`, `/ext list|enable|disable|rollback <id>`, `/defaults plan_loop on|off`")
+            return "\n".join(lines), None
+        if cmd in ("/organize", "/tips"):
+            lines = [
+                "**How to Organize Your Hermes Mesh Fleet (Best Practices)**",
+                "",
+                "1. **1 Bot = 1 Business, Product, or Life Area** — Create a bot per major domain (e.g., `My SaaS`, `Client Agency`, `Operations`, `Personal`) instead of a separate bot for every tiny task.",
+                "2. **Use Sub-Threads for Roles** — Inside each bot, add role threads (`SEO`, `Outreach`, `Social`, `Bug Fixes`) with their own schedules and Do's/Don'ts so context stays clean.",
+                "3. **Star (`⭐`) Only Your Top 3–5 Priorities** — Starred bots appear in `⭐ Priority` at the top and get first focus from `👑 Chief of Staff` during 2-hour sweeps.",
+                "4. **Pause Side Projects (`⏸️`)** — Pause automations on low-priority or seasonal bots so they tuck cleanly into the collapsed `⏸️ Paused / Manual` drawer.",
+                "5. **Teach Permanent Rules Once (`🧠 Rules`)** — Tap `👑 Chief of Staff → Rules` to add standing guardrails (pricing, tone, approval rules) instead of repeating yourself in chats.",
+                "6. **Triage Everything in One Place (`Decisions`)** — Use the single `Decisions` tab at the bottom for all approvals, blocked runs, and 1-tap choices.",
+                "",
+                "Run `/audit-fleet` anytime to scan your current bots for cleanup suggestions.",
+            ]
+            return "\n".join(lines), None
+        if cmd in ("/audit-fleet", "/audit"):
+            rows = desk.db.execute(
+                "SELECT id, name, COALESCE(starred,0) AS starred, COALESCE(automations_paused,0) AS paused FROM bots WHERE kind='project' ORDER BY name"
+            ).fetchall()
+            non_chief = [r for r in rows if r["id"] != "chief-of-staff"]
+            starred = [r for r in non_chief if r["starred"] and not r["paused"]]
+            active = [r for r in non_chief if not r["starred"] and not r["paused"]]
+            paused = [r for r in non_chief if r["paused"]]
+            has_chief = any(r["id"] == "chief-of-staff" for r in rows)
+            pref_path = Path(desk.state) / "workspaces" / "chief-of-staff" / "LEARNED_PREFERENCES.md"
+            rule_cnt = sum(1 for ln in pref_path.read_text(encoding="utf-8").splitlines() if ln.strip().startswith("- ")) if pref_path.exists() else 0
+            lines = [
+                "**Fleet Organization Audit**",
+                f"- **Orchestrator:** {'Active (`👑 Chief of Staff`)' if has_chief else 'Not found (restart or create Chief of Staff)'} · **Standing rules:** {rule_cnt}",
+                f"- **Breakdown:** {len(starred)} Priority (`⭐`) · {len(active)} Active · {len(paused)} Paused (`⏸️`)",
+                "",
+                "**Suggestions:**",
+            ]
+            if len(starred) > 6:
+                lines.append(f"- You have **{len(starred)} starred bots**. Trimming `⭐ Priority` to your top 3–5 helps Chief of Staff focus sweeps on your highest-leverage projects.")
+            elif len(starred) == 0 and non_chief:
+                lines.append("- None of your bots are starred yet — star (`⭐`) your top 2–3 projects so they pin to `⭐ Priority`.")
+            if len(active) > 10:
+                lines.append(f"- You have **{len(active)} active unstarred bots**. Consider pausing (`⏸`) any seasonal or one-off bots so your Home screen stays calm.")
+            if rule_cnt == 0:
+                lines.append("- Add 2–3 standing guardrails in `👑 Chief of Staff → 🧠 Rules` (e.g., approval rules, brand tone, budget limits).")
+            if len(lines) == 5:
+                lines.append("- Looking super clean! Your priority focus, active list, and standing rules are well-balanced.")
             return "\n".join(lines), None
         if cmd in ("/onboard", "/guide"):
             r = health_report(desk)

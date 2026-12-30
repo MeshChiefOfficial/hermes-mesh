@@ -781,11 +781,13 @@ dialog h2 { font-size: 1.22rem; letter-spacing: -0.025em; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #111118;
-    --sheet: #171621;
-    --card: #1d1c28;
-    --rail: #15141e;
-    --surface-alt: #242233;
+    --bg: #0f1018;
+    --sheet: #161724;
+    --card: #1c1d2c;
+    --surface: #1c1d2c;
+    --surface-2: #232436;
+    --rail: #131420;
+    --surface-alt: #232436;
     --hover: #29273a;
     --selected: #302c46;
     --line: #2b293b;
@@ -819,11 +821,13 @@ dialog h2 { font-size: 1.22rem; letter-spacing: -0.025em; }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #111118;
-  --sheet: #171621;
-  --card: #1d1c28;
-  --rail: #15141e;
-  --surface-alt: #242233;
+  --bg: #0f1018;
+  --sheet: #161724;
+  --card: #1c1d2c;
+  --surface: #1c1d2c;
+  --surface-2: #232436;
+  --rail: #131420;
+  --surface-alt: #232436;
   --hover: #29273a;
   --selected: #302c46;
   --line: #2b293b;

@@ -18,7 +18,10 @@ import tarfile
 import tempfile
 import time
 import urllib.parse
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 from aiohttp import web
 

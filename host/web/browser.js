@@ -20,7 +20,23 @@ const agentTab = (() => {
   const address = $("#agent-address"), frame = $("#agent-frame"), phoneLink = $("#phone-browser");
   let current = null, control = null, host = "", hostLabel = "", profileName = "", lastContact = 0, stale = true;
   let allTabs = [], allHosts = [], botSettings = null, showAllTabs = false, modalMode = "tabs", settingsDirty = false;
+  let headlessData = null, showHeadlessCard = false;
   let autoFocusedTabKey = "";
+
+  function renderHeadlessCard() {
+    const card = $("#agent-headless-card");
+    if (!card) return;
+    if (!showHeadlessCard || !headlessData) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    if (frame) frame.hidden = true;
+    if ($("#agent-headless-status")) $("#agent-headless-status").textContent = headlessData.status ? ("HTTP " + headlessData.status) : "Fetched";
+    if ($("#agent-headless-title")) $("#agent-headless-title").textContent = headlessData.title || headlessData.host || "Headless page";
+    if ($("#agent-headless-url")) $("#agent-headless-url").textContent = headlessData.url || "";
+    if ($("#agent-headless-snippet")) $("#agent-headless-snippet").textContent = headlessData.snippet || "(No readable text extracted)";
+  }
 
   function setModalMode(mode) {
     modalMode = mode === "settings" ? "settings" : "tabs";
@@ -131,16 +147,35 @@ const agentTab = (() => {
           };
           prevTabs.append(b);
         }
+        if (headlessData) {
+          const hPill = document.createElement("button");
+          hPill.type = "button";
+          hPill.className = "ap-tab-pill ap-tab-headless" + (showHeadlessCard ? " is-active" : "");
+          hPill.textContent = "⚡ " + String(headlessData.host || headlessData.title || "Headless").slice(0, 22);
+          hPill.title = "Last headless scrape: " + (headlessData.url || "");
+          hPill.onclick = e => {
+            e.stopPropagation();
+            showHeadlessCard = true;
+            renderHeadlessCard();
+            expand("tabs");
+          };
+          prevTabs.append(hPill);
+        }
         const addBtn = document.createElement("button");
         addBtn.type = "button";
         addBtn.className = "ap-tab-pill ap-tab-add";
         addBtn.textContent = "+ Tab";
-        addBtn.title = "Open a new browser tab on any computer";
+        addBtn.title = "Open a new Live or Headless tab";
         addBtn.onclick = e => {
           e.stopPropagation();
           expand("tabs");
           const nb = $("#agent-new-tab-bar");
-          if (nb) { nb.hidden = false; const u = $("#agent-new-tab-url"); if (u) setTimeout(() => u.focus(), 60); }
+          if (nb) {
+            nb.hidden = false;
+            const ms = $("#agent-new-tab-mode");
+            if (ms) ms.value = botSettings?.browser_mode === "headless" ? "headless" : "interactive";
+            const u = $("#agent-new-tab-url"); if (u) setTimeout(() => u.focus(), 60);
+          }
         };
         prevTabs.append(addBtn);
         const isHeadless = botSettings?.browser_mode === "headless";
@@ -250,12 +285,14 @@ const agentTab = (() => {
     const stamp = src ? new Date(tab.seen * 1000).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"}) : "";
     const note = cleanNote(tab?.note);
     const status = message || note || (stamp ? "Captured " + stamp : "Tab is open — waiting for a live frame…");
-    stale = !lastContact || Date.now()-lastContact>35000 || !navigator.onLine || Boolean(note);
+    const viewing = dialog.open && modalMode !== "settings";
+    stale = !navigator.onLine || Boolean(note) || (viewing && (!lastContact || Date.now()-lastContact>35000));
     const ownerLabel = !tab ? "No active tab"
       : !src ? "Tab open · Tap to view"
       : stale ? (stamp ? "Last seen " + stamp : "Live frame paused")
       : control?.mine ? "You’re in control" : control ? "Another device has control"
-      : tab?.driver==="agent" ? "Hermes is browsing" : "Ready for Hermes";
+      : tab?.driver==="agent" ? "Hermes is browsing"
+      : viewing ? "Ready for Hermes" : "Tap to view live";
     const locationLabel = hostLabel || (host==="localhost" || host==="127.0.0.1" || host==="[::1]" ? "Hermes host" : host);
     const homeLabel = [locationLabel, profileName].filter(Boolean).join(" · ");
     const heading = [ownerLabel, homeLabel].filter(Boolean).join(" · ");
@@ -342,6 +379,10 @@ const agentTab = (() => {
     return bot && !document.hidden && !$("#chat").hidden && !document.body.classList.contains("roster") && state.authenticated;
   }
 
+  function liveViewing() {
+    return visible() && dialog.open && modalMode !== "settings";
+  }
+
   async function load(command, withMeta = false) {
     if (!visible()) return;
     if (!command && pending && !withMeta) return;
@@ -354,7 +395,8 @@ const agentTab = (() => {
       $("#agent-tab-status").textContent = "Contacting MeshChief…";
     }
     try {
-      const qs = command ? "" : ("?refresh=1" + (withMeta || modalMode === "settings" ? "&meta=1" : ""));
+      const wantLive = !command && liveViewing();
+      const qs = command ? "" : ((wantLive ? "?refresh=1" : "?cached=1") + (withMeta || modalMode === "settings" ? "&meta=1" : ""));
       const result = await api(url("research-tab" + qs, bot), command);
       if (pending !== token || generation !== token.gen) return;
       if (result.tab?.url !== current?.url || result.control?.id !== control?.id) clearFields();
@@ -363,6 +405,11 @@ const agentTab = (() => {
       hostLabel = result.hostLabel || "";
       profileName = result.profileName || "";
       current = result.tab;
+      if (result.headless) {
+        headlessData = result.headless;
+        if (result.headless_ok) showHeadlessCard = true;
+      }
+      renderHeadlessCard();
       control = result.control;
       if (Array.isArray(result.tabs)) allTabs = result.tabs;
       if (Array.isArray(result.hosts)) allHosts = result.hosts;
@@ -470,13 +517,27 @@ const agentTab = (() => {
     bar.hidden = !bar.hidden;
     if (!bar.hidden) { const u = $("#agent-new-tab-url"); if (u) { u.value = ""; u.focus(); } }
   };
+  if ($("#agent-headless-close")) $("#agent-headless-close").onclick = () => {
+    showHeadlessCard = false;
+    renderHeadlessCard();
+    if (frame && current?.image) frame.hidden = false;
+  };
   if ($("#agent-new-tab-cancel")) $("#agent-new-tab-cancel").onclick = () => { const bar = $("#agent-new-tab-bar"); if (bar) bar.hidden = true; };
   if ($("#agent-new-tab-bar")) $("#agent-new-tab-bar").onsubmit = e => {
     e.preventDefault();
     const u = ($("#agent-new-tab-url")?.value || "").trim() || "https://www.google.com";
     const h = $("#agent-new-tab-host")?.value || "";
+    const mode = $("#agent-new-tab-mode")?.value || "interactive";
     $("#agent-new-tab-bar").hidden = true;
-    load({action: "new_tab_on_host", host: h, url: u});
+    if (mode === "headless") {
+      showHeadlessCard = true;
+      load({action: "headless_fetch", url: u});
+      notice("⚡ Fetching headlessly…");
+    } else {
+      showHeadlessCard = false;
+      renderHeadlessCard();
+      load({action: "new_tab_on_host", host: h, url: u});
+    }
   };
   if ($("#agent-move-host")) $("#agent-move-host").onchange = e => {
     const target = e.target.value;
@@ -633,8 +694,9 @@ const agentTab = (() => {
     load({action:"open", url:address.value.trim()});
   };
   const tick = () => {
+    if (!liveViewing()) return;
     if (current && !stale && Date.now()-lastContact>12000) draw(current,"Reconnecting to MeshChief…");
-    if ((dialog.open && modalMode !== "settings") || (!dialog.open && hasTab && !dismissed)) load();
+    load();
   };
   window.addEventListener("offline",()=>{lastContact=0; if(current) draw(current,"Reconnecting to MeshChief…");});
   window.addEventListener("online",tick);

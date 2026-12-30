@@ -32,6 +32,9 @@ public class MeshSyncService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CH_ALERTS, "Bot Alerts, Approvals & Crons", NotificationManager.IMPORTANCE_HIGH));
     }
 
+    private static String lastAlertSig = "";
+    private static long lastAlertAt = 0L;
+
     public static void pollOverviewAndNotify(Context ctx) {
         String host = ctx.getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString(MainActivity.KEY_HOST, "");
         if (host.isEmpty()) return;
@@ -53,7 +56,16 @@ public class MeshSyncService extends Service {
             int failed = ov.optInt("cron_failed_count", 0);
             int working = ov.optJSONArray("working") != null ? ov.optJSONArray("working").length() : 0;
             HermesWidgetProvider.updateAll(ctx, working + " working · " + approvals + " approvals · " + failed + " failed");
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(NOTIFICATION_SERVICE);
             if (approvals > 0 || failed > 0) {
+                String sig = approvals + ":" + failed;
+                long now = System.currentTimeMillis();
+                // Avoid buzzing every 45s for the exact same unchanged alert (remind at most once every 15 min)
+                if (sig.equals(lastAlertSig) && (now - lastAlertAt) < 15 * 60 * 1000L) {
+                    return;
+                }
+                lastAlertSig = sig;
+                lastAlertAt = now;
                 ensureChannels(ctx);
                 Intent tap = new Intent(ctx, MainActivity.class);
                 tap.putExtra("open_hash", approvals > 0 ? "#decisions" : "#crons");
@@ -66,10 +78,14 @@ public class MeshSyncService extends Service {
                     .setContentTitle(ctx.getString(R.string.app_name))
                     .setContentText(msg)
                     .setContentIntent(pi)
+                    .setOnlyAlertOnce(true)
                     .setAutoCancel(true)
                     .build();
-                NotificationManager nm = (NotificationManager) ctx.getSystemService(NOTIFICATION_SERVICE);
                 if (nm != null) nm.notify(2002, n);
+            } else {
+                lastAlertSig = "";
+                lastAlertAt = 0L;
+                if (nm != null) nm.cancel(2002);
             }
         } catch (Exception ignored) {}
     }

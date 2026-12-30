@@ -4,7 +4,7 @@ const miniVersion=/ (?:HermesMesh|FermisMesh)\/(\d+)\.(\d+)/.exec(navigator.user
 const embedded=!!miniVersion;
 const state={bot:null,bots:[],studioBots:[],extensions:{safe_mode:false,installed:[],staged:[]},appSettings:{},decisions:{open_decisions:[],resolved_decisions:[],permissions:[],attention:[],recent:[],count:0},digest:{briefing:null,since_brief:[]},transport:"local",meshchief:false,voiceLocal:false,ttsLocal:false,ready:false,authenticated:false,deskId:location.host};
 const deskBootReady=true;
-let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode=(localStorage.getItem("hermes-mesh.roster-mode")||"latest"), activeThreadId="", botThreads=[], threadAutoLanded=false, pendingAttachment=null, voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
+let generation=0, refreshSeq=0, lastView="", rosterView="", decisionsSig="", digestSig="", extSig="", activeTab="bots", kanbanTab="", showAllBots=false, botRosterMode=(localStorage.getItem("hermes-mesh.roster-mode")||"latest"), activeThreadId="", botThreads=[], threadAutoLanded=false, pendingAttachments=[], voiceRec=null, mediaRec=null, callActive=false, callWaitingTurn="", callSpokeTurn="", callStage="idle", noticeTimer=null, speakingId="", turns=[], cards=[], botDecisions=[], pending=false, timer, liveSource=null, liveDirty=false, planMode=false;
 const extRegistry={homeCards:new Map(),chatTools:new Map(),scripts:new Set(),styles:new Set()};
 window.HermesMeshExt={
   registerHomeCard(id,fn){extRegistry.homeCards.set(id,fn);if(!$("#home").hidden)mountHomeExtensions();},
@@ -42,15 +42,49 @@ function forgetDevice(){
 }
 function drawWaiting(){
   const item=state.bot&&device&&outbox(state.bot);
+  const q=Array.isArray(state.queue)?state.queue:[];
   const busy=!!active||connection==="working";
-  $("#waiting").hidden=!item;
-  $("#cancel-send").hidden=!item||item.attempted;
-  const steerBtn=$("#steer-send");
-  if(steerBtn)steerBtn.hidden=!item||item.attempted||!busy;
+  const box=$("#waiting");
+  const hasAny=!!item||q.length>0;
+  box.hidden=!hasAny;
   $("#send").disabled=!state.bot||!!item;
+  const cancelBtn=$("#cancel-send");
+  const steerBtn=$("#steer-send");
+  let listEl=box.querySelector(".queue-list");
   if(item){
-    const label=item.attempted?"Confirming delivery":busy?"Queued next":"Waiting to send";
+    if(listEl)listEl.remove();
+    cancelBtn.hidden=item.attempted;
+    cancelBtn.textContent="Edit";
+    if(steerBtn)steerBtn.hidden=item.attempted||!busy;
+    const label=item.attempted?"Sending…":busy?"Queued next":"Waiting to send";
     $("#waiting span").textContent=label+" · "+item.payload.message.replace(/\s+/g," ").trim().slice(0,72);
+    return;
+  }
+  if(q.length>0){
+    const first=q[0];
+    const preview=String(first.message||"").replace(/\s+/g," ").trim().slice(0,68);
+    const thPrefix=first.thread_title&&first.thread_title!=="General"?`[${first.thread_title}] `:"";
+    $("#waiting span").textContent=(q.length>1?`Queued (${q.length}) · `:"Queued next · ")+thPrefix+preview;
+    if(steerBtn)steerBtn.hidden=!busy;
+    cancelBtn.hidden=false;
+    cancelBtn.textContent=q.length>1?"Remove 1st":"Cancel";
+    if(q.length>1){
+      if(!listEl){listEl=el("div","queue-list");box.append(listEl);}
+      listEl.replaceChildren(...q.map((qi,idx)=>{
+        const row=el("div","queue-row");
+        const tag=el("span","queue-tag",`${idx+1}. ${qi.thread_title||"General"}`);
+        const txt=el("span","queue-txt",String(qi.message||"").replace(/\s+/g," ").trim().slice(0,72));
+        const rm=el("button","queue-rm","×");
+        rm.type="button";rm.title="Remove from queue";
+        rm.onclick=ev=>{ev.stopPropagation();action(async()=>{await api(url("queue/"+encodeURIComponent(qi.id),state.bot),undefined,"DELETE");await sync();});};
+        row.append(tag,txt,rm);
+        return row;
+      }));
+    }else if(listEl){
+      listEl.remove();
+    }
+  }else if(listEl){
+    listEl.remove();
   }
 }
 function showConnection(value){
@@ -113,13 +147,29 @@ function setAnchor(value){
   if(value)anchorDismissed=false;
   const box=$("#reply-source");
   box.hidden=!value;
-  box.querySelector("span").textContent=value ? "Replying to "+value.label : "";
+  const span=box.querySelector("span");
+  if(span){
+    if(value){
+      const who=value.author?("Replying to "+value.author+": "):"Replying to ";
+      span.textContent=who+(value.quote||value.label||"");
+    }else span.textContent="";
+  }
   if(state.bot){
     const key="draft.ref."+state.bot.id;
     if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);
   }
 }
 function reference(t){return {id:t.id,revision:t.revision,label:(t.prompt||t.reply||"message").replace(/\s+/g," ").trim().slice(0,90)};}
+function quoteReplyTo(t,fallbackText,kind="reply"){
+  let sel="";
+  try{sel=(window.getSelection?.()?.toString?.()||"").replace(/\s+/g," ").trim();}catch{}
+  const base=(sel&&sel.length>=4?sel:String(fallbackText||"").replace(/[#*_`>[\]()]/g," ").replace(/\s+/g," ").trim());
+  const snippet=base.slice(0,220)+(base.length>220?"…":"");
+  const author=kind==="prompt"?"You":(state.bot?.name||"Bot");
+  setAnchor({id:t.id,revision:t.revision,label:snippet.slice(0,90),quote:snippet,author});
+  const msg=$("#message");
+  if(msg){msg.focus();resize();}
+}
 
 /* Native-style long-press (mobile) & right-click / ⋯ (desktop) message action sheet */
 let msgSheetDlg=null;
@@ -328,6 +378,7 @@ function goHome(){
   stopDictation(true);
   generation++;state.bot=null;active=null;activeThreadId="";botThreads=[];sessionStorage.removeItem("bot");agentTab.reset();lastView="";
   if($("#thread-strip"))$("#thread-strip").hidden=true;
+  if($("#thread-role-bar"))$("#thread-role-bar").hidden=true;
   $("#chat").hidden=true;$("#home").hidden=false;
   renderHome();
   renderDesktopWelcome();
@@ -601,11 +652,28 @@ function makeBotRow(b,subtitle,extraCls="",showStar=false,badgeText=""){
   const totalCount=(b.unread||0)+(b.open_decisions||0)+(b.permissions||0);
   if(totalCount)row.append(el("span","count-badge"+((b.open_decisions||b.permissions)&&!b.unread?" dec":""),String(totalCount)));
   if(!showStar)return row;
-  const wrap=el("div","bot-row-wrap"+(isWorking?" is-working":""));
+  const wrap=el("div","bot-row-wrap"+(isWorking?" is-working":"")+(b.automations_paused?" is-paused-bot":""));
+  const pBtn=el("button","pause-row-btn"+(b.automations_paused?" is-paused":""));
+  pBtn.type="button";
+  pBtn.innerHTML=b.automations_paused
+    ?'<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>'
+    :'<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  pBtn.title=b.automations_paused?"Paused — tap to resume automations":"Active — tap to pause automations";
+  pBtn.setAttribute("aria-label",pBtn.title);
+  pBtn.onclick=e=>{
+    e.stopPropagation();
+    const nextPaused=!b.automations_paused;
+    action(async()=>{
+      await api("/api/bots/"+encodeURIComponent(b.id)+"/automations",{paused:nextPaused});
+      rosterView="";
+      await refresh();
+      notice(nextPaused?`Paused ${b.name}`:`Resumed ${b.name}`);
+    });
+  };
   const star=el("button","star-btn"+(b.starred?" starred":""));
   star.type="button";
   star.append(svgIcon("star"));
-  star.title=b.starred?"Remove from My bots":"Pin to My bots";
+  star.title=b.starred?"Remove from Priority":"Pin to Priority";
   star.setAttribute("aria-label",star.title);
   star.onclick=e=>{
     e.stopPropagation();
@@ -614,7 +682,7 @@ function makeBotRow(b,subtitle,extraCls="",showStar=false,badgeText=""){
       rosterView="";await refresh();
     });
   };
-  wrap.append(row,star);
+  wrap.append(row,pBtn,star);
   return wrap;
 }
 function formatTurnTime(epochSec){
@@ -769,18 +837,529 @@ function renderDecisionCard(d,{compact=false,onChange}={}){
   }
   return card;
 }
+let inboxData={total:0,projects:[],type_counts:{},items:[]}, inboxProjectFilter="all", inboxTypeFilter="all", inboxMultiCount=0;
+let inboxSubTab="results", resultsData={hours:24,summary:{},projects:[],items:[]}, resultsProjectFilter="all";
+const NOOP_OPTION_RE=/\b(all good|leave as[- ]?is|done for today|no changes?( needed| now)?|keep monitoring|keep as[- ]?is|do nothing|skip for now|dismiss|hold off|wait until|none of the above|stay paused|no action)\b/i;
+function isNoOpOption(label){return NOOP_OPTION_RE.test(String(label||""));}
+function actionableOptions(opts){const list=(opts||[]).filter(o=>!isNoOpOption(o.label));return list.length?list:(opts||[]);}
+function parseInboxOptions(replyText){
+  const text=String(replyText||"");
+  const idx=text.toLowerCase().lastIndexOf("choose an option:");
+  const block=idx>=0?text.slice(idx):text;
+  const opts=[];
+  for(const line of block.split(/\r?\n/)){
+    const m=line.trim().match(/^(\d+)[\.)]\s+(.+)$/);
+    if(m&&opts.length<8)opts.push({num:m[1],label:m[2].replace(/\*\*/g,"").trim()});
+  }
+  return opts;
+}
+function inboxSummary(replyText){
+  const text=String(replyText||"");
+  const cleaned=text.replace(/^\s*ACTION_NEEDED\s*:.*$/gim,"").trim();
+  const idx=cleaned.toLowerCase().lastIndexOf("choose an option:");
+  const pre=(idx>0?cleaned.slice(0,idx):cleaned).trim();
+  const paras=pre.split(/\n\s*\n/).map(p=>p.replace(/\s+/g," ").trim()).filter(Boolean);
+  const last=paras[paras.length-1]||pre.replace(/\s+/g," ").trim();
+  return last.slice(0,220)+(last.length>220?"…":"");
+}
+async function sendInboxReply(item, message){
+  await api("/api/bots/"+encodeURIComponent(item.bot_id)+"/thread",{
+    id:crypto.randomUUID(),
+    message,
+    thread_id:item.thread_id||""
+  });
+}
+async function loadInbox(silent=false){
+  if(!state.authenticated)return;
+  try{
+    inboxData=await api("/api/inbox");
+    const badge=$("#inbox-badge");
+    if(badge){badge.textContent=String(inboxData.total||0);badge.hidden=!(inboxData.total>0);}
+    if(activeTab==="inbox"&&(!silent||inboxMultiCount===0))renderInbox();
+  }catch(e){if(!silent)throw e;}
+}
+async function toggleBotAutomations(botId, nextPaused){
+  await api("/api/bots/"+encodeURIComponent(botId)+"/automations",{paused:!!nextPaused});
+  if(state.bot?.id===botId)state.automationsPaused=!!nextPaused;
+  notice(nextPaused?"Paused thread automations for this project.":"Resumed thread automations for this project.");
+  if(activeTab==="inbox")await loadInbox();
+  else if(state.bot?.id===botId)await sync();
+}
+function syncPauseAutoButtons(){
+  const paused=!!state.automationsPaused;
+  const chatBtn=$("#chat-pause-auto");
+  if(chatBtn){
+    const lbl=chatBtn.querySelector(".tool-label");
+    const ico=chatBtn.querySelector(".tool-ico");
+    if(lbl)lbl.textContent=paused?"Resume thread automations":"Pause thread automations";
+    if(ico)ico.textContent=paused?"▶":"⏸";
+    chatBtn.onclick=()=>{
+      $("#chat-tools-dialog")?.close?.();
+      if(state.bot)action(()=>toggleBotAutomations(state.bot.id,!state.automationsPaused));
+    };
+  }
+  const tdrBtn=$("#tdr-pause-auto");
+  if(tdrBtn){
+    tdrBtn.textContent=paused?"▶ Resume automations":"⏸ Pause automations";
+    tdrBtn.classList.toggle("is-paused",paused);
+    tdrBtn.onclick=()=>{
+      if(state.bot)action(async()=>{
+        await toggleBotAutomations(state.bot.id,!state.automationsPaused);
+        syncPauseAutoButtons();
+      });
+    };
+  }
+}
+function renderInbox(){
+  inboxMultiCount=0;
+  const typePills=$("#inbox-type-pills"), pills=$("#inbox-proj-pills"), bulk=$("#inbox-bulk-bar"), list=$("#inbox-list");
+  if(!pills||!list)return;
+  const projects=inboxData.projects||[];
+  const allItems=inboxData.items||[];
+  const tc=inboxData.type_counts||{};
+  const typeMeta=[
+    ["sign_in","🔑 Sign-in"],
+    ["verify","🧩 Verify / 2FA"],
+    ["input","✋ Needs input"],
+    ["config","⚙️ Setup / key"],
+    ["error","⚠️ Errors"],
+    ["decision","✅ Decisions"]
+  ];
+  const presentTypes=typeMeta.filter(([k])=>(tc[k]||0)>0);
+  if(inboxTypeFilter!=="all"&&!(tc[inboxTypeFilter]>0))inboxTypeFilter="all";
+  if(typePills){
+    typePills.replaceChildren();
+    if(presentTypes.length>1||(presentTypes.length===1&&presentTypes[0][0]!=="decision")){
+      typePills.hidden=false;
+      const mkType=(id,lbl,cnt)=>{
+        const b=el("button","inbox-type-pill"+(inboxTypeFilter===id?" is-active":""),`${lbl} (${cnt})`);
+        b.type="button";
+        b.onclick=()=>{inboxTypeFilter=id;renderInbox();};
+        return b;
+      };
+      typePills.append(mkType("all","All types",allItems.length));
+      for(const [k,lbl] of presentTypes)typePills.append(mkType(k,lbl,tc[k]||0));
+    }else typePills.hidden=true;
+  }
+  const silenced=inboxData.silenced||[];
+  if(inboxProjectFilter!=="all"&&inboxProjectFilter!=="__silenced__"&&!projects.some(p=>p.bot_id===inboxProjectFilter))inboxProjectFilter="all";
+  if(inboxProjectFilter==="__silenced__"&&!silenced.length)inboxProjectFilter="all";
+  pills.replaceChildren();
+  const makePill=(id,label,count,extraCls="")=>{
+    const b=el("button","inbox-pill"+(inboxProjectFilter===id?" is-active":"")+(extraCls?" "+extraCls:""),`${label} (${count})`);
+    b.type="button";
+    b.onclick=()=>{inboxProjectFilter=id;renderInbox();};
+    return b;
+  };
+  pills.append(makePill("all","All",allItems.length));
+  for(const p of projects)pills.append(makePill(p.bot_id,(p.automations_paused?"⏸ ":"")+p.bot_name,p.count));
+  if(silenced.length)pills.append(makePill("__silenced__","🔇 Silenced",silenced.length,"is-silenced-pill"));
+  const fmtUntil=(ts,indef)=>{
+    if(indef||!ts)return "Until you return";
+    const left=Math.max(0,ts-Date.now()/1000);
+    if(left<3600)return `${Math.max(1,Math.round(left/60))}m left`;
+    if(left<86400)return `${Math.round(left/3600)}h left`;
+    return `${Math.round(left/86400)}d left`;
+  };
+  const makeSilenceSelect=(placeholder,onPick,includeProjectPause=false)=>{
+    const sel=document.createElement("select");
+    sel.className="small inbox-silence-sel";
+    const opts=[
+      ["",placeholder],
+      ["4","4 hours"],
+      ["12","12 hours"],
+      ["24","24 hours (1 day)"],
+      ["72","3 days"],
+      ["168","7 days"],
+      ["indefinite","Until I return"],
+    ];
+    if(includeProjectPause)opts.push(["pause_project","⏸ Silence project & pause automations"]);
+    for(const [v,lbl] of opts){
+      const o=document.createElement("option");o.value=v;o.textContent=lbl;sel.append(o);
+    }
+    sel.onchange=()=>{
+      const val=sel.value;sel.value="";
+      if(val)onPick(val);
+    };
+    return sel;
+  };
+  if(inboxProjectFilter==="__silenced__"){
+    if(bulk)bulk.hidden=true;
+    if(typePills)typePills.hidden=true;
+    list.replaceChildren();
+    if(!silenced.length){
+      list.append(el("p","empty-card","No silenced projects or threads."));
+      return;
+    }
+    for(const s of silenced){
+      const card=el("article","inbox-card is-silenced-card");
+      const head=el("div","inbox-card-head");
+      const who=el("div","inbox-card-who");
+      who.append(el("span","inbox-bot-dot "+String(s.bot_color||"iris")),el("strong","",s.bot_name),el("span","inbox-th-badge",s.thread_title));
+      const meta=el("div","inbox-card-meta");
+      const lbl=s.scope==="paused_only"?"⏸ Automations paused":("🔇 "+fmtUntil(s.until,s.indefinite));
+      meta.append(el("span","inbox-st-tag",lbl));
+      head.append(who,meta);
+      card.append(head);
+      const foot=el("div","inbox-card-foot");
+      if(s.scope==="paused_only"){
+        const resBtn=el("button","primary small","▶ Resume automations");
+        resBtn.type="button";
+        resBtn.onclick=()=>action(()=>toggleBotAutomations(s.bot_id,false));
+        foot.append(resBtn);
+      }else{
+        const unBtn=el("button","primary small",s.automations_paused&&s.scope==="project"?"🔊 Unsilence & Resume":"🔊 Unsilence");
+        unBtn.type="button";
+        unBtn.onclick=()=>action(async()=>{
+          await api("/api/inbox/snooze",{
+            bot_id:s.bot_id,
+            scope:s.scope,
+            thread_id:s.thread_id||"",
+            unsnooze:true,
+            resume_automations:s.scope==="project"&&s.automations_paused
+          });
+          notice(`Restored ${s.bot_name}${s.scope==="thread"?" · "+s.thread_title:""}.`);
+          await loadInbox();
+        });
+        foot.append(unBtn);
+        if(s.scope==="project"&&s.automations_paused){
+          const onlyUn=el("button","small","Unsilence only (keep paused)");
+          onlyUn.type="button";
+          onlyUn.onclick=()=>action(async()=>{
+            await api("/api/inbox/snooze",{bot_id:s.bot_id,scope:"project",unsnooze:true,resume_automations:false});
+            notice(`Unsilenced ${s.bot_name} (automations still paused).`);
+            await loadInbox();
+          });
+          foot.append(onlyUn);
+        }
+      }
+      card.append(foot);
+      list.append(card);
+    }
+    return;
+  }
+  const shown=allItems.filter(i=>{
+    if(inboxProjectFilter!=="all"&&i.bot_id!==inboxProjectFilter)return false;
+    if(inboxTypeFilter!=="all"&&((i.action&&i.action.type)||"decision")!==inboxTypeFilter)return false;
+    return true;
+  });
+  if(bulk){
+    bulk.replaceChildren();
+    if(inboxProjectFilter!=="all"&&shown.length>=1){
+      const proj=projects.find(p=>p.bot_id===inboxProjectFilter);
+      const actionable=shown.filter(it=>parseInboxOptions(it.reply).length>0);
+      bulk.hidden=false;
+      const isPaused=!!proj?.automations_paused;
+      const info=el("span","inbox-bulk-note",`${proj?.bot_name||"Project"} · ${shown.length} item${shown.length===1?"":"s"}${isPaused?" · ⏸ Automations paused":""}`);
+      const btnsWrap=el("div","inbox-bulk-actions");
+      const silProj=makeSilenceSelect("🔇 Silence project…",(val)=>action(async()=>{
+        const pauseToo=val==="pause_project";
+        const indef=val==="indefinite"||pauseToo;
+        await api("/api/inbox/snooze",{
+          bot_id:inboxProjectFilter,
+          scope:"project",
+          hours:indef?0:Number(val),
+          indefinite:indef,
+          pause_automations:pauseToo
+        });
+        notice(pauseToo?`Silenced ${proj?.bot_name||"project"} & paused automations until you return.`:`Silenced ${proj?.bot_name||"project"} (${indef?"until you return":val+"h"}).`);
+        inboxProjectFilter="all";
+        await loadInbox();
+      }),true);
+      btnsWrap.append(silProj);
+      const pauseBtn=el("button","small"+(isPaused?" is-paused":""),isPaused?"▶ Resume automations":"⏸ Pause automations");
+      pauseBtn.type="button";
+      pauseBtn.onclick=()=>action(()=>toggleBotAutomations(inboxProjectFilter,!isPaused));
+      btnsWrap.append(pauseBtn);
+      if(actionable.length>1){
+        const runAll=el("button","primary small",`⚡ Queue all #1 (${actionable.length})`);
+        runAll.type="button";
+        runAll.onclick=()=>action(async()=>{
+          runAll.disabled=true;
+          let sent=0;
+          for(const it of actionable){
+            const opts=parseInboxOptions(it.reply);
+            if(!opts.length)continue;
+            const first=opts[0];
+            await sendInboxReply(it,`Go with option ${first.num}: ${first.label}`);
+            sent++;
+          }
+          notice(`Queued ${sent} tasks for ${proj?.bot_name||"project"}.`);
+          await loadInbox();
+        });
+        btnsWrap.append(runAll);
+      }
+      bulk.append(info,btnsWrap);
+    }else bulk.hidden=true;
+  }
+  list.replaceChildren();
+  if(!shown.length){
+    list.append(el("p","empty-card","All caught up — no threads waiting on you right now."));
+    return;
+  }
+  for(const it of shown){
+    const act=it.action||{type:"decision",icon:"✅",label:"Decision ready",instruction:"",cta:"Open thread →",urgent:false};
+    const card=el("article","inbox-card"+(act.urgent||it.state==="blocked"||it.state==="failed"?" is-blocked":"")+(" is-type-"+act.type));
+    const head=el("div","inbox-card-head");
+    const who=el("div","inbox-card-who");
+    who.append(el("span","inbox-bot-dot "+String(it.bot_color||"iris")),el("strong","",it.bot_name),el("span","inbox-th-badge",(it.role_icon?it.role_icon+" ":"")+(it.thread_title||"General")));
+    const meta=el("div","inbox-card-meta");
+    const stLbl=`${act.icon||""} ${act.label||(it.state==="blocked"?"Blocked":it.state==="failed"?"Failed":"Waiting")}`.trim();
+    meta.append(el("span","inbox-st-tag is-"+act.type,stLbl));
+    if(it.ended)meta.append(el("small","",relTime(it.ended)));
+    head.append(who,meta);
+    card.append(head);
+    if(it.schedule_hold){
+      const holdTxt=it.schedule_hold==="error"
+        ? "⏸ Automation paused — resumes once error is addressed"
+        : "⏸ Automation paused — resumes after you approve or reply";
+      card.append(el("div","inbox-cron-hold is-"+it.schedule_hold,holdTxt));
+    }
+    if(act.urgent&&act.instruction){
+      const banner=el("div","inbox-action-banner is-"+act.type);
+      const bTxt=el("div","inbox-action-copy");
+      bTxt.append(el("strong","",`${act.icon||""} ${act.label}`),el("span","",act.instruction));
+      banner.append(bTxt);
+      card.append(banner);
+    }
+    const sum=inboxSummary(it.reply);
+    if(sum)card.append(el("p","inbox-summary",sum));
+    const opts=parseInboxOptions(it.reply);
+    if(opts.length){
+      const actionable=actionableOptions(opts);
+      const optsWrap=el("div","inbox-opts");
+      let multi=false;
+      const picked=new Set();
+      const topRow=el("div","inbox-opts-head");
+      const hintLbl=el("small","","Tap to choose");
+      topRow.append(hintLbl);
+      const multiBtn=el("button","small inbox-multi-btn","☑ Multi-select");
+      multiBtn.type="button";
+      const sendSelBtn=el("button","primary small inbox-send-sel","Queue selected (0)");
+      sendSelBtn.type="button";sendSelBtn.hidden=true;
+      const optBtns=[];
+      const refreshMulti=()=>{
+        multiBtn.classList.toggle("is-on",multi);
+        multiBtn.textContent=multi?"✕ Cancel multi":"☑ Multi-select";
+        hintLbl.textContent=multi?"Tap options to check them, then tap Queue selected":"Tap to choose";
+        sendSelBtn.hidden=!multi||picked.size===0;
+        sendSelBtn.textContent=`⚡ Queue selected (${picked.size})`;
+        optBtns.forEach(({btn,o,idx})=>{
+          const isPicked=multi&&picked.has(o.num);
+          btn.classList.toggle("is-primary",!multi&&idx===0);
+          btn.classList.toggle("is-picked",isPicked);
+          btn.textContent=(multi?(isPicked?"☑ ":"☐ "):"")+`${o.num}. ${o.label}`;
+        });
+      };
+      multiBtn.onclick=()=>{
+        multi=!multi;
+        inboxMultiCount=Math.max(0,inboxMultiCount+(multi?1:-1));
+        if(!multi)picked.clear();
+        refreshMulti();
+      };
+      sendSelBtn.onclick=()=>action(async()=>{
+        const chosen=opts.filter(o=>picked.has(o.num));
+        if(!chosen.length)return;
+        sendSelBtn.disabled=true;
+        inboxMultiCount=0;
+        const msg=chosen.length===1?`Go with option ${chosen[0].num}: ${chosen[0].label}`:"Do the following in order:\n"+chosen.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
+        await sendInboxReply(it,msg);
+        notice(`Queued ${chosen.length} option${chosen.length===1?"":"s"} for ${it.bot_name} · ${it.thread_title}`);
+        await loadInbox();
+      });
+      topRow.append(multiBtn);
+      optsWrap.append(topRow);
+      for(const [idx,o] of opts.entries()){
+        const b=el("button","inbox-opt-btn"+(idx===0?" is-primary":""),`${o.num}. ${o.label}`);
+        b.type="button";
+        b.onclick=()=>{
+          if(multi){if(picked.has(o.num))picked.delete(o.num);else picked.add(o.num);refreshMulti();return;}
+          action(async()=>{
+            b.disabled=true;
+            await sendInboxReply(it,`Go with option ${o.num}: ${o.label}`);
+            notice(`Queued for ${it.bot_name} · ${it.thread_title}`);
+            await loadInbox();
+          });
+        };
+        optBtns.push({btn:b,o,idx});
+        optsWrap.append(b);
+      }
+      const actionsRow=el("div","inbox-opt-actions");
+      actionsRow.append(sendSelBtn);
+      if(actionable.length>=2){
+        const doAll=el("button","inbox-doall-btn",`⚡ Do all (${actionable.length})`);
+        doAll.type="button";
+        if(actionable.length<opts.length)doAll.title="Skips 'leave as-is / all good' options automatically";
+        doAll.onclick=()=>action(async()=>{
+          doAll.disabled=true;
+          inboxMultiCount=0;
+          const msg="Do all of the above in order:\n"+actionable.map(o=>`- Option ${o.num}: ${o.label}`).join("\n");
+          await sendInboxReply(it,msg);
+          notice(`Queued ${actionable.length} actionable options for ${it.bot_name} · ${it.thread_title}`);
+          await loadInbox();
+        });
+        actionsRow.append(doAll);
+      }
+      optsWrap.append(actionsRow);
+      card.append(optsWrap);
+    }
+    const foot=el("div","inbox-card-foot");
+    if((it.state==="failed"||it.state==="blocked")&&!opts.length){
+      const retryBtn=el("button","primary small","↻ Retry");
+      retryBtn.type="button";
+      retryBtn.onclick=()=>action(async()=>{
+        retryBtn.disabled=true;
+        await sendInboxReply(it,"Retry the previous task cleanly (check what was already completed first so nothing is duplicated).");
+        notice(`Queued retry for ${it.bot_name} · ${it.thread_title}`);
+        await loadInbox();
+      });
+      foot.append(retryBtn);
+    }
+    const openBtn=el("button",act.urgent?"primary small":"small",act.cta||"Open thread →");
+    openBtn.type="button";
+    openBtn.onclick=()=>action(async()=>{
+      const targetBot=(state.bots||[]).find(b=>b.id===it.bot_id);
+      if(!targetBot)return;
+      if(it.thread_id)sessionStorage.setItem("thread."+targetBot.id,it.thread_id);
+      else sessionStorage.removeItem("thread."+targetBot.id);
+      setRailTab("bots");
+      await select(targetBot);
+    });
+    const silenceSel=makeSilenceSelect("🔇 Silence…",(val)=>action(async()=>{
+      const pauseToo=val==="pause_project";
+      const indef=val==="indefinite"||pauseToo;
+      await api("/api/inbox/snooze",{
+        bot_id:it.bot_id,
+        scope:pauseToo?"project":"thread",
+        thread_id:pauseToo?"*":(it.thread_id||""),
+        hours:indef?0:Number(val),
+        indefinite:indef,
+        pause_automations:pauseToo
+      });
+      notice(pauseToo
+        ? `Silenced ${it.bot_name} & paused automations until you return.`
+        : `Silenced ${it.bot_name} · ${it.thread_title} (${indef?"until you return":val+"h"}).`);
+      await loadInbox();
+    }),true);
+    foot.append(openBtn,silenceSel);
+    if(it.bot_working||it.bot_queue_count>0){
+      foot.append(el("small","inbox-bot-state",(it.bot_working?"Working":"Idle")+(it.bot_queue_count>0?` · ${it.bot_queue_count} queued`:"")));
+    }
+    card.append(foot);
+    list.append(card);
+  }
+}
+function setInboxSubTab(mode){
+  inboxSubTab=mode==="results"?"results":"needs";
+  const nb=$("#inbox-mode-needs"), rb=$("#inbox-mode-results");
+  const nv=$("#inbox-needs-view"), rv=$("#inbox-results-view");
+  if(nb){nb.classList.toggle("is-active",inboxSubTab==="needs");nb.setAttribute("aria-selected",String(inboxSubTab==="needs"));}
+  if(rb){rb.classList.toggle("is-active",inboxSubTab==="results");rb.setAttribute("aria-selected",String(inboxSubTab==="results"));}
+  if(nv)nv.hidden=inboxSubTab!=="needs";
+  if(rv)rv.hidden=inboxSubTab!=="results";
+  if(inboxSubTab==="results")action(()=>loadResults());
+  else action(()=>loadInbox());
+}
+async function loadResults(){
+  if(!state.authenticated)return;
+  const hrs=Number($("#results-hours")?.value||24);
+  resultsData=await api("/api/results?hours="+encodeURIComponent(hrs));
+  renderResults();
+}
+function renderResults(){
+  const kpi=$("#results-kpi-bar"), pills=$("#results-proj-pills"), list=$("#results-list");
+  if(!kpi||!pills||!list)return;
+  const s=resultsData.summary||{};
+  const capTxt=s.max_concurrent>0?` · cap ${s.max_concurrent}`:"";
+  kpi.replaceChildren(
+    el("div","kpi-chip is-good",`✅ ${s.done||0} worked`),
+    el("div","kpi-chip",`🤖 ${s.projects||0} projects`),
+    el("div","kpi-chip"+((s.working_now||0)>0?" is-live":""),`⚡ ${s.working_now||0} live / ${s.queued_now||0} queued${capTxt}`),
+    ...(s.failed>0?[el("div","kpi-chip is-warn",`⚠️ ${s.failed} failed`)]:[])
+  );
+  const projects=resultsData.projects||[];
+  const allItems=resultsData.items||[];
+  if(resultsProjectFilter!=="all"&&!projects.some(p=>p.bot_id===resultsProjectFilter))resultsProjectFilter="all";
+  pills.replaceChildren();
+  const makePill=(id,label,count)=>{
+    const b=el("button","inbox-pill"+(resultsProjectFilter===id?" is-active":""),`${label} (${count})`);
+    b.type="button";
+    b.onclick=()=>{resultsProjectFilter=id;renderResults();};
+    return b;
+  };
+  pills.append(makePill("all","All",allItems.length));
+  for(const p of projects)pills.append(makePill(p.bot_id,p.bot_name,p.count));
+  const shown=resultsProjectFilter==="all"?allItems:allItems.filter(i=>i.bot_id===resultsProjectFilter);
+  list.replaceChildren();
+  if(!shown.length){
+    list.append(el("p","empty-card","No completed results in this window yet."));
+    return;
+  }
+  for(const it of shown){
+    const det=el("details","inbox-card result-card res-expand-card");
+    const sum=el("summary","res-expand-summary");
+    const head=el("div","inbox-card-head");
+    const who=el("div","inbox-card-who");
+    who.append(el("span","inbox-bot-dot "+String(it.bot_color||"iris")),el("strong","",it.bot_name),el("span","inbox-th-badge",(it.role_icon?it.role_icon+" ":"")+(it.thread_title||"General")));
+    const meta=el("div","inbox-card-meta");
+    meta.append(el("span","result-ok-tag","✓"));
+    if(it.ended)meta.append(el("small","",relTime(it.ended)));
+    meta.append(el("span","res-chev","▾"));
+    head.append(who,meta);
+    const hlTxt=it.headline||cleanBotSummary(it.summary,"Completed cleanly.");
+    const hl=el("div","res-headline",hlTxt);
+    sum.append(head,hl);
+    det.append(sum);
+
+    const bodyWrap=el("div","res-expand-body");
+    const mdBox=el("div","res-md-body reply-markdown");
+    let rendered=false;
+    det.addEventListener("toggle",()=>{
+      if(det.open&&!rendered){
+        rendered=true;
+        const fullMd=it.reply_md||it.summary||"Completed cleanly.";
+        if(typeof renderReply==="function"){
+          renderReply(mdBox,fullMd,it.bot_id,it.turn_id);
+        }else{
+          mdBox.textContent=fullMd;
+        }
+      }
+    });
+    const foot=el("div","inbox-card-foot");
+    const openBtn=el("button","small","Open thread →");
+    openBtn.type="button";
+    openBtn.onclick=()=>action(async()=>{
+      const targetBot=(state.bots||[]).find(b=>b.id===it.bot_id);
+      if(!targetBot)return;
+      if(it.thread_id)sessionStorage.setItem("thread."+targetBot.id,it.thread_id);
+      else sessionStorage.removeItem("thread."+targetBot.id);
+      setRailTab("bots");
+      await select(targetBot);
+    });
+    foot.append(openBtn);
+    if(it.needs_call)foot.append(el("small","inbox-bot-state","📌 Has follow-up options"));
+    bodyWrap.append(mdBox,foot);
+    det.append(bodyWrap);
+    list.append(det);
+  }
+}
+if($("#inbox-mode-needs"))$("#inbox-mode-needs").onclick=()=>setInboxSubTab("needs");
+if($("#inbox-mode-results"))$("#inbox-mode-results").onclick=()=>setInboxSubTab("results");
+if($("#results-hours"))$("#results-hours").onchange=()=>action(()=>loadResults());
+if($("#inbox-refresh-btn"))$("#inbox-refresh-btn").onclick=()=>action(()=>inboxSubTab==="results"?loadResults():loadInbox());
 function setRailTab(tab){
-  activeTab=["bots","decisions","studio"].includes(tab)?tab:"bots";
+  activeTab=["bots","inbox","decisions","studio"].includes(tab)?tab:"bots";
   for(const btn of document.querySelectorAll("#rail-tabs [role='tab']")){
     btn.setAttribute("aria-selected",String(btn.dataset.tab===activeTab));
   }
-  const panels={bots:$("#tab-bots"),decisions:$("#tab-decisions"),studio:$("#tab-studio")};
+  const panels={bots:$("#tab-bots"),inbox:$("#tab-inbox"),decisions:$("#tab-decisions"),studio:$("#tab-studio")};
   if(activeTab!=="bots")ensureBackGuard();
   for(const [k,node] of Object.entries(panels))if(node)node.hidden=k!==activeTab;
   placeDecisions();
-  if(deskMQ.matches&&activeTab==="decisions"&&state.bot)goHome();
+  if(deskMQ.matches&&(activeTab==="decisions"||activeTab==="inbox")&&state.bot)goHome();
   else renderDesktopWelcome();
   if(activeTab==="decisions")action(loadDecisions);
+  if(activeTab==="inbox")setInboxSubTab(inboxSubTab||"results");
 }
 function placeDecisions(){
   const list=$("#decisions-list"), slot=$("#desk-decisions"), home=$("#tab-decisions");
@@ -801,7 +1380,7 @@ function renderDecisions(){
   if(homePill){
     const totalCount=data.count||0;
     homePill.textContent="Decisions · "+totalCount+" open";
-    homePill.hidden=totalCount===0;
+    homePill.hidden=true;
   }
   const box=$("#decisions-list");if(!box)return;
   const activeFilter=decFilter==="auto"?(openCount?"needs":attnCount?"blocked":"all"):decFilter;
@@ -887,9 +1466,26 @@ function renderDecisions(){
       head.append(av,meta,el("span","state-pill warn",item.phase||item.state));
       card.append(head,el("div","decision-title",item.title||"Paused task"));
       if(item.summary)card.append(el("div","decision-summary",item.summary));
+      const failHint=(()=>{
+        const raw=((item.phase||"")+" "+(item.summary||"")+" "+(item.state||"")).toLowerCase();
+        if(item.state==="interrupted"||raw.includes("interrupt")||raw.includes("restart"))return "Interrupted by a service restart — safe to retry.";
+        if(raw.includes("429")||raw.includes("rate limit")||raw.includes("quota"))return "Hit a temporary rate limit — safe to retry.";
+        if(raw.includes("timeout")||raw.includes("timed out"))return "Timed out waiting on a remote server — safe to retry.";
+        if(raw.includes("403")||raw.includes("permission")||raw.includes("unauthorized"))return "Remote server returned an access/auth error.";
+        return "";
+      })();
+      if(failHint)card.append(el("small","dec-fail-hint","💡 "+failHint));
       if(item.next_step)card.append(el("small","dec-next","Next · "+item.next_step));
       const acts=el("div","decision-actions");
-      acts.append(button("Discuss & Resume",()=>discussInBot(findBot(item.bot_id),'Let\'s resume and resolve: "'+(item.title||"this paused task")+'" [ref:turn:'+item.turn_id+']'),"primary small"));
+      if(item.turn_id){
+        acts.append(button("↻ Retry",async()=>{
+          await api("/api/decisions",{action:"retry_turn",turn_id:item.turn_id});
+          decisionsSig="";
+          notice("Queued retry on "+item.bot_name+".");
+          await loadDecisions();await refresh();
+        },"primary small"));
+      }
+      acts.append(button("Discuss & Resume",()=>discussInBot(findBot(item.bot_id),'Let\'s resume and resolve: "'+(item.title||"this paused task")+'" [ref:turn:'+item.turn_id+']'),"small"));
       acts.append(button("Dismiss",async()=>{
         await api("/api/decisions",{action:"dismiss_attention",turn_id:item.turn_id,bot_id:item.bot_id});
         decisionsSig="";
@@ -932,8 +1528,101 @@ function renderDecisions(){
     box.append(el("p","empty-card",msg));
   }
 }
+let backupWidgetLoaded=false;
+async function loadBackupWidget(silent=false){
+  if(!state.authenticated)return;
+  const card=$("#home-backup-card"), btn=$("#bk-refresh-btn");
+  if(!card)return;
+  if(btn&&!silent){btn.disabled=true;btn.textContent="…";}
+  try{
+    const d=await api("/api/backup-status");
+    backupWidgetLoaded=true;
+    if(!d||!d.available){card.hidden=true;return;}
+    card.hidden=false;
+    renderBackupWidget(d);
+    if(!silent)notice("Backup status refreshed.");
+  }catch(e){
+    if(!silent)notice(e.message||"Could not load backup status.");
+  }finally{
+    if(btn){btn.disabled=false;btn.textContent="↻";}
+  }
+}
+function renderBackupWidget(d){
+  const titleEl=$("#bk-title"), subEl=$("#bk-sub"), pill=$("#bk-pill");
+  const fill=$("#bk-bar-fill"), meta=$("#bk-meta"), liveBox=$("#bk-live"), sitesBox=$("#bk-sites");
+  if(titleEl)titleEl.textContent="💾 "+(d.title||"Site Backups");
+  const svc=d.service_state||"unknown";
+  const allDone=d.runner_state==="done"||(d.total_sites>0&&d.done_count>=d.total_sites);
+  const isRunning=svc==="active"||svc==="activating";
+  if(pill){
+    pill.className="backup-pill "+(allDone?"is-done":isRunning?"is-run":"is-warn");
+    pill.textContent=allDone?"✓ Done":isRunning?"● Running":("⚠ "+svc);
+  }
+  const lv=d.live||{};
+  if(subEl){
+    const parts=[];
+    if(d.current_site&&!allDone)parts.push(d.current_site);
+    if(lv.transferred)parts.push(lv.transferred);
+    if(lv.speed)parts.push(lv.speed);
+    parts.push(`${d.done_count||0}/${d.total_sites||0} sites`);
+    subEl.textContent=parts.join(" · ");
+  }
+  if(fill)fill.style.width=Math.max(0,Math.min(100,Number(d.pct||0)))+"%";
+  if(meta){
+    meta.replaceChildren();
+    const checked=d.checked_at?new Date(d.checked_at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"}):"";
+    const row1=el("div","backup-meta-row");
+    row1.append(el("span","",`Progress: ${d.est_done_gb||0} GB / ${d.total_target_gb||0} GB (${d.pct||0}%)`));
+    if(checked)row1.append(el("span","backup-muted",`Checked ${checked}`));
+    meta.append(row1);
+    const boxParts=[d.box_name||"Hetzner Storage Box"];
+    if(d.box_used_gb!==null&&d.box_used_gb!==undefined){
+      boxParts.push(`${d.box_used_gb} GB / ${(Number(d.box_total_gb||5120)/1024).toFixed(1)} TB used`);
+    }
+    meta.append(el("div","backup-muted",boxParts.join(" · ")));
+  }
+  if(liveBox){
+    liveBox.replaceChildren();
+    if(d.current_site&&(lv.transferred||lv.last_file||d.current_phase)){
+      liveBox.hidden=false;
+      const phaseLbl=d.current_phase==="db_and_config"?"DB & DirectAdmin config":"public_html (files & media)";
+      const head=el("div","backup-live-head");
+      head.append(el("strong","",`Active: ${d.current_site} — ${phaseLbl}`));
+      if(typeof lv.errors==="number")head.append(el("span",lv.errors>0?"backup-err":"backup-ok",lv.errors>0?`${lv.errors} errors`:"0 errors"));
+      liveBox.append(head);
+      const stats=[];
+      if(lv.transferred)stats.push(`Copied: ${lv.transferred}`);
+      if(lv.speed)stats.push(`Speed: ${lv.speed}`);
+      if(lv.xfr)stats.push(`Files: ${lv.xfr}`);
+      if(lv.eta)stats.push(`ETA: ${lv.eta}`);
+      if(stats.length)liveBox.append(el("div","backup-live-stats",stats.join(" · ")));
+      if(lv.last_file)liveBox.append(el("div","backup-live-file",`Latest file: ${lv.last_file}`));
+    }else{
+      liveBox.hidden=true;
+    }
+  }
+  if(sitesBox){
+    sitesBox.replaceChildren();
+    for(const s of (d.sites||[])){
+      const row=el("div","backup-site-row is-"+(s.state||"pending"));
+      const left=el("div","backup-site-left");
+      left.append(el("span","backup-site-name",s.site));
+      const info=[];
+      if(s.target_gb>0)info.push(`${s.target_gb} GB`);
+      if(s.db_rc===0)info.push("DB ✓");
+      if(s.state==="running"&&s.transferred)info.push(s.transferred+(s.speed?` · ${s.speed}`:""));
+      if(info.length)left.append(el("small","backup-muted",info.join(" · ")));
+      const stLbl=s.state==="done"?"✓ Done":s.state==="running"?"● Running":s.state==="partial_error"?"⚠ Partial":s.state==="stopped"?"⏸ Stopped":"Queued";
+      row.append(left,el("span","backup-site-badge is-"+(s.state||"pending"),stLbl));
+      sitesBox.append(row);
+    }
+  }
+}
+if($("#bk-refresh-btn"))$("#bk-refresh-btn").onclick=(e)=>{e.preventDefault();e.stopPropagation();loadBackupWidget(false);};
 async function loadDecisions(){
   if(!state.authenticated)return;
+  loadInbox(true);
+  if(!backupWidgetLoaded)loadBackupWidget(true);
   try{
     state.decisions=await api("/api/decisions");
     renderDecisions();
@@ -1246,21 +1935,58 @@ function updatePwaStrip(){
   }
 }
 let prevUnreadByBot=null;
+const lastNotifAt=new Map();
+function notifConfig(){
+  const n=(state.appSettings&&state.appSettings.notifications)||{};
+  return {
+    enabled: n.enabled!==false,
+    failed_crons: n.failed_crons!==false,
+    failed_cron_interval_min: Number.isFinite(Number(n.failed_cron_interval_min))?Number(n.failed_cron_interval_min):15,
+    approvals: n.approvals!==false,
+    bot_replies: n.bot_replies!==false,
+    reply_cooldown_min: Number.isFinite(Number(n.reply_cooldown_min))?Number(n.reply_cooldown_min):0,
+    social_cron_jitter_min: Number.isFinite(Number(n.social_cron_jitter_min))?Number(n.social_cron_jitter_min):15,
+    quiet_start: String(n.quiet_start||""),
+    quiet_end: String(n.quiet_end||""),
+  };
+}
+function isQuietHoursNow(cfg){
+  if(!cfg.quiet_start||!cfg.quiet_end)return false;
+  const now=new Date();
+  const cur=now.getHours()*60+now.getMinutes();
+  const [sh,sm]=cfg.quiet_start.split(":").map(Number);
+  const [eh,em]=cfg.quiet_end.split(":").map(Number);
+  if([sh,sm,eh,em].some(Number.isNaN))return false;
+  const s=sh*60+sm, e=eh*60+em;
+  if(s===e)return false;
+  return s<e?(cur>=s&&cur<e):(cur>=s||cur<e);
+}
 function checkIncomingBotAlerts(bots){
   const cur=new Map();
   let totalUnread=0;
+  const cfg=notifConfig();
+  const quiet=isQuietHoursNow(cfg);
+  const nowMs=Date.now();
   for(const b of bots){
     const cnt=(b.unread||0)+(b.open_decisions||0)+(b.permissions||0);
     cur.set(b.id,cnt);
     totalUnread+=cnt;
     if(prevUnreadByBot&&cnt>(prevUnreadByBot.get(b.id)||0)&&state.bot?.id!==b.id){
+      const isApproval=!!(b.permissions||b.open_decisions);
       const why=b.permissions?"needs approval":b.open_decisions?"has a decision waiting":"sent a new message";
-      notice(`${b.name} ${why}`);
-      try{
-        if(document.hidden&&window.Notification&&Notification.permission==="granted"){
-          new Notification(b.name,{body:`${b.name} ${why}`,tag:"hm-"+b.id});
-        }
-      }catch{}
+      const allowed=cfg.enabled&&!quiet&&(isApproval?cfg.approvals:cfg.bot_replies);
+      const cdMin=isApproval?0:(cfg.reply_cooldown_min||0);
+      const prevTs=lastNotifAt.get(b.id)||0;
+      const cooled=(cdMin<=0)||(nowMs-prevTs>=cdMin*60*1000);
+      if(allowed&&cooled){
+        lastNotifAt.set(b.id,nowMs);
+        notice(`${b.name} ${why}`);
+        try{
+          if(document.hidden&&window.Notification&&Notification.permission==="granted"){
+            new Notification(b.name,{body:`${b.name} ${why}`,tag:"hm-"+b.id});
+          }
+        }catch{}
+      }
     }
   }
   prevUnreadByBot=cur;
@@ -1272,6 +1998,200 @@ function checkIncomingBotAlerts(bots){
     badge.hidden=totalUnread===0;
   }
 }
+async function openChiefBoard(headBot){
+  const dlg=$("#chief-board-dialog");
+  if(!dlg){if(headBot)return select(headBot);return;}
+  const pulse=$("#chief-board-pulse");
+  const decBox=$("#chief-board-decisions");
+  const swBox=$("#chief-board-sweeps");
+  const runBtn=$("#chief-run-sweep");
+  const chatBtn=$("#chief-open-chat");
+  const tabTl=$("#cb-tab-timeline"), tabRules=$("#cb-tab-rules");
+  const panTl=$("#cb-panel-timeline"), panRules=$("#cb-panel-rules");
+  const rulesBox=$("#chief-board-rules"), ruleForm=$("#cb-rule-form"), ruleInput=$("#cb-rule-input");
+  const callout=$("#cb-dec-callout");
+  function setCbTab(which){
+    const map={timeline:[tabTl,panTl],rules:[tabRules,panRules]};
+    for(const [k,[tb,pn]] of Object.entries(map)){
+      const on=k===which;
+      if(tb){tb.classList.toggle("is-active",on);tb.setAttribute("aria-selected",String(on));}
+      if(pn)pn.hidden=!on;
+    }
+  }
+  if(tabTl)tabTl.onclick=()=>setCbTab("timeline");
+  if(tabRules)tabRules.onclick=()=>setCbTab("rules");
+  if(ruleForm)ruleForm.onsubmit=async e=>{
+    e.preventDefault();
+    const txt=(ruleInput?.value||"").trim();
+    if(!txt)return;
+    ruleInput.disabled=true;
+    try{
+      await api("/api/chief-board",{action:"add_rule",rule:txt});
+      ruleInput.value="";
+      notice("Orchestrator rule saved.");
+      await loadChiefBoard();
+    }catch(err){notice("Could not save rule: "+(err?.message||err));}
+    finally{ruleInput.disabled=false;}
+  };
+  setCbTab("timeline");
+  if(chatBtn)chatBtn.onclick=()=>{dlg.close();if(headBot)select(headBot);};
+  if(runBtn)runBtn.onclick=async()=>{
+    runBtn.disabled=true;runBtn.textContent="Queuing…";
+    try{
+      await api("/api/chief-board",{action:"run_sweep"});
+      notice("Chief of Staff sweep queued.");
+      await loadChiefBoard();
+    }catch(e){notice("Could not queue sweep: "+(e?.message||e));}
+    finally{runBtn.disabled=false;runBtn.textContent="⚡ Run Sweep";}
+  };
+  async function loadChiefBoard(){
+    pulse.textContent="Loading fleet status…";
+    if(decBox)decBox.replaceChildren();
+    swBox.replaceChildren();
+    const res=await api("/api/chief-board");
+    const wk=res.working||[];
+    const qn=res.queued_count||0;
+    const decs=res.decisions||[];
+    const sweeps=res.sweeps||[];
+    const rules=res.rules||[];
+    const totalDecs=Math.max(decs.length, Number(state.decisions?.count||0));
+    if($("#cb-cnt-sweeps"))$("#cb-cnt-sweeps").textContent=String(sweeps.length);
+    if($("#cb-cnt-rules"))$("#cb-cnt-rules").textContent=String(rules.length);
+    if(rulesBox){
+      rulesBox.replaceChildren();
+      if(!rules.length){
+        rulesBox.append(el("div","cb-empty","No learned rules yet — add one above or answer decisions to teach your Orchestrator."));
+      }else{
+        rules.forEach((rTxt,idx)=>{
+          const rc=el("div","cb-rule-chip");
+          rc.append(el("span","cb-rule-text",rTxt));
+          const del=el("button","small ghost-btn cb-rule-del","×");
+          del.type="button";del.title="Remove rule";
+          del.onclick=async()=>{
+            del.disabled=true;
+            try{await api("/api/chief-board",{action:"delete_rule",index:idx});rc.remove();notice("Rule removed.");await loadChiefBoard();}
+            catch{del.disabled=false;}
+          };
+          rc.append(del);
+          rulesBox.append(rc);
+        });
+      }
+    }
+    pulse.replaceChildren(
+      el("span","cb-pill "+(wk.length?"is-working":"is-ok"),wk.length?`● Working (${wk.map(w=>w.bot_name||w.bot).join(", ")})`:"● Fleet Idle"),
+      el("span","cb-pill",`Queued: ${qn}`)
+    );
+    if(callout){
+      if(totalDecs){
+        callout.hidden=false;
+        callout.replaceChildren(
+          el("span","",`✋ ${totalDecs} decision${totalDecs===1?"":"s"} waiting for you`),
+          button("Open Decisions →",()=>{dlg.close();const dt=$('#rail-tabs [data-tab="decisions"]');if(dt)dt.click();},"small primary")
+        );
+      }else{
+        callout.hidden=true;
+      }
+    }
+    if(decBox){
+    if(!decs.length){
+      decBox.append(el("div","cb-empty","✓ All clear — no CEO decisions waiting on you."));
+    }else{
+      for(const d of decs){
+        const c=el("article","cb-card cb-decision");
+        const hd=el("div","cb-card-head");
+        hd.append(el("strong","",d.title||"Decision"),el("span","cb-badge is-warn",d.bot_name||"Chief"));
+        c.append(hd);
+        if(d.detail)c.append(el("p","cb-detail",d.detail));
+        const acts=el("div","cb-actions");
+        for(const opt of (d.options||["Approve & Proceed"]).filter(o=>String(o).trim().toLowerCase()!=="dismiss")){
+          const b=el("button","small cb-opt-btn",opt);
+          b.type="button";
+          b.onclick=async()=>{
+            const orig=b.textContent;
+            b.disabled=true;b.textContent="Saving…";
+            try{
+              if(d.kind==="decision"){
+                await api("/api/decisions",{action:"answer",id:d.id,answer:opt});
+              }else{
+                await api("/api/chief-board",{action:"resolve_turn",turn_id:d.id,choice:opt});
+              }
+              c.remove();
+              notice("Decision recorded: "+opt);
+              await loadChiefBoard();
+              refresh();
+            }catch(e){
+              b.disabled=false;b.textContent=orig;
+              notice("Error saving decision: "+(e?.message||e));
+            }
+          };
+          acts.append(b);
+        }
+        const dis=el("button","small ghost-btn","Dismiss");
+        dis.type="button";
+        dis.onclick=async()=>{
+          dis.disabled=true;dis.textContent="Dismissing…";
+          try{
+            if(d.kind==="decision")await api("/api/decisions",{action:"dismiss",id:d.id});
+            else await api("/api/chief-board",{action:"resolve_turn",turn_id:d.id,choice:"dismiss"});
+            c.remove();
+            notice("Dismissed.");
+            await loadChiefBoard();
+            refresh();
+          }catch(e){
+            dis.disabled=false;dis.textContent="Dismiss";
+            notice("Error dismissing: "+(e?.message||e));
+          }
+        };
+        acts.append(dis);
+        c.append(acts);
+        decBox.append(c);
+      }
+    }
+    }
+    if(!sweeps.length){
+      swBox.append(el("div","cb-empty","No sweeps recorded yet."));
+    }else{
+      for(const s of sweeps){
+        const row=el("div","cb-tl-item");
+        const stCls=s.state==="done"?"is-ok":s.state==="blocked"?"is-warn":"is-working";
+        row.append(el("span","cb-tl-dot "+stCls,""));
+        const c=el("article","cb-card cb-tl-card");
+        const hd=el("div","cb-card-head");
+        const stTxt=s.state==="done"?"✓ Done":s.state==="blocked"?"✋ Needs You":"● Running";
+        const clock=s.ts?new Date(s.ts*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):"";
+        const rel=typeof relTime==="function"?relTime(s.ts):"";
+        hd.append(el("strong","",clock&&rel?`${clock} · ${rel}`:(clock||rel||"Sweep")),el("span","cb-badge "+stCls,stTxt));
+        c.append(hd);
+        const ul=el("ul","cb-bullets");
+        for(const b of (s.bullets||[]))ul.append(el("li","",b));
+        c.append(ul);
+        if(s.raw&&s.raw.length>240){
+          const det=el("details","cb-raw");
+          det.append(el("summary","","Show full log"),el("pre","",s.raw));
+          c.append(det);
+        }
+        row.append(c);
+        swBox.append(row);
+      }
+    }
+  }
+  if(!dlg.open)dlg.showModal();
+  await loadChiefBoard();
+}
+
+function cleanBotSummary(raw,fallback="Hermes project"){
+  let s=String(raw||"").trim();
+  if(!s)return fallback;
+  s=s.replace(/^🤝\s*Assigned from [^:]+:\s*/i,"")
+     .replace(/^⚡\s*Scheduled autopilot pass\s*\([^)]*\)\s*[-–:]?\s*/i,"")
+     .replace(/^Chief of Staff 2h Fleet Sweep\s*(?:\([^)]*\))?\s*:\s*/i,"")
+     .replace(/^(?:Owner|Andrew)\s+(?:Decision|decided)\s*(?:\([^)]*\))?\s*:\s*/i,"")
+     .replace(/^Guardrails acknowledged:[^\n]*\s*/i,"")
+     .replace(/^⏳\s*[^\n]*blocked\s*\([^)]*\)\s*/i,"Needs your review")
+     .replace(/\s+/g," ").trim();
+  return s.slice(0,92)||fallback;
+}
+
 function renderHome(){
   const bots=state.bots, studio=state.studioBots||[];
   checkIncomingBotAlerts(bots);
@@ -1305,7 +2225,7 @@ function renderHome(){
   });
   const visibleBots=effMode==="latest"?sortedVisible.slice(0,10):sortedVisible;
   const last=!q&&effMode==="all"?bots.find(b=>b.id===localStorage.getItem(localKey("last"))):null;
-  const sig=JSON.stringify([bots,studio,last?.id,state.bot?.id,q,effMode,needsBots.length,state.ready,state.meshchief,state.extensions?.staged?.length]);
+  const sig=JSON.stringify([bots,studio,last?.id,state.bot?.id,q,effMode,needsBots.length,state.decisions?.count||0,state.ready,state.meshchief,state.extensions?.staged?.length]);
   if(sig===rosterView)return;
   rosterView=sig;
   const strip=$("#host-strip");
@@ -1330,24 +2250,110 @@ function renderHome(){
     const nb=$("#rf-needs-count");
     if(nb){nb.textContent=String(needsBots.length);nb.hidden=needsBots.length===0;}
   }
-  const resume=$("#resume-project");
-  resume.hidden=!last;
-  if(last){
-    resume.replaceChildren();
-    const av=el("span","avatar "+botColor(last),botInitials(last.name));av.setAttribute("aria-hidden","true");
-    const copy=el("span","row-copy");
-    copy.append(el("strong","","Resume "+last.name),el("small","",(last.last_task||last.role||"Continue conversation").slice(0,110)));
-    resume.append(av,copy);
-    if(state.bot?.id===last.id)resume.setAttribute("aria-current","true");else resume.removeAttribute("aria-current");
-    resume.onclick=()=>action(()=>select(last));
+  const markReadBtn=$("#mark-all-read-btn");
+  if(markReadBtn){
+    const totalUnread=(state.bots||[]).reduce((sum,b)=>sum+(Number(b.unread)||0),0);
+    markReadBtn.hidden=totalUnread===0;
+    markReadBtn.onclick=()=>action(async()=>{
+      await api("/api/mark-all-read",{});
+      rosterView="";
+      await refresh();
+      notice("Marked all bots as read.");
+    });
   }
+  const resume=$("#resume-project");
+  if(resume)resume.hidden=true;
   const attention=$("#attention"),waiting=allBots().filter(b=>b.permissions);
   attention.hidden=!waiting.length;
   attention.replaceChildren();
   if(waiting.length)attention.append(el("h2","","Needs your answer"),...waiting.map(b=>
     button(b.name+" · "+b.permissions+" permission "+(b.permissions===1?"request":"requests"),()=>select(b))));
+  const headBot=(state.bots||[]).find(b=>b.id==="chief-of-staff"||b.role_preset==="orchestrator");
+  const sb=$("#fleet-scoreboard");
+  if(sb){
+    const workingBots=(state.bots||[]).filter(b=>b.state==="working"||b.working);
+    const nonHead=(state.bots||[]).filter(b=>!headBot||b.id!==headBot.id);
+    const activeCount=nonHead.filter(b=>!b.automations_paused).length;
+    const priCount=nonHead.filter(b=>b.starred&&!b.automations_paused).length;
+    const openDecCnt=Number(state.decisions?.count ?? (Array.isArray(state.decisions?.open_decisions)?state.decisions.open_decisions.length:0));
+    sb.hidden=(state.bots||[]).length===0;
+    sb.replaceChildren();
+    const mkStat=(lbl,val,cls,onClick)=>{
+      const b=el(onClick?"button":"div","fs-item "+(cls||""));
+      if(onClick){b.type="button";b.onclick=onClick;}
+      b.append(el("strong","",String(val)),el("span","",lbl));
+      return b;
+    };
+    sb.append(
+      mkStat("Working",workingBots.length,workingBots.length?"is-working":""),
+      mkStat("Decisions",openDecCnt,openDecCnt?"is-warn":"is-ok",()=>{const dt=$('#rail-tabs [data-tab="decisions"]');if(dt)dt.click();}),
+      mkStat("Priority",priCount,""),
+      mkStat("Active",activeCount,"")
+    );
+  }
+  const headSlot=$("#head-bot-slot");
+  if(headSlot){
+    headSlot.replaceChildren();
+    if(headBot){
+      headSlot.hidden=false;
+      const workingOthers=(state.bots||[]).filter(b=>b.id!==headBot.id&&(b.state==="working"||b.working));
+      const anyWork=headBot.working||workingOthers.length>0;
+      const card=el("div","head-bot-card"+(state.bot?.id===headBot.id?" is-selected":"")+(anyWork?" is-working":""));
+      card.setAttribute("role","button");
+      card.tabIndex=0;
+      const top=el("div","head-bot-top");
+      const badgeWrap=el("div","head-bot-title-wrap");
+      badgeWrap.append(el("span","head-bot-crown","👑"));
+      const copy=el("div","head-bot-copy");
+      const nameRow=el("div","head-bot-name-row");
+      nameRow.append(el("strong","head-bot-name",headBot.name||"Chief of Staff"),el("span","head-bot-tag","ORCHESTRATOR"));
+      const subTxt=workingOthers.length
+        ?`Running now: ${workingOthers.map(b=>b.name).join(", ")}`
+        :cleanBotSummary(headBot.last_task,"Chat across all projects · Delegate on the go");
+      copy.append(nameRow,el("small","head-bot-sub",subTxt));
+      badgeWrap.append(copy);
+      const pillCls=anyWork?"is-working":headBot.unread?"is-unread":"is-idle";
+      const pillTxt=headBot.working?"● Sweeping":workingOthers.length?`● ${workingOthers.length} running`:"Board ↗";
+      const boardBtn=el("button","head-bot-pill "+pillCls,pillTxt);
+      boardBtn.type="button";
+      boardBtn.title="Open Fleet Board, Timeline & Rules";
+      boardBtn.onclick=(e)=>{e.stopPropagation();action(()=>openChiefBoard(headBot));};
+      top.append(badgeWrap,boardBtn);
+      card.append(top);
+      card.onclick=()=>action(()=>select(headBot));
+      card.onkeydown=(e)=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();action(()=>select(headBot));}};
+      headSlot.append(card);
+    }else{
+      headSlot.hidden=true;
+    }
+  }
   const projects=$("#projects");
-  projects.replaceChildren(...visibleBots.filter(b=>b.id!==last?.id).map(b=>makeBotRow(b,b.last_task||b.role||"Hermes project","",true)));
+  const listBots=visibleBots.filter(b=>!headBot||b.id!==headBot.id);
+  if(!q&&(effMode==="all"||effMode==="latest")){
+    const priBots=listBots.filter(b=>!b.automations_paused&&b.starred);
+    const otherActive=listBots.filter(b=>!b.automations_paused&&!b.starred);
+    const pausedBots=listBots.filter(b=>b.automations_paused);
+    const nodes=[];
+    if(priBots.length){
+      nodes.push(el("div","roster-group-head",`⭐ Priority (${priBots.length})`));
+      for(const b of priBots)nodes.push(makeBotRow(b,cleanBotSummary(b.last_task,b.role||"Priority project"),"",true));
+    }
+    if(otherActive.length){
+      nodes.push(el("div","roster-group-head",`⚡ Active Projects (${otherActive.length})`));
+      for(const b of otherActive)nodes.push(makeBotRow(b,cleanBotSummary(b.last_task,b.role||"Active project"),"",true));
+    }
+    if(pausedBots.length){
+      const det=el("details","paused-bots-drawer");
+      const sum=el("summary","paused-bots-summary",`⏸️ Paused / Manual (${pausedBots.length})`);
+      const box=el("div","paused-bots-list");
+      for(const b of pausedBots)box.append(makeBotRow(b,cleanBotSummary(b.last_task,b.role||"Paused project"),"",true));
+      det.append(sum,box);
+      nodes.push(det);
+    }
+    projects.replaceChildren(...nodes);
+  }else{
+    projects.replaceChildren(...listBots.map(b=>makeBotRow(b,cleanBotSummary(b.last_task,b.role||"Hermes project"),"",true)));
+  }
   const desc={system:"Host health, Safe Mode, snapshots & onboarding",plugins:"Build, doctor-check & upgrade app extensions"};
   const badges={system:"System",plugins:"Builder"};
   const homeStudio=$("#home-studio"), homeStudioBox=$("#home-studio-bots");
@@ -1409,7 +2415,7 @@ function meshOpenAlert(id){
 let visibleTurnLimit=50,lastThreadData=null,loadingOlder=false;
 function isNearBottom(){
   const th=$("#thread");
-  if(deskMQ.matches&&th)return th.scrollHeight-th.scrollTop-th.clientHeight<140;
+  if(th&&(deskMQ.matches||th.scrollHeight>th.clientHeight+20))return th.scrollHeight-th.scrollTop-th.clientHeight<140;
   return document.documentElement.scrollHeight-window.scrollY-window.innerHeight<140;
 }
 function updateScrollBottomBtn(){
@@ -1499,6 +2505,7 @@ async function select(bot){
   botThreads=[];threadAutoLanded=false;
   state.bot=bot;sessionStorage.setItem("bot",bot.id);
   if($("#thread-strip"))$("#thread-strip").hidden=true;
+  if($("#thread-role-bar"))$("#thread-role-bar").hidden=true;
   visibleTurnLimit=50;lastThreadData=null;
   if(device && bot.kind==="project")localStorage.setItem(localKey("last"),bot.id);
   probing.delete(bot.id);agentTab.reset(bot);
@@ -1521,7 +2528,7 @@ async function select(bot){
   rosterView="";renderHome();
   $("#task-status").hidden=true;$("#stop").hidden=true;$("#send").hidden=false;$("#approvals").replaceChildren();$("#message").value=sessionStorage.getItem("draft."+bot.id)||"";
   $("#message").placeholder=planMode?"Describe a task to plan, run, and auto-review…":"Message "+bot.name+"…";
-  pendingAttachment=null;if($("#attach-preview"))$("#attach-preview").hidden=true;
+  pendingAttachments=[];renderAttachPreview();
   updateEditModeButton(bot.edit_mode||"default");
   anchorDismissed=false;
   setAnchor(JSON.parse(sessionStorage.getItem("draft.ref."+bot.id)||"null"));
@@ -1806,8 +2813,49 @@ function draw(data){
         for(const m of refMatches)refRow.append(el("span","ag-ref-pill","Linked "+m[1]+" · "+m[2].slice(0,8)));
         group.append(refRow);
       }
-      const promptBubble=el("p","bubble prompt",cleanPrompt||t.prompt);
-      attachMessageActions(promptBubble,t,cleanPrompt||t.prompt,"prompt");
+      const promptBubble=el("div","bubble prompt");
+      const rawP=cleanPrompt||t.prompt||"";
+      const attRels=[];
+      const textOnly=rawP
+        .replace(/\[Attached file:\s*([^\]]+)\]/g,(_,r)=>{attRels.push(r.trim());return "";})
+        .replace(/^Please inspect attached file:\s*(\S+)\s*$/gm,(_,r)=>{attRels.push(r.trim());return "";})
+        .trim();
+      if(attRels.length&&state.bot){
+        const mGrid=el("div","prompt-media-grid");
+        for(const rel of attRels){
+          const isImg=/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(rel);
+          const fUrl=url("files?name="+encodeURIComponent(rel)+"&preview=1");
+          if(isImg){
+            const a=document.createElement("a");a.href=fUrl;a.target="_blank";a.rel="noopener";a.className="prompt-media-link";
+            const im=document.createElement("img");im.src=fUrl;im.alt=rel.split("/").pop()||"attachment";im.className="prompt-media-img";im.loading="lazy";
+            a.append(im);mGrid.append(a);
+          }else{
+            const a=document.createElement("a");a.href=url("files?name="+encodeURIComponent(rel));a.target="_blank";a.rel="noopener";a.className="prompt-file-chip";
+            a.textContent="📎 "+(rel.split("/").pop()||rel);
+            mGrid.append(a);
+          }
+        }
+        promptBubble.append(mGrid);
+      }
+      if(textOnly){
+        const qm=textOnly.match(/^((?:>[ \t]?[^\n]*\n?)+)\n+([\s\S]+)$/);
+        if(qm){
+          const qClean=qm[1].replace(/^>[ \t]?/gm,"").trim();
+          const qBox=el("div","prompt-quote");
+          qBox.textContent=qClean;
+          promptBubble.append(qBox,el("div","prompt-text",qm[2].trim()));
+        }else{
+          const pTxt=el("div","prompt-text",textOnly);
+          promptBubble.append(pTxt);
+        }
+      }else if(!attRels.length){
+        promptBubble.textContent=rawP;
+      }
+      const pQuoteBtn=button("↩",()=>quoteReplyTo(t,textOnly||rawP,"prompt"),"prompt-quote-btn");
+      pQuoteBtn.title="Quote reply";
+      pQuoteBtn.setAttribute("aria-label","Quote reply");
+      promptBubble.append(pQuoteBtn);
+      attachMessageActions(promptBubble,t,textOnly||rawP,"prompt");
       group.append(promptBubble);
     }
     const bar=pipelineBar(t.phase,t.state);if(bar)group.append(bar);
@@ -1874,49 +2922,110 @@ function draw(data){
         decorateFileChips(reply);
         attachMessageActions(reply,t,bodyText,"reply");
         group.append(reply);
-        if(isLatestTurn){
+        const isRecentTurn = isLatestTurn || (ti >= Math.max(0, visibleTurns.length - 6));
+        if(isRecentTurn){
           const sendChoice=(txt)=>{
             const msg=$("#message");
             if(msg){msg.value=txt;resize();$("#compose")?.requestSubmit?.();}
           };
-          // 1. Inline 1-tap Choice Buttons from the bot's latest numbered options (never blocked by stale decision cards)
+          // 1. Inline 1-tap + Multi-select + "Do all" Choice Buttons (preserved on recent turns too!)
           if(/\b(choose (?:an option|one|between|from|which)|which (?:option|one|would you)|prefer\b[^.\n]{0,40}\?|pick (?:one|an option|from|a number)|reply with\b|select one|would you like|asking you to choose|kick off|which should (?:we|i)|want me to)\b/i.test(bodyText)){
-            // Scan the trailing decision section first so earlier numbered lists in a long report don't drown out the choices.
             const tailText=bodyText.length>1200?bodyText.slice(-1200):bodyText;
-            const rawMatches=[...tailText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-4])[.):]\s+([^\n]{4,160})/gi)];
-            // Keep only the last contiguous 1..N block if multiple lists appear in tailText
+            const rawMatches=[...tailText.matchAll(/(?:^|\n)\s*(?:Option\s*)?([1-6])[.):]\s+([^\n]{4,160})/gi)];
             let picked=[];
             for(const m of rawMatches){
               const num=Number(m[1]);
               if(num===1)picked=[m];
               else if(picked.length&&num===picked.length+1)picked.push(m);
             }
-            if(picked.length>=2&&picked.length<=4){
-              const cCard=el("div","ag-choices-card");
-              cCard.append(el("div","ag-choices-title","Tap to choose"));
+            if(picked.length>=2&&picked.length<=6){
+              const cCard=el("div","ag-choices-card"+(isLatestTurn?"":" is-earlier"));
+              const head=el("div","ag-choices-head");
+              head.append(el("div","ag-choices-title",isLatestTurn?"Tap to choose":"Previous options (still actionable)"));
+              let multiMode=false;
+              const selected=new Set();
+              const multiBtn=el("button","ag-multi-toggle","☑ Multi-select");
+              multiBtn.type="button";
+              head.append(multiBtn);
+              cCard.append(head);
+
               const row=el("div","ag-choices-row");
               const openCronDecs=(botDecisions||[]).filter(d=>d.status==="open"&&/^scheduled task failed:/i.test(d.title||""));
-              picked.forEach((m,idx)=>{
-                const num=m[1];
-                const clean=m[2]
-                  .replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
-                  .replace(/[`*_~]/g,"")
-                  .replace(/[:—–-]+\s*$/,"")
-                  .replace(/\s+/g," ")
-                  .trim()
-                  .slice(0,68);
-                row.append(button(num+". "+clean,async()=>{
-                  for(const od of openCronDecs){
-                    try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Option "+num+": "+clean});}catch{}
+              const parsedOpts=picked.map(m=>({
+                num:m[1],
+                clean:m[2].replace(/\[([^\]]+)\]\([^)]+\)/g,"$1").replace(/[`*_~]/g,"").replace(/[:—–-]+\s*$/,"").replace(/\s+/g," ").trim().slice(0,72),
+              }));
+              const nonSkipOpts=parsedOpts.filter(o=>!/^(skip|done|cancel|nothing|leave|pause|hold)\b/i.test(o.clean));
+
+              const foot=el("div","ag-choices-foot");
+              const runSelBtn=el("button","primary small ag-run-sel-btn","Run selected (0) ▶");
+              runSelBtn.type="button";
+              runSelBtn.hidden=true;
+              runSelBtn.disabled=true;
+              const doAllBtn=el("button","small ag-do-all-btn",`⚡ Do all (${nonSkipOpts.length})`);
+              doAllBtn.type="button";
+              doAllBtn.hidden=nonSkipOpts.length<2;
+
+              function updateRunSel(){
+                runSelBtn.textContent=`Run selected (${selected.size}) ▶`;
+                runSelBtn.disabled=selected.size===0;
+              }
+              function renderOptButtons(){
+                row.replaceChildren();
+                parsedOpts.forEach((o,idx)=>{
+                  if(multiMode){
+                    const lbl=el("label","ag-choice-check"+(selected.has(o.num)?" is-checked":""));
+                    const cb=el("input","");
+                    cb.type="checkbox";cb.checked=selected.has(o.num);
+                    cb.onchange=()=>{
+                      if(cb.checked)selected.add(o.num);else selected.delete(o.num);
+                      lbl.classList.toggle("is-checked",cb.checked);
+                      updateRunSel();
+                    };
+                    lbl.append(cb,el("span","",o.num+". "+o.clean));
+                    row.append(lbl);
+                  }else{
+                    row.append(button(o.num+". "+o.clean,async()=>{
+                      for(const od of openCronDecs){
+                        try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Option "+o.num+": "+o.clean});}catch{}
+                      }
+                      if(openCronDecs.length)decisionsSig="";
+                      sendChoice("Go with option "+o.num+": "+o.clean);
+                    },(idx===0&&isLatestTurn?"primary ":"")+"small ag-choice-btn"));
                   }
-                  if(openCronDecs.length)decisionsSig="";
-                  sendChoice("Go with option "+num+": "+clean);
-                },(idx===0?"primary ":"")+"small ag-choice-btn"));
-              });
-              cCard.append(row);
+                });
+                runSelBtn.hidden=!multiMode;
+                multiBtn.classList.toggle("is-on",multiMode);
+                multiBtn.textContent=multiMode?"Single-tap":"☑ Multi-select";
+              }
+              multiBtn.onclick=()=>{multiMode=!multiMode;renderOptButtons();updateRunSel();};
+              runSelBtn.onclick=async()=>{
+                const chosen=parsedOpts.filter(o=>selected.has(o.num));
+                if(!chosen.length)return;
+                const summary=chosen.map(o=>`${o.num}. ${o.clean}`).join("; ");
+                for(const od of openCronDecs){
+                  try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Selected: "+summary});}catch{}
+                }
+                if(openCronDecs.length)decisionsSig="";
+                sendChoice("Execute all selected options in order:\n"+chosen.map(o=>`- Option ${o.num}: ${o.clean}`).join("\n"));
+              };
+              doAllBtn.onclick=async()=>{
+                const targets=nonSkipOpts.length>=2?nonSkipOpts:parsedOpts;
+                const summary=targets.map(o=>`${o.num}. ${o.clean}`).join("; ");
+                for(const od of openCronDecs){
+                  try{await api("/api/decisions",{action:"answer",id:od.id,answer:"Do all: "+summary});}catch{}
+                }
+                if(openCronDecs.length)decisionsSig="";
+                sendChoice("Do all of the above in order:\n"+targets.map(o=>`- Option ${o.num}: ${o.clean}`).join("\n"));
+              };
+              renderOptButtons();
+              foot.append(runSelBtn,doAllBtn);
+              cCard.append(row,foot);
               group.append(cCard);
             }
           }
+        }
+        if(isLatestTurn){
 
           // 2. Universal Plain-English Recovery Cards & 1-Tap Blocked Pills
           const low=bodyText.toLowerCase();
@@ -2086,7 +3195,7 @@ function draw(data){
                 button("Open Crons",()=>document.querySelector('[data-act="timeline"]')?.click(),"primary small"),
                 button("↻ Retry fix",()=>sendChoice("Please verify and re-check the scheduled task."),"small"),
               ];
-            }else{
+            }else if(!group.querySelector(".ag-choices-card")){
               title="⏸ Agent needs your help";
               copy="Take a quick action below to unblock this task.";
               acts=[
@@ -2095,14 +3204,19 @@ function draw(data){
                 button("↻ Retry",()=>sendChoice("Please retry that step now."),"small"),
               ];
             }
-            hCard.append(el("div","mc-assist-title",title),el("p","mc-assist-copy",copy));
-            const hActs=el("div","mc-assist-actions");
-            acts.forEach(a=>hActs.append(a));
-            hCard.append(hActs);
-            group.append(hCard);
+            if(title){
+              hCard.append(el("div","mc-assist-title",title),el("p","mc-assist-copy",copy));
+              const hActs=el("div","mc-assist-actions");
+              acts.forEach(a=>hActs.append(a));
+              hCard.append(hActs);
+              group.append(hCard);
+            }
           }
         }
         const foot=el("div","reply-foot ag-msg-foot");
+        const replyBtn=button("↩ Reply",()=>quoteReplyTo(t,bodyText,"reply"),"ag-foot-btn ag-reply-btn");
+        replyBtn.title="Quote reply to this message (highlight text first to quote a snippet)";
+        foot.append(replyBtn);
         const copyBtn=button("Copy",async()=>{
           try{
             if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(bodyText);
@@ -2175,7 +3289,36 @@ function draw(data){
       if(t.result.next_step)body.append(el("small","","Next · "+t.result.next_step));
       result.append(body);group.append(result);
     }
-    if(t.state&&t.state!=="done"){
+    if(["blocked","failed"].includes(t.state)){
+      const bOuts=(t.result?.outcomes||[]).filter(o=>["blocked","failed"].includes(String(o.state||"").toLowerCase()));
+      const box=el("div","blocker-callout");
+      const head=el("div","blocker-callout-head");
+      head.append(el("strong","",t.state==="failed"?"⚠️ Task failed":"⚠️ Blocked — needs your input"));
+      const dismissBtn=button("Clear blocked",async()=>{
+        if(!state.bot)return;
+        try{
+          await api(url("clear-blocked",state.bot),{turn:t.id});
+          lastView="";decisionsSig="";await loadDecisions();await refresh();
+        }catch(e){notice(e.message||"Could not clear blocked status.");}
+      },"small");
+      head.append(dismissBtn);
+      box.append(head);
+      if(bOuts.length){
+        for(const o of bOuts){
+          const row=el("p","blocker-callout-item");
+          row.append(el("b","",o.check+": "),document.createTextNode(o.finding||"Blocked"));
+          box.append(row);
+        }
+      }else if(t.result?.next_step){
+        box.append(el("p","blocker-callout-item",t.result.next_step));
+      }else if(t.phase&&t.phase.toLowerCase()!=="blocked"){
+        box.append(el("p","blocker-callout-item",t.phase));
+      }
+      if(t.result?.next_step&&bOuts.length){
+        box.append(el("small","blocker-callout-next","Next: "+t.result.next_step));
+      }
+      group.append(box);
+    }else if(t.state&&t.state!=="done"){
       group.append(el("small","note",t.phase||t.state));
     }
     history.append(group);
@@ -2198,11 +3341,32 @@ function draw(data){
   const approvals=$("#approvals");approvals.replaceChildren();
   for(const p of data.permissions){const row=el("div","permission");row.append(el("strong","",p.title));
     for(const o of p.options)row.append(button(o.name,async()=>{await api(url("permission"),{turn:data.active,id:p.id,option:o.optionId});await refresh();}));approvals.append(row);}
+  state.queue=Array.isArray(data.queue)?data.queue:[];
+  state.automationsPaused=!!data.automations_paused;
+  state.maxDailyRuns=Number(data.max_daily_runs||0);
+  state.runsToday=Number(data.runs_today||0);
+  renderChatSafetyStrip(data);
+  syncPauseAutoButtons();
   drawWaiting();$("#stop").hidden=!data.active;$("#send").hidden=false;
   $("#send").title=data.active?"Queue message":"Send";
   $("#stop").onclick=()=>action(async()=>{await api(url("stop"),{turn:data.active});await refresh();});
   if(callActive)handleCallSync(data);
   if($("#kanban").open)board();
+}
+function extractBlockerReason(turns,cards){
+  const list=Array.isArray(turns)?turns:[];
+  for(let i=list.length-1;i>=0;i--){
+    const t=list[i];
+    if(!["blocked","failed","interrupted"].includes(t.state))continue;
+    const bOut=(t.result?.outcomes||[]).find(o=>["blocked","failed"].includes(String(o.state||"").toLowerCase()));
+    if(bOut){
+      const txt=(bOut.check?bOut.check+" — ":"")+(bOut.finding||"Blocked");
+      return txt.length>150?txt.slice(0,147)+"…":txt;
+    }
+    if(t.result?.next_step)return t.result.next_step;
+    if(t.phase&&!/^(blocked|failed|interrupted)$/i.test(t.phase))return t.phase;
+  }
+  return cards.find(c=>["interrupted","blocked","failed","working"].includes(c.state))?.title||"";
 }
 function renderStatus(data){
   const openDecs=(data.decisions||[]).filter(d=>d.status==="open");
@@ -2213,7 +3377,7 @@ function renderStatus(data){
   const labels=[waiting&&waiting+" needs you",working&&working+" working",blocked&&blocked+" blocked"].filter(Boolean);
   status.hidden=!labels.length;
   if(!labels.length)return;
-  const headline=openDecs[0]?.title||data.permissions[0]?.title||cards.find(c=>["interrupted","blocked","failed","working"].includes(c.state))?.title||"";
+  const headline=openDecs[0]?.title||data.permissions[0]?.title||(blocked?extractBlockerReason(data.turns,cards):cards.find(c=>c.state==="working")?.title)||"";
   const headEl=status.querySelector(".ps-head"), subEl=status.querySelector(".ps-sub"), body=status.querySelector(".ps-body");
   if(headEl)headEl.textContent=labels.join(" · ");
   if(subEl)subEl.textContent=headline;
@@ -2272,9 +3436,8 @@ async function deliver(bot,runState){
         }catch(e){if(e.status!==404)throw e;}
       }
       if(runState!=="ready"&&runState!=="working")return;
-      if(runState==="working"&&!item.attempted)return;
       item.attempted=true;localStorage.setItem(key,JSON.stringify(item));drawWaiting();
-      try{await api(endpoint,payload);localStorage.removeItem(key);}
+      try{const res=await api(endpoint,payload);localStorage.removeItem(key);if(res&&res.queued)notice("Added to queue — bot will run it next.");}
       catch(e){
         if(e.status===409 && e.message==="Wait for or stop the current run."){
           item.attempted=false;localStorage.setItem(key,JSON.stringify(item));return;
@@ -2321,20 +3484,96 @@ function openHandoffDialog(seedText=""){
   if(!dlg.open)dlg.showModal();
   setTimeout(()=>botSel.focus(),40);
 }
+let threadRolePresets=[
+  {id:"",name:"Blank",icon:"💬",default_title:"",default_strict:false,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"",tasks:[]},
+  {id:"social",name:"Social Posting",icon:"📣",default_title:"Social Posting",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Draft, schedule, and publish X/Reddit/LinkedIn posts in this project's isolated MeshChief profile with approvals.",tasks:["Pre-flight: verify residential host, existing auth & profile approvals","Check notifications & reply naturally to unread mentions (Reddit / X)","Warm-browse target feed/subreddits & draft 3 on-brand posts with hooks","Publish approved post via modern UI & verify live card / persistence"]},
+  {id:"dev",name:"Design & Code",icon:"🎨",default_title:"Design & Code",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"UI/UX polish, Light/Dark CSS, architecture, and shipping clean features with real tests and visual checks.",tasks:["Inspect current code, theme tokens & UX layout","Implement clean design & feature changes with minimal diff","Run syntax checks, tests & live visual verification"]},
+  {id:"marketing",name:"Marketing & Growth",icon:"🚀",default_title:"Marketing & Growth",default_strict:true,default_schedule_mins:1440,default_schedule_mode:"decisions",role_prompt:"Positioning, launch campaigns, conversion funnels, landing hooks, and growth experiments ending with 1-tap Choose an option decisions.",tasks:["Audit homepage & funnel conversion hooks","Design 3 high-leverage launch/growth campaigns","Review campaign results & propose next 1-tap implementation decisions"]},
+  {id:"scraper",name:"Web Scraper & Intel",icon:"🕸️",default_title:"Web Scraper & Intel",default_strict:true,default_schedule_mins:240,default_schedule_mode:"scrape",role_prompt:"Headless scraping & intelligence gathering (competitors, pricing, trending posts, leads). Summarize deltas and propose 1-tap next-step decisions.",tasks:["Define target URLs, queries & structured fields to track","Run headless scrape pass & extract clean structured summary","Compare against previous run & propose 1-tap next-step decisions"]},
+  {id:"bugfix",name:"Bug Fixer",icon:"🛠️",default_title:"Bug Fixer",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Diagnose root cause, apply the minimal safe patch, run tests/verification, and report the diff.",tasks:["Check recent logs & reproduce the exact failure","Trace root cause & apply the minimal safe patch","Run tests & verify the fix live"]},
+  {id:"seo",name:"SEO & Content",icon:"📈",default_title:"SEO & Content",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Keyword research, landing copy, meta/OG/schema tags, and structured guides.",tasks:["Audit page titles, H1s, meta descriptions & schema","Draft high-intent landing copy & FAQ answers","Verify sitemap, canonicals & internal links"]},
+  {id:"research",name:"Research Scout",icon:"🔍",default_title:"Research Scout",default_strict:true,default_schedule_mins:0,default_schedule_mode:"decisions",role_prompt:"Read-only web & codebase research (prefer headless browsing), synthesize options with sources.",tasks:["Survey top competitors, pricing & positioning","Summarize top 3 actionable opportunities with sources","Prepare handoff brief for the target execution thread"]},
+  {id:"qa",name:"QA & Verifier",icon:"✅",default_title:"QA & Verifier",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"End-to-end verification, log checks, and pass/fail release readiness checklist.",tasks:["Run core user flow end-to-end & capture proof","Check error logs, status codes & responsive layout","Deliver pass/fail release readiness checklist"]},
+  {id:"ops",name:"Ops & Crons",icon:"⚙️",default_title:"Ops & Crons",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"Monitor systemd services, cron health, disk/RAM, and backups without touching product features.",tasks:["Check systemd services & recent cron run statuses","Inspect disk, memory & error logs for anomalies","Verify backups & restart/heal paths"]},
+  {id:"custom",name:"Custom Role",icon:"✨",default_title:"",default_strict:true,default_schedule_mins:0,default_schedule_mode:"review",role_prompt:"",tasks:[]},
+];
+function formatSchedBadge(mins){
+  const m=Number(mins||0);
+  if(!m)return "";
+  if(m<60)return `⏰ ${m}m`;
+  if(m<1440)return `⏰ ${Math.round(m/60)}h`;
+  if(m===1440)return "⏰ Daily";
+  if(m===10080)return "⏰ Weekly";
+  return `⏰ ${Math.round(m/1440)}d`;
+}
+let roleBarCollapsed={};
 function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=""}={}){
   const bot=state.bot;
   const dlg=$("#thread-dialog");
   if(!bot||!dlg)return;
   const heading=$("#td-heading"), form=$("#td-form"), titleIn=$("#td-title"), modelSel=$("#td-model");
-  const presets=$("#td-presets"), preview=$("#td-branch-preview"), submitBtn=$("#td-submit"), archBtn=$("#td-archive");
+  const roleGrid=$("#td-role-grid"), guidedBox=$("#td-guided-fields"), customBuilder=$("#td-custom-builder");
+  const customGoalIn=$("#td-custom-goal"), draftBtn=$("#td-draft-role"), grillBtn=$("#td-grill-role"), builderStatus=$("#td-builder-status");
+  const strictIn=$("#td-strict"), promptIn=$("#td-role-prompt"), tasksIn=$("#td-tasks");
+  const dosIn=$("#td-dos"), dontsIn=$("#td-donts");
+  const schedMinsIn=$("#td-sched-mins"), schedModeIn=$("#td-sched-mode");
+  const preview=$("#td-branch-preview"), submitBtn=$("#td-submit"), archBtn=$("#td-archive"), resetBtn=$("#td-reset-ctx");
   let archArmed=false;
+  let selectedRole=mode==="edit"&&thread?(thread.role||""):"";
   fillModelSelect(modelSel,state.models||[],"Use bot model (default)",thread?.model||"");
+
+  function applyRoleSelection(roleId,{seedFields=false}={}){
+    selectedRole=roleId||"";
+    const preset=threadRolePresets.find(p=>p.id===selectedRole)||threadRolePresets[0];
+    roleGrid.querySelectorAll(".td-role-card").forEach(btn=>{
+      const on=(btn.dataset.role||"")===selectedRole;
+      btn.classList.toggle("is-selected",on);
+      btn.setAttribute("aria-checked",on?"true":"false");
+    });
+    const isGuided=!!selectedRole;
+    guidedBox.hidden=!isGuided;
+    if(customBuilder)customBuilder.hidden=(selectedRole!=="custom");
+    if(builderStatus)builderStatus.textContent="";
+    if(seedFields){
+      if(preset.default_title&&(!titleIn.value.trim()||threadRolePresets.some(p=>p.default_title===titleIn.value.trim()))){
+        titleIn.value=preset.default_title;
+      }else if(!isGuided&&threadRolePresets.some(p=>p.default_title===titleIn.value.trim())){
+        titleIn.value="";
+      }
+      strictIn.checked=!!preset.default_strict;
+      promptIn.value=preset.role_prompt||"";
+      tasksIn.value=(preset.tasks||[]).join("\n");
+      if(schedMinsIn)schedMinsIn.value=String(preset.default_schedule_mins||0);
+      if(schedModeIn)schedModeIn.value=String(preset.default_schedule_mode||"review");
+    }
+  }
+
+  roleGrid.replaceChildren();
+  for(const p of threadRolePresets){
+    const btn=el("button","td-role-card");
+    btn.type="button";
+    btn.dataset.role=p.id;
+    btn.setAttribute("role","radio");
+    btn.append(el("span","td-role-ico",p.icon||"💬"),el("span","td-role-name",p.name));
+    btn.onclick=()=>applyRoleSelection(p.id,{seedFields:true});
+    roleGrid.append(btn);
+  }
+
   if(mode==="edit"&&thread){
     heading.textContent="Edit thread";
     titleIn.value=thread.title||"";
-    presets.hidden=true;
+    strictIn.checked=!!thread.strict;
+    promptIn.value=thread.role_prompt||"";
+    tasksIn.value=(thread.tasks||[]).map(t=>t.text||"").filter(Boolean).join("\n");
+    if(dosIn)dosIn.value=thread.dos||"";
+    if(dontsIn)dontsIn.value=thread.donts||"";
+    if(schedMinsIn)schedMinsIn.value=String(thread.schedule_mins||0);
+    if(schedModeIn)schedModeIn.value=String(thread.schedule_mode||"review");
+    applyRoleSelection(thread.role||"",{seedFields:false});
+    if(thread.role_prompt||(thread.tasks&&thread.tasks.length)||Number(thread.schedule_mins||0)>0)guidedBox.hidden=false;
     preview.hidden=true;
     submitBtn.textContent="Save";
+    if(resetBtn)resetBtn.hidden=false;
     archBtn.hidden=false;
     archBtn.textContent="Archive";
     archBtn.classList.remove("is-armed");
@@ -2342,22 +3581,78 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     heading.textContent="Branch into new thread";
     const snip=String(branchText||branchTurn?.prompt||"").replace(/\s+/g," ").trim();
     titleIn.value="";
-    presets.hidden=false;
+    if(dosIn)dosIn.value="";
+    if(dontsIn)dontsIn.value="";
+    applyRoleSelection("",{seedFields:true});
     preview.hidden=!snip;
     preview.textContent=snip?("Context: "+snip.slice(0,140)+(snip.length>140?"…":"")):"";
     submitBtn.textContent="Branch thread";
+    if(resetBtn)resetBtn.hidden=true;
     archBtn.hidden=true;
   }else{
     heading.textContent="New thread";
     titleIn.value="";
-    presets.hidden=false;
+    if(dosIn)dosIn.value="";
+    if(dontsIn)dontsIn.value="";
+    applyRoleSelection("",{seedFields:true});
     preview.hidden=true;
     submitBtn.textContent="Create thread";
+    if(resetBtn)resetBtn.hidden=true;
     archBtn.hidden=true;
   }
-  presets.querySelectorAll(".td-chip").forEach(chip=>{
-    chip.onclick=()=>{titleIn.value=chip.dataset.td||"";titleIn.focus();};
-  });
+  if(draftBtn){
+    draftBtn.onclick=()=>{
+      const goal=(customGoalIn?.value||titleIn.value||"").trim();
+      if(!goal){
+        if(builderStatus)builderStatus.textContent="Type a short goal first.";
+        customGoalIn?.focus();
+        return;
+      }
+      if(builderStatus)builderStatus.textContent="Drafting…";
+      action(async()=>{
+        const res=await api(url("threads",bot),{action:"draft_role",goal});
+        const d=res?.draft;
+        if(d){
+          if(d.title)titleIn.value=d.title;
+          promptIn.value=d.role_prompt||"";
+          tasksIn.value=(d.tasks||[]).join("\n");
+          strictIn.checked=d.strict!==false;
+          if(schedMinsIn)schedMinsIn.value=String(d.schedule_mins||0);
+          if(schedModeIn)schedModeIn.value=String(d.schedule_mode||"review");
+          if(builderStatus)builderStatus.textContent="Drafted ✓ — edit below or click Grill me";
+        }
+      });
+    };
+  }
+  if(grillBtn){
+    grillBtn.onclick=()=>{
+      const goal=(customGoalIn?.value||promptIn.value||titleIn.value||"").trim();
+      const title=titleIn.value.trim();
+      const model=modelSel.value||"";
+      action(async()=>{
+        const res=await api(url("threads",bot),{action:"plan_role",goal,title,model});
+        dlg.close();
+        const tid=res?.thread_id||"";
+        if(tid){
+          activeThreadId=tid;
+          sessionStorage.setItem("thread."+bot.id,tid);
+          lastView="";visibleTurnLimit=50;
+          await sync();
+          notice("Opened role-planning interview in your new thread!");
+        }
+      });
+    };
+  }
+  if(resetBtn){
+    resetBtn.onclick=()=>{
+      if(!thread?.id)return;
+      action(async()=>{
+        await api(url("threads",bot),{action:"reset_session",thread_id:thread.id});
+        dlg.close();
+        notice(`Context reset for "${thread.title}" — next message starts fresh (role & tasks kept).`);
+      });
+    };
+  }
   archBtn.onclick=()=>{
     if(!thread?.id)return;
     if(!archArmed){
@@ -2381,16 +3676,26 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
     const title=titleIn.value.trim();
     if(!title)return;
     const model=modelSel.value||"";
+    const role=selectedRole;
+    const strict=role?!!strictIn.checked:false;
+    const role_prompt=role?promptIn.value.trim():"";
+    const tasks=role?tasksIn.value.split("\n").map(s=>s.trim()).filter(Boolean):[];
+    const schedule_mins=role?Number(schedMinsIn?.value||0):0;
+    const schedule_mode=role?String(schedModeIn?.value||"review"):"review";
+    const dos=(dosIn?.value||"").trim();
+    const donts=(dontsIn?.value||"").trim();
     action(async()=>{
       if(mode==="edit"&&thread?.id){
-        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model});
+        const existingMap=new Map((thread.tasks||[]).map(t=>[t.text,t]));
+        const mergedTasks=tasks.map(txt=>existingMap.get(txt)||{text:txt,done:false});
+        await api(url("threads",bot),{action:"update",thread_id:thread.id,title,model,role,role_prompt,strict,tasks:mergedTasks,schedule_mins,schedule_mode,dos,donts});
         dlg.close();
         lastView="";
         await sync();
         notice(`Saved thread "${title}".`);
       }else if(mode==="branch"){
         const res=await api(url("threads",bot),{
-          action:"branch",title,model,
+          action:"branch",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode,dos,donts,
           turn_id:branchTurn?.id||"",
           excerpt:branchTurn?.id?"":String(branchText||"").slice(0,3000),
         });
@@ -2404,7 +3709,7 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
           notice(`Branched into "${title}".`);
         }
       }else{
-        const res=await api(url("threads",bot),{action:"create",title,model});
+        const res=await api(url("threads",bot),{action:"create",title,model,role,role_prompt,strict,tasks,schedule_mins,schedule_mode,dos,donts});
         dlg.close();
         const tid=res?.thread_id||res?.thread?.id||"";
         if(tid){
@@ -2412,13 +3717,194 @@ function openThreadDialog({mode="create",thread=null,branchTurn=null,branchText=
           sessionStorage.setItem("thread."+bot.id,tid);
           lastView="";visibleTurnLimit=50;
           await sync();
-          notice(`Created thread "${title}".`);
+          notice(`Created ${role?"guided ":""}thread "${title}".`);
         }
       }
     });
   };
   if(!dlg.open)dlg.showModal();
   setTimeout(()=>titleIn.focus(),40);
+}
+function renderThreadRoleBar(threadObj){
+  const bar=$("#thread-role-bar");
+  const bot=state.bot;
+  if(!bar||!bot||bot.kind!=="project"||!threadObj||!threadObj.id||(!threadObj.role&&!threadObj.role_prompt&&!(threadObj.tasks&&threadObj.tasks.length)&&!threadObj.dos&&!threadObj.donts)){
+    if(bar){bar.hidden=true;bar.replaceChildren();}
+    return;
+  }
+  bar.hidden=false;
+  const collapsed=!!roleBarCollapsed[threadObj.id];
+  const tasks=Array.isArray(threadObj.tasks)?threadObj.tasks:[];
+  const doneCount=tasks.filter(t=>t.done).length;
+  bar.replaceChildren();
+  bar.classList.toggle("is-strict",!!threadObj.strict);
+  bar.classList.toggle("is-collapsed",collapsed);
+
+  const head=el("div","trb-head");
+  const left=el("div","trb-left");
+  left.append(
+    el("span","trb-ico",threadObj.role_icon||"✨"),
+    el("span","trb-title",threadObj.role_name||threadObj.title||"Guided role"),
+  );
+  const strictBtn=el("button","trb-strict-pill"+(threadObj.strict?" is-on":""),threadObj.strict?"🔒 Strict":"✦ Flexible");
+  strictBtn.type="button";
+  strictBtn.title=threadObj.strict?"Strict lock ON: bot stays strictly within this role. Click to switch to Flexible.":"Flexible guidance: click to lock bot strictly to this role.";
+  strictBtn.onclick=()=>action(async()=>{
+    await api(url("threads",bot),{action:"update",thread_id:threadObj.id,strict:!threadObj.strict});
+    lastView="";
+    await sync();
+    notice(threadObj.strict?"Switched thread to Flexible guidance.":"Strict guided lock enabled.");
+  });
+  left.append(strictBtn);
+  const schedLbl=formatSchedBadge(threadObj.schedule_mins);
+  if(schedLbl){
+    const sb=el("span","trb-sched-pill",schedLbl);
+    sb.title=`Recurring thread schedule (${threadObj.schedule_mode||"review"})`;
+    left.append(sb);
+    if(!state.automationsPaused&&threadObj.schedule_hold){
+      const hp=el("span","trb-held-pill is-"+threadObj.schedule_hold,
+        threadObj.schedule_hold==="error"?"⏸ Cron held · error":"⏸ Cron held · approval");
+      hp.title=threadObj.schedule_hold==="error"
+        ? "Scheduled runs are paused until this error/blocker is resolved."
+        : "Scheduled runs are paused until you approve or reply to the previous round.";
+      left.append(hp);
+    }
+  }
+  if(tasks.length){
+    left.append(el("span","trb-progress",`${doneCount}/${tasks.length} done`));
+  }
+  const doLines=String(threadObj.dos||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const dontLines=String(threadObj.donts||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(doLines.length){
+    const dp=el("span","trb-guard-pill is-do",`✅ ${doLines.length} Do${doLines.length===1?"":"'s"}`);
+    dp.title="Do's:\n"+doLines.join("\n");
+    left.append(dp);
+  }
+  if(dontLines.length){
+    const dnp=el("span","trb-guard-pill is-dont",`🚫 ${dontLines.length} Don't${dontLines.length===1?"":"s"}`);
+    dnp.title="Don'ts:\n"+dontLines.join("\n");
+    left.append(dnp);
+  }
+  if(state.automationsPaused){
+    const pp=el("button","trb-paused-pill","⏸ Paused");
+    pp.type="button";pp.title="Thread automations are paused for this project — tap to resume";
+    pp.onclick=()=>action(()=>toggleBotAutomations(bot.id,false));
+    left.append(pp);
+  }
+
+  const right=el("div","trb-right");
+  const editBtn=el("button","trb-btn","Edit");
+  editBtn.type="button";
+  editBtn.onclick=()=>openThreadDialog({mode:"edit",thread:threadObj});
+  const togBtn=el("button","trb-btn trb-chev",collapsed?"▸":"▾");
+  togBtn.type="button";
+  togBtn.title=collapsed?"Expand role & tasks":"Collapse role & tasks";
+  togBtn.onclick=()=>{roleBarCollapsed[threadObj.id]=!collapsed;renderThreadRoleBar(threadObj);};
+  right.append(editBtn,togBtn);
+  head.append(left,right);
+  bar.append(head);
+
+  if(collapsed)return;
+  const body=el("div","trb-body");
+  if(threadObj.role_prompt){
+    body.append(el("p","trb-prompt",threadObj.role_prompt));
+  }
+  const list=el("div","trb-tasks");
+  for(const tk of tasks){
+    const row=el("div","trb-task"+(tk.done?" is-done":""));
+    const cb=el("input","trb-cb");
+    cb.type="checkbox";cb.checked=!!tk.done;
+    cb.onchange=()=>action(async()=>{
+      await api(url("threads",bot),{action:"toggle_task",thread_id:threadObj.id,task_id:tk.id});
+      lastView="";await sync();
+    });
+    const lbl=el("span","trb-task-text",tk.text);
+    const runBtn=el("button","trb-run-btn","Run ▶");
+    runBtn.type="button";
+    runBtn.title="Send this starter task to the bot";
+    runBtn.onclick=()=>{
+      const box=$("#message");
+      if(box){
+        box.value=tk.text;
+        box.dispatchEvent(new Event("input"));
+        $("#compose")?.requestSubmit();
+      }
+    };
+    const rmBtn=el("button","trb-rm-btn","×");
+    rmBtn.type="button";rmBtn.title="Remove task";
+    rmBtn.onclick=()=>action(async()=>{
+      await api(url("threads",bot),{action:"remove_task",thread_id:threadObj.id,task_id:tk.id});
+      lastView="";await sync();
+    });
+    row.append(cb,lbl,runBtn,rmBtn);
+    list.append(row);
+  }
+  body.append(list);
+
+  const addForm=el("form","trb-add-form");
+  const addIn=el("input","trb-add-input");
+  addIn.placeholder="+ Add a guided task for this thread…";
+  addIn.maxLength=240;
+  const addBtn=el("button","trb-btn","Add");
+  addBtn.type="submit";
+  addForm.onsubmit=ev=>{
+    ev.preventDefault();
+    const txt=addIn.value.trim();
+    if(!txt)return;
+    addIn.value="";
+    action(async()=>{
+      await api(url("threads",bot),{action:"add_task",thread_id:threadObj.id,text:txt});
+      lastView="";await sync();
+    });
+  };
+  addForm.append(addIn,addBtn);
+  body.append(addForm);
+  bar.append(body);
+}
+function openThreadsDrawer(sorted){
+  const dlg=$("#threads-drawer-dialog"), list=$("#tdr-list"), ttl=$("#tdr-title"), newBtn=$("#tdr-new");
+  const bot=state.bot;
+  if(!dlg||!list||!bot)return;
+  if(ttl)ttl.textContent=`${bot.name} · Threads (${sorted.length})`;
+  syncPauseAutoButtons();
+  if(newBtn)newBtn.onclick=()=>{dlg.close();openThreadDialog({mode:"create"});};
+  list.replaceChildren();
+  for(const t of sorted){
+    const isAct=(t.id||"")===activeThreadId;
+    const isWait=!!(t.blocked||t.needs_reply);
+    const row=el("div","tdr-row"+(isAct?" is-active":"")+(isWait?" is-waiting":""));
+    const main=el("button","tdr-main");main.type="button";
+    const nameLine=el("div","tdr-name",(t.role_icon?t.role_icon+" ":"")+(t.title||"General"));
+    const subParts=[];
+    if(t.blocked)subParts.push("⚠️ Blocked");
+    else if(t.needs_reply)subParts.push("? Waiting on you");
+    else if(t.working)subParts.push("● Working");
+    if((t.unread||0)>0&&!isAct)subParts.push(`${t.unread} unread`);
+    if(t.schedule_mins>0){
+      subParts.push("⏰ "+formatSchedBadge(t.schedule_mins)+(t.schedule_hold==="error"?" · ⏸ Held (error)":t.schedule_hold==="approval"?" · ⏸ Held (approval)":""));
+    }
+    if(t.strict)subParts.push("🔒 Strict");
+    const subLine=el("small","tdr-sub",subParts.join(" · ")||"Idle");
+    main.append(nameLine,subLine);
+    main.onclick=()=>{
+      dlg.close();
+      if((t.id||"")===activeThreadId)return;
+      activeThreadId=t.id||"";
+      if(activeThreadId)sessionStorage.setItem("thread."+bot.id,activeThreadId);
+      else sessionStorage.removeItem("thread."+bot.id);
+      lastView="";visibleTurnLimit=50;
+      action(()=>refresh(true));
+    };
+    const acts=el("div","tdr-acts");
+    if(t.id){
+      const editBtn=el("button","small ghost-btn","Edit");editBtn.type="button";
+      editBtn.onclick=ev=>{ev.stopPropagation();dlg.close();openThreadDialog({mode:"edit",thread:t});};
+      acts.append(editBtn);
+    }
+    row.append(main,acts);
+    list.append(row);
+  }
+  dlg.showModal();
 }
 function renderThreadStrip(threads){
   const strip=$("#thread-strip");
@@ -2431,20 +3917,54 @@ function renderThreadStrip(threads){
   }
   strip.hidden=false;
   strip.replaceChildren();
-  for(const t of threads){
+  const sorted=[...threads].sort((a,b)=>{
+    if(!a.id)return -1;
+    if(!b.id)return 1;
+    const aw=(a.blocked||a.needs_reply)?1:0, bw=(b.blocked||b.needs_reply)?1:0;
+    if(aw!==bw)return bw-aw;
+    const au=(a.unread||0)>0?1:0, bu=(b.unread||0)>0?1:0;
+    if(au!==bu)return bu-au;
+    return (b.last_activity||0)-(a.last_activity||0);
+  });
+  if(sorted.length>1){
+    const allBtn=el("button","thread-pill thread-all-btn",`☰ ${sorted.length}`);
+    allBtn.type="button";
+    allBtn.title="View all threads in a vertical list";
+    allBtn.onclick=()=>openThreadsDrawer(sorted);
+    strip.append(allBtn);
+  }
+  for(const t of sorted){
     const isAct=(t.id||"")===activeThreadId;
-    const pill=el("button","thread-pill"+(isAct?" is-active":""));
+    const isWaiting=!!(t.blocked||t.needs_reply);
+    const pill=el("button","thread-pill"+(isAct?" is-active":"")+(isWaiting&&!isAct?" is-waiting":""));
     pill.type="button";
     pill.setAttribute("role","tab");
     pill.setAttribute("aria-selected",isAct?"true":"false");
+    if(t.role_icon){
+      const ico=el("span","thread-role-ico",t.role_icon);
+      ico.title=(t.role_name||"Guided role")+(t.strict?" (Strict lock)":"");
+      pill.append(ico);
+    }
     pill.append(el("span","thread-pill-label",t.title||"General"));
+    if(t.strict){
+      const lk=el("span","thread-lock-dot","🔒");
+      lk.title="Strict guided lock enabled";
+      pill.append(lk);
+    }
     if(t.model){
       const bolt=el("span","thread-model-dot","⚡");
       bolt.title="Custom model: "+t.model;
       pill.append(bolt);
     }
+    if(!isAct&&(t.unread||0)>0){
+      const ub=el("span","thread-unread-badge",String(t.unread));
+      ub.title=`${t.unread} unseen ${t.unread===1?"reply":"replies"}`;
+      pill.append(ub);
+    }
     if(t.blocked){
-      const dot=el("span","thread-dot is-blocked");dot.title="Needs attention";pill.append(dot);
+      const dot=el("span","thread-dot is-blocked");dot.title="Blocked — needs attention";pill.append(dot);
+    }else if(t.needs_reply&&!isAct){
+      const wb=el("span","thread-wait-badge","?");wb.title="Waiting on your answer";pill.append(wb);
     }else if(t.working){
       const dot=el("span","thread-dot is-working");dot.title="Working";pill.append(dot);
     }
@@ -2455,12 +3975,25 @@ function renderThreadStrip(threads){
       else sessionStorage.removeItem("thread."+bot.id);
       lastView="";
       visibleTurnLimit=50;
+      // Instant optimistic UI feedback (<16ms): highlight tapped tab & show crisp loading state immediately
+      for(const b of strip.querySelectorAll(".thread-pill")){
+        b.classList.remove("is-active");
+        b.setAttribute("aria-selected","false");
+      }
+      pill.classList.add("is-active");
+      pill.classList.remove("is-waiting");
+      pill.setAttribute("aria-selected","true");
+      pill.querySelector(".thread-unread-badge")?.remove();
+      const thBox=$("#thread");
+      if(thBox){
+        thBox.replaceChildren(el("div","thread-switching-hint","Loading "+(t.title||"General")+"…"));
+      }
       const box=$("#message");
       if(box&&state.bot){
         const tName=activeThreadId?(t.title||""):"";
         box.placeholder=planMode?"Describe a task to plan, run, and auto-review…":("Message "+state.bot.name+(tName?" · "+tName:"")+"…");
       }
-      sync();
+      refresh(true);
     };
     if(isAct&&t.id){
       const more=el("span","thread-more","⋯");
@@ -2550,8 +4083,10 @@ async function refresh(){
     }
     activeThreadId=data.thread_id||"";
     botThreads=data.threads||[];
+    if(Array.isArray(data.role_presets)&&data.role_presets.length)threadRolePresets=data.role_presets;
     renderThreadStrip(botThreads);
     const activeThreadObj=botThreads.find(t=>(t.id||"")===activeThreadId);
+    renderThreadRoleBar(activeThreadObj);
     const msgBox=$("#message");
     if(msgBox&&!msgBox.value){
       const tName=activeThreadId&&activeThreadObj?(" · "+activeThreadObj.title):"";
@@ -2601,11 +4136,246 @@ window.addEventListener("offline",offline);
 window.addEventListener("deskforeground",foreground);
 document.addEventListener("visibilitychange",()=>{if(document.hidden)closeLive();else foreground();});
 $("#retry").onclick=foreground;
-if($("#bot-search"))$("#bot-search").oninput=e=>{botFilter=e.target.value||"";renderHome();};
+function openHtmlPreview(rawHtml){
+  const dlg=$("#html-preview-dialog"), fr=$("#html-preview-frame");
+  if(!dlg||!fr)return;
+  const doc=/<html/i.test(rawHtml)?rawHtml:`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:system-ui,sans-serif;padding:16px;margin:0}</style></head><body>${rawHtml}</body></html>`;
+  fr.srcdoc=doc;
+  if(!dlg.open)dlg.showModal();
+}
+window.openHtmlPreview=openHtmlPreview;
+
+function renderChatSafetyStrip(data){
+  const strip=$("#chat-safety-strip");
+  if(!strip||!state.bot)return;
+  if(state.bot.kind!=="project"){strip.hidden=true;return;}
+  strip.hidden=false;
+  const modeMap={ask:"🛡 Ask",accept_edits:"✏️ Accept edits",auto:"⚡ Auto",read:"👁 Read-only",default:"🛡 Ask"};
+  const modeLbl=modeMap[data.edit_mode||"default"]||"🛡 Ask";
+  const cap=Number(data.max_daily_runs||0), used=Number(data.runs_today||0);
+  const capLbl=cap>0?`📊 ${used}/${cap} today`:`📊 ${used} today`;
+  const scheds=(data.threads||[]).filter(t=>Number(t.schedule_mins||0)>0).length;
+  const prof=data.browser_profile?.profile_name?"🔒 "+data.browser_profile.profile_name:"🔒 Isolated workspace";
+  strip.replaceChildren();
+  const mkChip=(txt,cls,onClick)=>{
+    const b=el("button","cs-chip "+(cls||""),txt);
+    b.type="button";
+    if(onClick)b.onclick=onClick;
+    return b;
+  };
+  strip.append(
+    mkChip(prof,"",()=>{const pp=$("#chat-profile-pill");if(pp&&!pp.hidden)pp.click();else notice("Each bot runs in its own isolated workspace & browser profile.");}),
+    mkChip(modeLbl,"",()=>{const eb=$("#edit-mode-btn");if(eb)eb.click();}),
+    mkChip(capLbl,cap>0&&used>=cap?"is-warn":"",()=>promptBotRunCap()),
+    ...(scheds? [mkChip(`⏱ ${scheds} sched${scheds===1?"":"s"}`,"",()=>{const tb=$("#thread-strip .thread-manage-btn");if(tb)tb.click();})] : [])
+  );
+  const capBtn=$("#chat-run-cap");
+  if(capBtn){
+    const lbl=capBtn.querySelector(".tool-label");
+    if(lbl)lbl.textContent="Daily run cap · "+(cap>0?`${cap}/day (${used} used)`:"Unlimited");
+    capBtn.onclick=()=>{const d=$("#chat-tools-dialog");if(d?.open)d.close();promptBotRunCap();};
+  }
+  const expBtn=$("#chat-export-bp");
+  if(expBtn){
+    expBtn.onclick=()=>action(async()=>{
+      const d=$("#chat-tools-dialog");if(d?.open)d.close();
+      const bp=await api("/api/bots/"+encodeURIComponent(state.bot.id)+"/export");
+      const blob=new Blob([JSON.stringify(bp,null,2)],{type:"application/json"});
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(blob);
+      a.download=(state.bot.name||"bot").toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-blueprint.json";
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+      notice("Exported secret-free Bot Blueprint (.json).");
+    });
+  }
+}
+
+async function promptBotRunCap(){
+  if(!state.bot)return;
+  const cur=Number(state.maxDailyRuns||0);
+  const val=window.prompt(`Daily scheduled run cap for ${state.bot.name}\n(Enter 0 for Unlimited, or a number like 5, 10, 25, 50):`,String(cur));
+  if(val===null)return;
+  const n=Math.max(0,Math.min(500,parseInt(val,10)||0));
+  await api("/api/bots/"+encodeURIComponent(state.bot.id)+"/limits",{max_daily_runs:n});
+  notice(n>0?`Daily run cap set to ${n}/day for ${state.bot.name}.`:`Daily run cap set to Unlimited for ${state.bot.name}.`);
+  await sync();
+}
+
+if($("#new-import-bp-btn")&&$("#new-import-bp-file")){
+  $("#new-import-bp-btn").onclick=()=>$("#new-import-bp-file").click();
+  $("#new-import-bp-file").onchange=e=>{
+    const f=e.target.files?.[0];
+    e.target.value="";
+    if(!f)return;
+    action(async()=>{
+      const txt=await f.text();
+      const bp=JSON.parse(txt);
+      const r=await api("/api/bots/import",bp);
+      $("#create").close();
+      notice(`Imported ${r.name} (${r.threads_imported||0} threads).`);
+      await refresh();
+      await select({id:r.id,name:r.name,kind:"project"});
+    });
+  };
+}
+
+let _deepSearchTimer=null, _deepSearchSeq=0;
+async function runDeepSearch(q){
+  const box=$("#deep-search-results");
+  if(!box)return;
+  const trimmed=(q||"").trim();
+  if(trimmed.length<2){box.hidden=true;box.replaceChildren();return;}
+  const seq=++_deepSearchSeq;
+  try{
+    const res=await api("/api/search?q="+encodeURIComponent(trimmed));
+    if(seq!==_deepSearchSeq)return;
+    const items=res?.results||[];
+    if(!items.length){box.hidden=true;box.replaceChildren();return;}
+    box.hidden=false;
+    box.replaceChildren(el("div","roster-group-head",`🔎 Threads & Replies (${items.length})`));
+    for(const it of items){
+      const btn=el("button","ds-item");
+      btn.type="button";
+      const top=el("div","ds-top");
+      top.append(el("strong","",it.bot_name+" · "+it.thread_title),el("span","ds-tag",it.kind==="thread"?"Thread":"Reply"));
+      btn.append(top,el("small","ds-snip",it.snippet||""));
+      btn.onclick=async()=>{
+        const target=allBots().find(b=>b.id===it.bot_id)||{id:it.bot_id,name:it.bot_name,kind:"project"};
+        await select(target,it.thread_id||"");
+      };
+      box.append(btn);
+    }
+  }catch{
+    if(seq===_deepSearchSeq){box.hidden=true;}
+  }
+}
+if($("#bot-search"))$("#bot-search").oninput=e=>{
+  botFilter=e.target.value||"";
+  renderHome();
+  clearTimeout(_deepSearchTimer);
+  _deepSearchTimer=setTimeout(()=>runDeepSearch(botFilter),220);
+};
 $("#new").onclick=()=>$("#create").showModal();
-$("#new-form").onsubmit=e=>{e.preventDefault();action(async()=>{const name=$("#name").value.trim(),role=($("#new-role")?.value||"").trim(),color=$("#new-color")?.value||"iris",r=await api("/api/bots",{name,role,color});$("#create").close();$("#name").value="";if($("#new-role"))$("#new-role").value="";await select({id:r.id,name,role,color,kind:"project"});});};
+document.querySelectorAll("#new-blueprint-grid .bp-chip").forEach(btn=>{
+  btn.onclick=()=>{
+    document.querySelectorAll("#new-blueprint-grid .bp-chip").forEach(x=>{x.classList.remove("is-active");x.setAttribute("aria-checked","false");});
+    btn.classList.add("is-active");btn.setAttribute("aria-checked","true");
+    if($("#new-blueprint"))$("#new-blueprint").value=btn.dataset.bp||"blank";
+  };
+});
+$("#new-form").onsubmit=e=>{e.preventDefault();action(async()=>{
+  const name=$("#name").value.trim(),role=($("#new-role")?.value||"").trim(),color=$("#new-color")?.value||"iris",blueprint=($("#new-blueprint")?.value||"blank");
+  const r=await api("/api/bots",{name,role,color,blueprint});
+  $("#create").close();$("#name").value="";if($("#new-role"))$("#new-role").value="";
+  if(blueprint!=="blank")notice(`Created ${name} with 3 starter role threads.`);
+  await select({id:r.id,name,role,color,kind:"project"});
+});};
 $("#pair").onsubmit=e=>{e.preventDefault();action(async()=>{await api("/api/pair",{key:$("#code").value.trim(),label:$("#device").value});$("#code").value="";$("#open-app").removeAttribute("href");$("#open-app").hidden=true;await refresh();});};
-$("#settings").onclick=()=>{$("#server").textContent=location.origin;renderTransportCard();if($("#pair-link-box"))$("#pair-link-box").hidden=true;if($("#handoff-app"))$("#handoff-app").hidden=embedded||!/Android/i.test(navigator.userAgent||"");$("#prefs").showModal();};
+function renderNotifPrefs(){
+  const cfg=notifConfig();
+  const en=$("#nf-enabled"), fc=$("#nf-failed-crons"), ap=$("#nf-approvals"), br=$("#nf-bot-replies");
+  const ci=$("#nf-cron-interval"), rc=$("#nf-reply-cooldown"), sj=$("#nf-social-jitter"), mc=$("#nf-max-concurrent"), qs=$("#nf-quiet-start"), qe=$("#nf-quiet-end");
+  const sum=$("#prefs-notif-summary"), permBtn=$("#nf-perm-btn");
+  if(!en)return;
+  en.checked=cfg.enabled;
+  if(fc)fc.checked=cfg.failed_crons;
+  if(ap)ap.checked=cfg.approvals;
+  if(br)br.checked=cfg.bot_replies;
+  if(ci)ci.value=String(cfg.failed_cron_interval_min);
+  if(rc)rc.value=String(cfg.reply_cooldown_min);
+  if(sj)sj.value=String(cfg.social_cron_jitter_min);
+  if(mc)mc.value=String(cfg.max_concurrent_bots??4);
+  if(qs)qs.value=cfg.quiet_start;
+  if(qe)qe.value=cfg.quiet_end;
+  if(sum){
+    if(!cfg.enabled)sum.textContent="Muted";
+    else{
+      const lbl=ci&&ci.selectedOptions[0]?ci.selectedOptions[0].textContent:`${cfg.failed_cron_interval_min}m`;
+      sum.textContent=`Crons: ${lbl}`;
+    }
+  }
+  if(permBtn){
+    if(!window.Notification){permBtn.hidden=true;}
+    else if(Notification.permission==="granted"){permBtn.textContent="Browser alerts active ✓";permBtn.disabled=true;}
+    else{permBtn.textContent="Enable browser alerts";permBtn.disabled=false;}
+  }
+}
+async function saveNotifPrefs(){
+  const st=$("#prefs-notif-status");
+  const payload={
+    notifications:{
+      enabled: !!$("#nf-enabled")?.checked,
+      failed_crons: !!$("#nf-failed-crons")?.checked,
+      approvals: !!$("#nf-approvals")?.checked,
+      bot_replies: !!$("#nf-bot-replies")?.checked,
+      failed_cron_interval_min: Number($("#nf-cron-interval")?.value ?? 15),
+      reply_cooldown_min: Number($("#nf-reply-cooldown")?.value ?? 0),
+      social_cron_jitter_min: Number($("#nf-social-jitter")?.value ?? 15),
+      max_concurrent_bots: Number($("#nf-max-concurrent")?.value ?? 4),
+      quiet_start: String($("#nf-quiet-start")?.value || ""),
+      quiet_end: String($("#nf-quiet-end")?.value || ""),
+    }
+  };
+  try{
+    const updated=await api("/api/studio/settings",payload);
+    if(updated)state.appSettings=updated;
+    renderNotifPrefs();
+    if(st){st.textContent="Saved";setTimeout(()=>{if(st.textContent==="Saved")st.textContent="";},1800);}
+  }catch(e){
+    if(st)st.textContent=e.message||"Could not save";
+  }
+}
+for(const id of ["#nf-enabled","#nf-failed-crons","#nf-approvals","#nf-bot-replies","#nf-cron-interval","#nf-reply-cooldown","#nf-social-jitter","#nf-max-concurrent","#nf-quiet-start","#nf-quiet-end"]){
+  if($(id))$(id).onchange=()=>saveNotifPrefs();
+}
+let spData={growth:"",learned:"",playbook:""}, spWhich="growth";
+function selectSpTab(which){
+  if($("#sp-editor")&&spData[spWhich]!==undefined)spData[spWhich]=$("#sp-editor").value;
+  spWhich=which;
+  for(const k of ["growth","learned","playbook"]){
+    $("#sp-tab-"+k)?.classList.toggle("is-selected",k===which);
+  }
+  if($("#sp-editor"))$("#sp-editor").value=spData[which]||"";
+}
+async function openSocialPlaybooksDialog(initialTab="growth"){
+  const dlg=$("#social-playbooks-dialog"), ed=$("#sp-editor"), st=$("#sp-status");
+  if(!dlg||!ed)return;
+  if(st)st.textContent="Loading…";
+  try{
+    spData=await api("/api/social/playbooks");
+    spWhich=initialTab;
+    for(const k of ["growth","learned","playbook"])$("#sp-tab-"+k)?.classList.toggle("is-selected",k===initialTab);
+    ed.value=spData[initialTab]||"";
+    if(st)st.textContent="";
+  }catch(e){
+    if(st)st.textContent=e.message||"Could not load";
+  }
+  if(!dlg.open)dlg.showModal();
+}
+if($("#prefs-social-playbooks"))$("#prefs-social-playbooks").onclick=()=>openSocialPlaybooksDialog("growth");
+if($("#inbox-growth-btn"))$("#inbox-growth-btn").onclick=()=>openSocialPlaybooksDialog("growth");
+if($("#sp-tab-growth"))$("#sp-tab-growth").onclick=()=>selectSpTab("growth");
+if($("#sp-tab-learned"))$("#sp-tab-learned").onclick=()=>selectSpTab("learned");
+if($("#sp-tab-playbook"))$("#sp-tab-playbook").onclick=()=>selectSpTab("playbook");
+if($("#sp-save"))$("#sp-save").onclick=async()=>{
+  const st=$("#sp-status"), ed=$("#sp-editor");
+  if(!ed)return;
+  spData[spWhich]=ed.value;
+  if(st)st.textContent="Saving…";
+  try{
+    await api("/api/social/playbooks",{which:spWhich,content:ed.value});
+    if(st){st.textContent="Saved ✓";setTimeout(()=>{if(st.textContent==="Saved ✓")st.textContent="";},1800);}
+  }catch(e){
+    if(st)st.textContent=e.message||"Save failed";
+  }
+};
+if($("#nf-perm-btn"))$("#nf-perm-btn").onclick=async()=>{
+  if(!window.Notification)return;
+  try{await Notification.requestPermission();}catch{}
+  renderNotifPrefs();
+};
+$("#settings").onclick=()=>{$("#server").textContent=location.origin;renderTransportCard();renderNotifPrefs();if($("#pair-link-box"))$("#pair-link-box").hidden=true;if($("#handoff-app"))$("#handoff-app").hidden=embedded||!/Android/i.test(navigator.userAgent||"");$("#prefs").showModal();};
 if($("#handoff-app"))$("#handoff-app").onclick=()=>action(async()=>{const r=await api("/api/pair-handoff",{});$("#prefs").close();location.href=r.intent;});
 if($("#pair-another"))$("#pair-another").onclick=()=>action(async()=>{
   const r=await api("/api/pair-handoff",{});
@@ -2625,7 +4395,8 @@ if($("#pwa-dismiss"))$("#pwa-dismiss").onclick=()=>{localStorage.setItem("hermes
 $("#change-host").hidden=!embedded;$("#check").onclick=()=>action(async()=>{await api("/api/check",{});await refresh();});
 $("#logout").onclick=()=>action(async()=>{await api("/api/logout",{});$("#prefs").close();gate();});
 $("#back").onclick=()=>action(async()=>{goHome();await refresh();});$("#board").onclick=()=>{board();$("#kanban").showModal();};
-$("#model").onchange=e=>action(async()=>{await api(url("model"),{model:e.target.value});await refresh();});
+let pendingModelSave=null;
+$("#model").onchange=e=>{const val=e.target.value;if(state.bot){state.bot.model=val;const cur=state.bots.find(b=>b.id===state.bot.id);if(cur)cur.model=val;}const p=action(async()=>{await api(url("model"),{model:val});await refresh();});pendingModelSave=p;p.finally(()=>{if(pendingModelSave===p)pendingModelSave=null;});};
 $("#message").oninput=e=>{
   resize();
   if(!state.bot)return;
@@ -2637,7 +4408,7 @@ $("#message").addEventListener("keydown",e=>{
     const isTouch=window.matchMedia&&window.matchMedia("(pointer: coarse)").matches&&window.innerWidth<900;
     if(isTouch)return;
     e.preventDefault();
-    if($("#message").value.trim()||pendingAttachment)$("#compose")?.requestSubmit?.();
+    if($("#message").value.trim()||pendingAttachments.length)$("#compose")?.requestSubmit?.();
   }
 });
 function setPlanMode(on){
@@ -2744,17 +4515,44 @@ function openEditModePicker(){
   $("#edit-mode-dialog").showModal();
 }
 if($("#edit-mode-btn"))$("#edit-mode-btn").onclick=openEditModePicker;
+function renderAttachPreview(){
+  const tray=$("#attach-preview");if(!tray)return;
+  tray.replaceChildren();
+  if(!pendingAttachments.length){tray.hidden=true;return;}
+  tray.hidden=false;
+  pendingAttachments.forEach((att,idx)=>{
+    const item=el("div","att-thumb");
+    if(att.previewUrl){
+      const img=document.createElement("img");img.src=att.previewUrl;img.alt=att.name||"image";
+      item.append(img);
+    }else{
+      const chip=el("span","att-thumb-file","📎 "+(att.name||"file"));
+      item.append(chip);
+    }
+    const rm=el("button","att-thumb-rm","×");rm.type="button";rm.setAttribute("aria-label","Remove "+(att.name||"attachment"));
+    rm.onclick=()=>{
+      if(att.previewUrl&&att.previewUrl.startsWith("blob:"))try{URL.revokeObjectURL(att.previewUrl);}catch{}
+      pendingAttachments.splice(idx,1);
+      renderAttachPreview();
+    };
+    item.append(rm);
+    tray.append(item);
+  });
+}
 if($("#attach-btn"))$("#attach-btn").onclick=()=>$("#attach-input")?.click();
 if($("#attach-input"))$("#attach-input").onchange=ev=>action(async()=>{
-  const file=ev.target.files?.[0];ev.target.value="";if(!file||!state.bot)return;
-  const fd=new FormData();fd.append("file",file);
-  const resp=await fetch(url("upload"),{method:"POST",body:fd,cache:"no-store"});
-  if(!resp.ok)throw Error((await resp.text()).slice(0,300));
-  pendingAttachment=await resp.json();
-  $("#attach-preview span").textContent="Attached: "+pendingAttachment.name;
-  $("#attach-preview").hidden=false;
+  const files=Array.from(ev.target.files||[]);ev.target.value="";if(!files.length||!state.bot)return;
+  for(const file of files){
+    const fd=new FormData();fd.append("file",file);
+    const resp=await fetch(url("upload"),{method:"POST",body:fd,cache:"no-store"});
+    if(!resp.ok)throw Error((await resp.text()).slice(0,300));
+    const uploaded=await resp.json();
+    const isImg=(file.type||"").startsWith("image/")||/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name||"");
+    uploaded.previewUrl=isImg?url("files?name="+encodeURIComponent(uploaded.rel)+"&preview=1"):"";
+    pendingAttachments.push(uploaded);
+  }
+  renderAttachPreview();
 });
-if($("#clear-attach"))$("#clear-attach").onclick=()=>{pendingAttachment=null;$("#attach-preview").hidden=true;};
 
 /* 3-Tier Voice (Android APK native bridge -> Server warm faster-whisper -> Browser SpeechRecognition) + Full-Tool Talk Call */
 const nativeVoice={port:null,speak:false,listen:false,serial:0,current:null};
@@ -3274,16 +5072,21 @@ refreshVoiceAvailability();
 $("#compose").onsubmit=e=>{e.preventDefault();action(async()=>{
   if(!state.bot||!device)return;
   const bot=state.bot,box=$("#message"),rawMsg=box.value.trim(),key=localKey("send",bot.id);
-  const att=pendingAttachment;
-  const message=att?(rawMsg?rawMsg+"\n\n[Attached file: "+att.rel+"]":"Please inspect attached file: "+att.rel):rawMsg;
+  const ref=anchor;
+  const quotedMsg=(ref?.quote&&rawMsg&&!rawMsg.startsWith("> "))?("> "+ref.quote.replace(/\n+/g," ")+"\n\n"+rawMsg):rawMsg;
+  const atts=pendingAttachments.slice();
+  const attTags=atts.map(a=>"[Attached file: "+a.rel+"]").join("\n");
+  const message=atts.length?(quotedMsg?quotedMsg+"\n\n"+attTags:attTags):quotedMsg;
   if(!message)return;
-  const ref=anchor,current=state.bots.find(b=>b.id===bot.id);
-  const payload={id:crypto.randomUUID(),message,reply_to:ref?.id||"",revision:ref?.revision||"",expected_model:current?.model||"",thread_id:activeThreadId||"",...(planMode?{mode:"plan"}:{})};
+  if(pendingModelSave){try{await pendingModelSave;}catch{}}
+  const current=state.bots.find(b=>b.id===bot.id);
+  const expectedModel=$("#model")?$("#model").value:(current?.model||"");
+  const payload={id:crypto.randomUUID(),message,reply_to:ref?.id||"",revision:ref?.revision||"",expected_model:expectedModel,thread_id:activeThreadId||"",...(planMode?{mode:"plan"}:{})};
   await locked(key,()=>{
     if(localStorage.getItem(key))throw Error("This project already has a message waiting to send.");
     localStorage.setItem(key,JSON.stringify({payload,attempted:false}));
     if(state.bot?.id===bot.id&&box.value.trim()===rawMsg){
-      box.value="";pendingAttachment=null;$("#attach-preview").hidden=true;setAnchor(null);sessionStorage.removeItem("draft."+bot.id);resize();
+      box.value="";pendingAttachments=[];renderAttachPreview();setAnchor(null);sessionStorage.removeItem("draft."+bot.id);resize();
     }
   });
   drawWaiting();
@@ -3291,47 +5094,66 @@ $("#compose").onsubmit=e=>{e.preventDefault();action(async()=>{
 });};
 $("#cancel-send").onclick=()=>action(async()=>{
   const bot=state.bot,key=localKey("send",bot.id);
-  await locked(key,()=>{
-    const item=outbox(bot);
-    if(!item||item.attempted)return;
-    const priorDraft=sessionStorage.getItem("draft."+bot.id)||"";
-    const restored=[item.payload.message,priorDraft].filter(Boolean).join("\n\n");
-    sessionStorage.setItem("draft."+bot.id,restored);
-    if(state.bot?.id===bot.id){
-      $("#message").value=restored;
-      if(!priorDraft&&item.payload.reply_to)setAnchor({id:item.payload.reply_to,revision:item.payload.revision,label:"Saved task"});
-    }
-    localStorage.removeItem(key);
-  });
-  drawWaiting();
+  const localItem=outbox(bot);
+  if(localItem){
+    await locked(key,()=>{
+      const item=outbox(bot);
+      if(!item||item.attempted)return;
+      const priorDraft=sessionStorage.getItem("draft."+bot.id)||"";
+      const restored=[item.payload.message,priorDraft].filter(Boolean).join("\n\n");
+      sessionStorage.setItem("draft."+bot.id,restored);
+      if(state.bot?.id===bot.id){
+        $("#message").value=restored;
+        if(!priorDraft&&item.payload.reply_to)setAnchor({id:item.payload.reply_to,revision:item.payload.revision,label:"Saved task"});
+      }
+      localStorage.removeItem(key);
+    });
+    drawWaiting();
+    return;
+  }
+  const first=(state.queue||[])[0];
+  if(first){
+    await api(url("queue/"+encodeURIComponent(first.id),bot),undefined,"DELETE");
+    notice("Removed from queue.");
+    await sync();
+  }
 });
 const steerSendBtn=$("#steer-send");
 if(steerSendBtn)steerSendBtn.onclick=()=>action(async()=>{
   const bot=state.bot;if(!bot||!device)return;
   const key=localKey("send",bot.id);
-  let payload=null;
-  await locked(key,()=>{
-    const item=outbox(bot);
-    if(!item||item.attempted)return;
-    item.attempted=true;
-    localStorage.setItem(key,JSON.stringify(item));
-    payload=item.payload;
-  });
-  drawWaiting();
-  if(!payload)return;
-  try{
-    await api(url("steer",bot),payload);
-    localStorage.removeItem(key);
-    drawWaiting();
-    notice("Steered active run with your update.");
-    await sync();
-  }catch(e){
+  if(outbox(bot)){
+    let payload=null;
     await locked(key,()=>{
-      const cur=outbox(bot);
-      if(cur){cur.attempted=false;localStorage.setItem(key,JSON.stringify(cur));}
+      const item=outbox(bot);
+      if(!item||item.attempted)return;
+      item.attempted=true;
+      localStorage.setItem(key,JSON.stringify(item));
+      payload=item.payload;
     });
     drawWaiting();
-    throw e;
+    if(!payload)return;
+    try{
+      await api(url("steer",bot),payload);
+      localStorage.removeItem(key);
+      drawWaiting();
+      notice("Steered active run with your update.");
+      await sync();
+    }catch(e){
+      await locked(key,()=>{
+        const cur=outbox(bot);
+        if(cur){cur.attempted=false;localStorage.setItem(key,JSON.stringify(cur));}
+      });
+      drawWaiting();
+      throw e;
+    }
+    return;
+  }
+  const first=(state.queue||[])[0];
+  if(first){
+    await api(url("queue/"+encodeURIComponent(first.id)+"/steer",bot),{});
+    notice("Steered active run with queued task.");
+    await sync();
   }
 });
 window.addEventListener("storage",e=>{if(device&&state.bot&&e.key===localKey("send",state.bot.id))drawWaiting();});
@@ -3427,6 +5249,18 @@ function updateAppInstallControls(){
       field.focus();
       btn.classList.add("is-added");
       setTimeout(()=>btn.classList.remove("is-added"),900);
+      const cmp=$("#compose");if(cmp)cmp.classList.remove("chips-open");
+      const tBtn=$("#toggle-chips-btn");if(tBtn){tBtn.classList.remove("is-active");tBtn.setAttribute("aria-expanded","false");}
+    };
+  }
+  const toggleChipsBtn=$("#toggle-chips-btn");
+  if(toggleChipsBtn&&!toggleChipsBtn.dataset.bound){
+    toggleChipsBtn.dataset.bound="1";
+    toggleChipsBtn.onclick=()=>{
+      const cmp=$("#compose");if(!cmp)return;
+      const open=cmp.classList.toggle("chips-open");
+      toggleChipsBtn.classList.toggle("is-active",open);
+      toggleChipsBtn.setAttribute("aria-expanded",open?"true":"false");
     };
   }
   const apkBtn=$("#android-apk-btn");
