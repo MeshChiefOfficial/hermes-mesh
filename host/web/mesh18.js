@@ -1624,3 +1624,198 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   v2.6.0 — Nous Research Hermes Marketplace Browser (Agents & Plugins)
+   100% read-only & generic (zero self-updater, zero config.yaml mutation)
+   ═══════════════════════════════════════════════════════════════════════════ */
+(() => {
+  const CACHE_KEY = "hm.nous.marketplace.v1";
+  const CACHE_TTL = 30 * 60 * 1000;
+  let mktKind = "agents";
+  let mktLoaded = false;
+  let mktData = { agents: [], plugins: [] };
+
+  function parseSimpleYaml(raw) {
+    const out = {};
+    let curKey = null;
+    for (const line of String(raw || "").split(/\r?\n/)) {
+      if (!line.trim() || line.trim().startsWith("#")) continue;
+      const m = /^([a-zA-Z0-9_]+):\s*(.*)$/.exec(line);
+      if (m) {
+        curKey = m[1];
+        let v = m[2].trim();
+        if (v === "|" || v === ">" || v === ">-" || v === "|-") { out[curKey] = ""; continue; }
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+        out[curKey] = v;
+      } else if (curKey && (line.startsWith("  ") || line.startsWith("\t"))) {
+        if (curKey === "description") {
+          const piece = line.trim();
+          if (piece && !piece.startsWith("-") && !piece.startsWith("Disclosure")) {
+            out[curKey] = (out[curKey] ? out[curKey] + " " : "") + piece;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  async function fetchCatalogKind(kind) {
+    const dir = kind === "agents" ? "agent-catalog" : "plugin-catalog";
+    const r = await fetch(`https://api.github.com/repos/NousResearch/hermes-agent/contents/${dir}`, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!r.ok) throw new Error(`Catalog unavailable (${r.status})`);
+    const files = (await r.json()).filter(
+      (f) => f && f.type === "file" && f.name.endsWith(".yaml") && f.name !== "removed.yaml"
+    );
+    const items = await Promise.all(
+      files.slice(0, 40).map(async (f) => {
+        try {
+          const yr = await fetch(f.download_url);
+          if (!yr.ok) return null;
+          const meta = parseSimpleYaml(await yr.text());
+          const name = meta.name || f.name.replace(/\.yaml$/, "");
+          return {
+            name,
+            title: meta.title || name,
+            description: String(meta.description || "").replace(/\\n/g, " ").trim().slice(0, 180),
+            tier: (meta.tier || "community").toLowerCase(),
+            category: meta.category || "",
+            version: meta.version || "",
+            repo: meta.repo || "",
+            docs_url: meta.docs_url || "",
+            installCmd: kind === "agents" ? `hermes profile install ${name}` : `hermes plugins install ${name}`,
+            webUrl: `https://hermesagent.com/marketplace?kind=${kind}`,
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+    const tierRank = { official: 0, verified: 1, community: 2 };
+    return items
+      .filter(Boolean)
+      .sort((a, b) => (tierRank[a.tier] ?? 9) - (tierRank[b.tier] ?? 9) || a.title.localeCompare(b.title));
+  }
+
+  function renderMarketplace() {
+    const list = document.getElementById("hm-mkt-list");
+    if (!list) return;
+    const q = (document.getElementById("hm-mkt-search")?.value || "").trim().toLowerCase();
+    const items = (mktData[mktKind] || []).filter(
+      (it) => !q || `${it.title} ${it.name} ${it.category} ${it.description}`.toLowerCase().includes(q)
+    );
+    list.replaceChildren();
+    if (!items.length) {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = q ? `No ${mktKind} match "${q}".` : `No ${mktKind} loaded yet.`;
+      list.append(p);
+      return;
+    }
+    for (const it of items) {
+      const card = document.createElement("article");
+      card.className = "hm-mkt-card";
+      const top = document.createElement("div");
+      top.className = "hm-mkt-card-top";
+      const title = document.createElement("strong");
+      title.textContent = it.title;
+      const tier = document.createElement("span");
+      tier.className = `hm-mkt-tier is-${it.tier}`;
+      tier.textContent = it.tier;
+      top.append(title, tier);
+      if (it.category) {
+        const cat = document.createElement("span");
+        cat.className = "hm-mkt-cat";
+        cat.textContent = it.category;
+        top.append(cat);
+      }
+      const desc = document.createElement("p");
+      desc.className = "hm-mkt-desc";
+      desc.textContent = it.description || it.name;
+      const foot = document.createElement("div");
+      foot.className = "hm-mkt-foot";
+      const cpBtn = document.createElement("button");
+      cpBtn.type = "button";
+      cpBtn.className = "small hm-mkt-copy";
+      cpBtn.textContent = `📋 ${it.installCmd}`;
+      cpBtn.title = "Copy Hermes CLI install command";
+      cpBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(it.installCmd);
+          cpBtn.textContent = "✓ Copied install command";
+          setTimeout(() => { cpBtn.textContent = `📋 ${it.installCmd}`; }, 1600);
+        } catch {}
+      };
+      foot.append(cpBtn);
+      if (it.repo || it.docs_url) {
+        const a = document.createElement("a");
+        a.className = "hm-mkt-link";
+        a.href = it.docs_url || it.repo;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = "Docs ↗";
+        foot.append(a);
+      }
+      card.append(top, desc, foot);
+      list.append(card);
+    }
+  }
+
+  async function ensureMarketplaceLoaded(force = false) {
+    if (mktLoaded && !force) { renderMarketplace(); return; }
+    const list = document.getElementById("hm-mkt-list");
+    if (!list) return;
+    if (!force) {
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "null");
+        if (cached && Date.now() - cached.ts < CACHE_TTL && cached.data) {
+          mktData = cached.data;
+          mktLoaded = true;
+          renderMarketplace();
+          return;
+        }
+      } catch {}
+    }
+    list.innerHTML = '<p class="note">Loading live Hermes Marketplace catalog…</p>';
+    try {
+      const [agents, plugins] = await Promise.all([
+        fetchCatalogKind("agents").catch(() => []),
+        fetchCatalogKind("plugins").catch(() => []),
+      ]);
+      mktData = { agents, plugins };
+      mktLoaded = true;
+      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: mktData })); } catch {}
+      renderMarketplace();
+    } catch (e) {
+      list.innerHTML = `<p class="note">Could not load catalog (${e?.message || "offline"}). <a href="https://hermesagent.com/marketplace" target="_blank" rel="noopener noreferrer">Open hermesagent.com/marketplace ↗</a></p>`;
+    }
+  }
+
+  function initMarketplace() {
+    const sec = document.getElementById("nous-marketplace");
+    if (!sec || sec.dataset.wired) return;
+    sec.dataset.wired = "1";
+    sec.querySelectorAll(".hm-mkt-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mktKind = btn.dataset.mktKind || "agents";
+        sec.querySelectorAll(".hm-mkt-tab").forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        ensureMarketplaceLoaded();
+      });
+    });
+    const search = document.getElementById("hm-mkt-search");
+    if (search) search.addEventListener("input", renderMarketplace);
+    document.querySelectorAll('#rail-tabs [data-tab="studio"], #welcome-studio').forEach((el) => {
+      el.addEventListener("click", () => setTimeout(() => ensureMarketplaceLoaded(), 60));
+    });
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initMarketplace);
+  else initMarketplace();
+})();

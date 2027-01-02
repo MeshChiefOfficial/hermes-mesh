@@ -299,25 +299,30 @@ function openMessageSheet(t, text, kind){
 function attachMessageActions(node, t, text, kind){
   if(!node||!t)return;
   node.classList.add("has-msg-actions");
-  let lpTimer=null, sx=0, sy=0;
-  const cancel=()=>{if(lpTimer){clearTimeout(lpTimer);lpTimer=null;}};
-  node.addEventListener("touchstart",(e)=>{
-    if(e.touches.length!==1)return;
-    if(e.target.closest("a,button,input,textarea,select,summary"))return;
-    sx=e.touches[0].clientX; sy=e.touches[0].clientY;
-    cancel();
-    lpTimer=setTimeout(()=>{
-      lpTimer=null;
-      try{navigator.vibrate?.(12);}catch{}
-      openMessageSheet(t, text, kind);
-    }, 450);
-  },{passive:true});
-  node.addEventListener("touchmove",(e)=>{
-    if(!lpTimer||!e.touches.length)return;
-    if(Math.hypot(e.touches[0].clientX-sx, e.touches[0].clientY-sy)>10)cancel();
-  },{passive:true});
-  node.addEventListener("touchend",cancel,{passive:true});
-  node.addEventListener("touchcancel",cancel,{passive:true});
+  // On bot replies, let mobile users natively long-press to highlight & copy partial text
+  // (bot replies already have the visible ↩ Reply · Copy · Read aloud · ⋯ bar right underneath).
+  if(kind!=="reply"){
+    let lpTimer=null, sx=0, sy=0;
+    const cancel=()=>{if(lpTimer){clearTimeout(lpTimer);lpTimer=null;}};
+    node.addEventListener("touchstart",(e)=>{
+      if(e.touches.length!==1)return;
+      if(e.target.closest("a,button,input,textarea,select,summary,code"))return;
+      sx=e.touches[0].clientX; sy=e.touches[0].clientY;
+      cancel();
+      lpTimer=setTimeout(()=>{
+        lpTimer=null;
+        try{if((window.getSelection?.()?.toString?.()||"").trim())return;}catch{}
+        try{navigator.vibrate?.(12);}catch{}
+        openMessageSheet(t, text, kind);
+      }, 650);
+    },{passive:true});
+    node.addEventListener("touchmove",(e)=>{
+      if(!lpTimer||!e.touches.length)return;
+      if(Math.hypot(e.touches[0].clientX-sx, e.touches[0].clientY-sy)>10)cancel();
+    },{passive:true});
+    node.addEventListener("touchend",cancel,{passive:true});
+    node.addEventListener("touchcancel",cancel,{passive:true});
+  }
   node.addEventListener("contextmenu",(e)=>{
     if(e.target.closest("a,button,input,textarea"))return;
     const sel=(window.getSelection?.()?.toString()||"").trim();
@@ -3242,7 +3247,7 @@ function draw(data){
         foot.append(moreBtn);
         const ts=relTime(t.ended||t.started);
         if(ts)foot.append(el("span","ag-foot-time",ts));
-        group.append(foot);
+        reply.after(foot);
       }
     }
     if(t.result?.staged_extension){

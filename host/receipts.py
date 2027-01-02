@@ -84,6 +84,25 @@ def file_names(text, bot, origin):
                 names.add(name)
         except (ValueError,web.HTTPBadRequest):
             continue
+    # Also collect Hermes native `MEDIA:<path>` attachments (workspace-relative or absolute inside this bot's workspace)
+    ws_marker = f"/workspaces/{bot}/"
+    for m in re.finditer(r"(?:^|\n)\s*MEDIA:([^\s\r\n]+)", text):
+        raw_p = m.group(1).strip().strip("`'\"<>")
+        if not raw_p or raw_p.startswith(("http://", "https://")):
+            continue
+        if ws_marker in raw_p:
+            cand = raw_p.split(ws_marker, 1)[1]
+        elif raw_p.startswith("/"):
+            cand = raw_p.rsplit("/", 1)[-1]
+        else:
+            cand = raw_p.removeprefix("./")
+        try:
+            cand = unquote(cand)
+            if cand and len(cand) <= 500:
+                safe_parts(cand)
+                names.add(cand)
+        except (ValueError, web.HTTPBadRequest):
+            continue
     return sorted(names)
 
 
